@@ -130,7 +130,7 @@ func load(ctx context.Context, project *models.Project) ([]tursodb.Table, []mode
 func restPaths(paths object, projectRef string, t tursodb.Table) {
 	name := schemaName(t.Name)
 	params := []any{
-		query("select", "Comma-separated columns to return, e.g. `id,title`.", object{"type": "string"}),
+		query("select", "Comma-separated columns to return, e.g. `id,title`. Tables linked by a foreign key go along as `comments(id,body)`; see the REST docs.", object{"type": "string"}),
 		query("order", "Comma-separated `column` or `column.desc`.", object{"type": "string"}),
 		query("limit", "At most this many rows (default 100, max 1000).", object{"type": "integer"}),
 		query("offset", "Skip this many rows.", object{"type": "integer"}),

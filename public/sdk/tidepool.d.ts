@@ -102,6 +102,10 @@ declare class Http {
 export type FilterOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'like' | 'ilike' | 'is' | 'in';
 export type Metric = 'cosine' | 'l2' | 'dot';
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+export interface RelatedOptions {
+    /** The related table to apply this to, by its name in `select()`; `'comments.author'` when nested. */
+    referencedTable?: string;
+}
 /**
  * A chainable, thenable request against one table. Add filters, ordering and
  * paging, then `await` it.
@@ -118,7 +122,12 @@ export declare class QueryBuilder<T = Row[]> implements PromiseLike<Result<T>> {
     protected cardinality: 'many' | 'single' | 'maybe';
     protected signal?: AbortSignal;
     constructor(http: Http, path: string, method: Method, body?: unknown | undefined);
-    /** Choose the columns to return (comma separated, `*` for all). On writes, chooses the returned columns. */
+    /**
+     * Choose the columns to return (comma separated, `*` for all). On writes, chooses the returned columns.
+     *
+     * Related tables go along through their foreign keys: `'id, title, comments(id, body), author:profiles(name)'`.
+     * Filters reach them with a dot: `.eq('comments.approved', true)`.
+     */
     select<R = Row>(columns?: string, options?: {
         count?: 'exact';
         head?: boolean;
@@ -148,12 +157,15 @@ export declare class QueryBuilder<T = Row[]> implements PromiseLike<Result<T>> {
     not(column: string, operator: FilterOperator, value: unknown): this;
     /** Adds any filter by operator name: `.match('age', 'gte', 18)`. */
     match(column: string, operator: FilterOperator | `not.${FilterOperator}`, value: unknown): this;
-    /** Sort by a column. Call again to add more sort keys. */
+    /** Sort by a column. Call again to add more sort keys. `referencedTable` sorts the related rows of a `select()`. */
     order(column: string, options?: {
         ascending?: boolean;
-    }): this;
-    /** Return at most `count` rows (the server caps this at 1000, default 100). */
-    limit(count: number): this;
+    } & RelatedOptions): this;
+    /**
+     * Return at most `count` rows (the server caps this at 1000, default 100).
+     * `referencedTable` limits the related rows of each row instead.
+     */
+    limit(count: number, options?: RelatedOptions): this;
     /** Skip `count` rows. */
     offset(count: number): this;
     /** Return rows `from` to `to`, both inclusive and 0-based. */

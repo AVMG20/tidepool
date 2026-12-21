@@ -221,7 +221,12 @@ export class QueryBuilder {
         this.method = method;
         this.body = body;
     }
-    /** Choose the columns to return (comma separated, `*` for all). On writes, chooses the returned columns. */
+    /**
+     * Choose the columns to return (comma separated, `*` for all). On writes, chooses the returned columns.
+     *
+     * Related tables go along through their foreign keys: `'id, title, comments(id, body), author:profiles(name)'`.
+     * Filters reach them with a dot: `.eq('comments.approved', true)`.
+     */
     select(columns = '*', options = {}) {
         const cleaned = columns.replace(/\s+/g, '');
         if (cleaned && cleaned !== '*')
@@ -287,14 +292,25 @@ export class QueryBuilder {
         const op = operator.replace(/^not\./, '');
         return this.filter(column, operator, filterValue(op, value));
     }
-    /** Sort by a column. Call again to add more sort keys. */
+    /** Sort by a column. Call again to add more sort keys. `referencedTable` sorts the related rows of a `select()`. */
     order(column, options = {}) {
-        this.orders.push(options.ascending === false ? `${column}.desc` : column);
+        const key = options.ascending === false ? `${column}.desc` : column;
+        if (options.referencedTable) {
+            const name = `${options.referencedTable}.order`;
+            const before = this.params.get(name);
+            this.params.set(name, before ? `${before},${key}` : key);
+        }
+        else
+            this.orders.push(key);
         return this;
     }
-    /** Return at most `count` rows (the server caps this at 1000, default 100). */
-    limit(count) {
-        this.params.set('limit', String(Math.max(0, Math.floor(count))));
+    /**
+     * Return at most `count` rows (the server caps this at 1000, default 100).
+     * `referencedTable` limits the related rows of each row instead.
+     */
+    limit(count, options = {}) {
+        const name = options.referencedTable ? `${options.referencedTable}.limit` : 'limit';
+        this.params.set(name, String(Math.max(0, Math.floor(count))));
         return this;
     }
     /** Skip `count` rows. */

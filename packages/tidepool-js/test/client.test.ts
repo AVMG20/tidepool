@@ -75,6 +75,26 @@ describe('query builder', () => {
         expect(q.get('limit')).toBe('20');
     });
 
+    it('filters, sorts and limits related rows', async () => {
+        const { tp, calls } = client();
+        await tp
+            .from('posts')
+            .select('id, comments!inner(id, author:users(name))')
+            .eq('comments.approved', true)
+            .order('id')
+            .order('pinned', { ascending: false, referencedTable: 'comments' })
+            .order('id', { referencedTable: 'comments' })
+            .limit(5)
+            .limit(3, { referencedTable: 'comments' });
+        const q = query(calls[0]!.url);
+        expect(q.get('select')).toBe('id,comments!inner(id,author:users(name))');
+        expect(q.get('comments.approved')).toBe('eq.true');
+        expect(q.get('order')).toBe('id');
+        expect(q.get('comments.order')).toBe('pinned.desc,id');
+        expect(q.get('limit')).toBe('5');
+        expect(q.get('comments.limit')).toBe('3');
+    });
+
     it('serializes in() and not() lists, quoting values with commas', async () => {
         const { tp, calls } = client();
         await tp

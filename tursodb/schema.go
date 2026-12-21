@@ -36,6 +36,8 @@ type Reference struct {
 	Table    string `json:"table"`
 	Column   string `json:"column"`
 	OnDelete string `json:"on_delete,omitempty"`
+
+	composite bool // one column of a key with more
 }
 
 type Index struct {
@@ -43,6 +45,8 @@ type Index struct {
 	Unique  bool     `json:"unique"`
 	Columns []string `json:"columns"`
 	Origin  string   `json:"origin"` // c = CREATE INDEX, u = UNIQUE constraint, pk = primary key
+
+	partial bool // only covers the rows its WHERE matches
 }
 
 type Table struct {
@@ -193,36 +197,44 @@ func (d *DB) describe(ctx context.Context, t *Table) error {
 		return nil
 	}
 
-	fks, err := d.SQL.QueryContext(ctx, `SELECT "table", "from", COALESCE("to", ''), on_delete FROM pragma_foreign_key_list(?)`, t.Name)
+	keys := map[int64]*Reference{}
+	fks, err := d.SQL.QueryContext(ctx, `SELECT id, "table", "from", COALESCE("to", ''), on_delete FROM pragma_foreign_key_list(?)`, t.Name)
 	if err != nil {
 		return err
 	}
 	for fks.Next() {
+		var id int64
 		var ref Reference
 		var from string
-		if err := fks.Scan(&ref.Table, &from, &ref.Column, &ref.OnDelete); err != nil {
+		if err := fks.Scan(&id, &ref.Table, &from, &ref.Column, &ref.OnDelete); err != nil {
 			fks.Close()
 			return err
 		}
-		if c := t.Column(from); c != nil {
-			r := ref
-			c.References = &r
+		if first := keys[id]; first != nil {
+			first.composite, ref.composite = true, true
+		} else {
+			keys[id] = &ref
+		}
+		// A column may be in several keys; the one with only that column says
+		// the most about it.
+		if c := t.Column(from); c != nil && (c.References == nil || c.References.composite) {
+			c.References = &ref
 		}
 	}
 	fks.Close()
 
-	idx, err := d.SQL.QueryContext(ctx, `SELECT name, "unique", origin FROM pragma_index_list(?)`, t.Name)
+	idx, err := d.SQL.QueryContext(ctx, `SELECT name, "unique", origin, partial FROM pragma_index_list(?)`, t.Name)
 	if err != nil {
 		return err
 	}
 	for idx.Next() {
 		var ix Index
-		var unique int64
-		if err := idx.Scan(&ix.Name, &unique, &ix.Origin); err != nil {
+		var unique, partial int64
+		if err := idx.Scan(&ix.Name, &unique, &ix.Origin, &partial); err != nil {
 			idx.Close()
 			return err
 		}
-		ix.Unique = unique != 0
+		ix.Unique, ix.partial = unique != 0, partial != 0
 		t.Indexes = append(t.Indexes, ix)
 	}
 	idx.Close()
@@ -388,7 +400,7 @@ func (d *DB) DropTable(ctx context.Context, name string) error {
 	} else if refs, err := d.referencing(ctx, name); err != nil {
 		return err
 	} else if len(refs) > 0 {
-		return fmt.Errorf("%w: %s is referenced by %s; drop or change those columns first", ErrInvalid, name, strings.Join(refs, ", "))
+		return fmt.Errorf("%w: %s is referenced by %s; drop or change those columns first", ErrInvalid, name, strings.Trim(fmt.Sprint(refs), "[]"))
 	}
 	if _, err := d.SQL.ExecContext(ctx, "DROP "+kind+" "+quote(name)); err != nil {
 		return err
@@ -437,7 +449,7 @@ func (d *DB) checkReferences(ctx context.Context, table string, cols, own []Colu
 
 func uniqueIndex(t *Table, column string) bool {
 	for _, ix := range t.Indexes {
-		if ix.Unique && len(ix.Columns) == 1 && ix.Columns[0] == column {
+		if ix.Unique && !ix.partial && len(ix.Columns) == 1 && ix.Columns[0] == column {
 			return true
 		}
 	}
@@ -452,14 +464,17 @@ func (t *Table) defs() []ColumnDef {
 	return defs
 }
 
-// referencing lists the other tables' columns with a foreign key to table,
-// as "table.column".
-func (d *DB) referencing(ctx context.Context, table string) ([]string, error) {
+type tableColumn struct{ table, column string }
+
+func (c tableColumn) String() string { return c.table + "." + c.column }
+
+// referencing lists the other tables' columns with a foreign key to table.
+func (d *DB) referencing(ctx context.Context, table string) ([]tableColumn, error) {
 	names, err := d.TableNames(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	var out []tableColumn
 	for _, name := range names {
 		if name == table {
 			continue
@@ -475,7 +490,7 @@ func (d *DB) referencing(ctx context.Context, table string) ([]string, error) {
 				return nil, err
 			}
 			if strings.EqualFold(to, table) {
-				out = append(out, name+"."+from)
+				out = append(out, tableColumn{name, from})
 			}
 		}
 		rows.Close()

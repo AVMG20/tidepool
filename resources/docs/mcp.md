@@ -132,6 +132,8 @@ Use `"method": "tools/list"` to see every tool with its schema.
 
 `list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`. `execute_sql` is raw SQL: it skips hooks and validation rules. Saved queries and backups need the `sql` scope.
 
+`select_rows` and `vector_search` return [related rows](/docs/rest#related-rows) too, with columns such as `["title", "comments(id,body)"]`.
+
 Saved queries are the snippets in the dashboard's SQL editor, so an agent can leave useful queries behind:
 
 ```json

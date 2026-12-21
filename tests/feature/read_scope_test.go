@@ -59,6 +59,8 @@ func TestOwnerColumnKeepsEachUsersRowsToThemselves(t *testing.T) {
 	bob.GetJSON(rest+"?order=id.desc").AssertOK().AssertJSONCount("", 1).AssertJSONPath("0.title", "bob 1")
 	bob.GetJSON(rest+"/nearest?column=embedding&vector=[1,0]&k=5&select=title").AssertOK().AssertJSONCount("", 1).AssertJSONPath("0.title", "bob 1")
 	anon.GetJSON(rest).AssertOK().AssertJSONCount("", 0)
+	anon.GetJSON(rest+"?title=eq.bob%201&id=not.in.()").AssertOK().AssertJSONCount("", 0)
+	api.GetJSON(rest+"?title=eq.bob%201&id=not.in.()").AssertOK().AssertJSONCount("", 1)
 	api.GetJSON(rest).AssertOK().AssertJSONCount("", 3)
 
 	bob.PatchJSON(rest+"?id=eq.1", map[string]any{"title": "hacked"}).AssertOK().AssertJSONCount("", 0)

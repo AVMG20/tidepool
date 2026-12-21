@@ -69,29 +69,22 @@ func run(r *web.Request, s search) *web.Response {
 	if s.K <= 0 {
 		s.K = 10
 	}
-	filters, err := restapi.Filters(r.URL.Query(), params...)
+	qs := r.URL.Query()
+	qs.Set("select", s.Select)
+	q, err := restapi.Parse(qs, params...)
 	if err != nil {
 		return apierr.Response(err)
 	}
+	q.Order, q.Limit, q.Offset = nil, s.K, 0
+	q.Count = q.Count || rest.PrefersCount(r)
+	q.Nearest = &tursodb.Nearest{Column: s.Column, Vector: s.Vector, Metric: s.Metric}
+	q.Actor = access.From(r).Actor("rest")
 
 	db, err := projects.DB(r, access.From(r).Project)
 	if err != nil {
 		return apierr.Response(err)
 	}
-	table, err := db.Schema(r, r.PathValue("table"))
-	if err != nil {
-		return apierr.Response(err)
-	}
-	restapi.Coerce(table, filters)
-
-	rows, total, err := db.Select(r, table.Name, tursodb.Query{
-		Columns: restapi.Select(s.Select),
-		Filters: filters,
-		Limit:   s.K,
-		Count:   rest.PrefersCount(r),
-		Nearest: &tursodb.Nearest{Column: s.Column, Vector: s.Vector, Metric: s.Metric},
-		Actor:   access.From(r).Actor("rest"),
-	})
+	rows, total, err := db.Select(r, r.PathValue("table"), q)
 	if err != nil {
 		return apierr.Response(err)
 	}

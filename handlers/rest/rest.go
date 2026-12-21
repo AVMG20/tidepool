@@ -13,6 +13,7 @@ import (
 
 	"app/access"
 	"app/apierr"
+	"app/models"
 	"app/openapi"
 	"app/projects"
 	"app/quotas"
@@ -34,7 +35,6 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
-	restapi.Coerce(table, q.Filters)
 
 	rows, total, err := db.Select(r, table.Name, q)
 	if err != nil {
@@ -48,7 +48,8 @@ func Index(r *web.Request) *web.Response {
 	return res
 }
 
-// Store inserts an object or an array of objects and returns the stored rows.
+// Store inserts an object or an array of objects and returns the stored rows,
+// or what select picks from them, as the other writes do.
 func Store(r *web.Request) *web.Response {
 	records, res := records(r)
 	if res != nil {
@@ -58,11 +59,18 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
+	pick, err := returning(r, db, table)
+	if err != nil {
+		return apierr.Response(err)
+	}
 	if err := quotas.CheckStorage(r, access.From(r).Project); err != nil {
 		return apierr.Response(err)
 	}
 
 	rows, err := db.Insert(r, table.Name, records, access.From(r).Actor("rest"))
+	if err == nil {
+		rows, err = pick(rows)
+	}
 	if err != nil {
 		return apierr.Response(err)
 	}
@@ -80,11 +88,18 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
+	pick, err := returning(r, db, table)
+	if err != nil {
+		return apierr.Response(err)
+	}
 	if err := quotas.CheckStorage(r, access.From(r).Project); err != nil {
 		return apierr.Response(err)
 	}
 
 	rows, err := db.Update(r, table.Name, filters, values, access.From(r).Actor("rest"))
+	if err == nil {
+		rows, err = pick(rows)
+	}
 	if err != nil {
 		return apierr.Response(err)
 	}
@@ -98,8 +113,15 @@ func Destroy(r *web.Request) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
+	pick, err := returning(r, db, table)
+	if err != nil {
+		return apierr.Response(err)
+	}
 
 	rows, err := db.Delete(r, table.Name, filters, access.From(r).Actor("rest"))
+	if err == nil {
+		rows, err = pick(rows)
+	}
 	if err != nil {
 		return apierr.Response(err)
 	}
@@ -142,6 +164,18 @@ func open(r *web.Request) (*tursodb.DB, *tursodb.Table, error) {
 	return db, table, err
 }
 
+// returning checks a write's select before anything is written.
+func returning(r *web.Request, db *tursodb.DB, table *tursodb.Table) (func([]map[string]any) ([]map[string]any, error), error) {
+	cols, embeds, err := restapi.Select(r.URL.Query().Get("select"))
+	if err != nil {
+		return nil, err
+	}
+	if len(embeds) > 0 && !access.From(r).Can(models.ScopeDataRead) {
+		return nil, &tursodb.RejectedError{Status: http.StatusForbidden, Message: "this key lacks the data:read scope, which selecting related rows needs"}
+	}
+	return db.Returning(r, table.Name, tursodb.Query{Columns: cols, Embeds: embeds, Actor: access.From(r).Actor("rest")})
+}
+
 func filtered(r *web.Request) (*tursodb.DB, *tursodb.Table, []tursodb.Filter, error) {
 	params := r.URL.Query()
 	for _, name := range []string{"limit", "offset", "order"} {
@@ -157,7 +191,6 @@ func filtered(r *web.Request) (*tursodb.DB, *tursodb.Table, []tursodb.Filter, er
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	restapi.Coerce(table, filters)
 	return db, table, filters, nil
 }
 

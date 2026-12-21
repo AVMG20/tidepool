@@ -291,6 +291,11 @@ function filterValue(op: FilterOperator, value: unknown): string {
     return literal(value);
 }
 
+export interface RelatedOptions {
+    /** The related table to apply this to, by its name in `select()`; `'comments.author'` when nested. */
+    referencedTable?: string;
+}
+
 /**
  * A chainable, thenable request against one table. Add filters, ordering and
  * paging, then `await` it.
@@ -310,7 +315,12 @@ export class QueryBuilder<T = Row[]> implements PromiseLike<Result<T>> {
         protected body?: unknown,
     ) {}
 
-    /** Choose the columns to return (comma separated, `*` for all). On writes, chooses the returned columns. */
+    /**
+     * Choose the columns to return (comma separated, `*` for all). On writes, chooses the returned columns.
+     *
+     * Related tables go along through their foreign keys: `'id, title, comments(id, body), author:profiles(name)'`.
+     * Filters reach them with a dot: `.eq('comments.approved', true)`.
+     */
     select<R = Row>(columns = '*', options: { count?: 'exact'; head?: boolean } = {}): QueryBuilder<R[]> {
         const cleaned = columns.replace(/\s+/g, '');
         if (cleaned && cleaned !== '*') this.params.set('select', cleaned);
@@ -375,15 +385,24 @@ export class QueryBuilder<T = Row[]> implements PromiseLike<Result<T>> {
         return this.filter(column, operator, filterValue(op, value));
     }
 
-    /** Sort by a column. Call again to add more sort keys. */
-    order(column: string, options: { ascending?: boolean } = {}): this {
-        this.orders.push(options.ascending === false ? `${column}.desc` : column);
+    /** Sort by a column. Call again to add more sort keys. `referencedTable` sorts the related rows of a `select()`. */
+    order(column: string, options: { ascending?: boolean } & RelatedOptions = {}): this {
+        const key = options.ascending === false ? `${column}.desc` : column;
+        if (options.referencedTable) {
+            const name = `${options.referencedTable}.order`;
+            const before = this.params.get(name);
+            this.params.set(name, before ? `${before},${key}` : key);
+        } else this.orders.push(key);
         return this;
     }
 
-    /** Return at most `count` rows (the server caps this at 1000, default 100). */
-    limit(count: number): this {
-        this.params.set('limit', String(Math.max(0, Math.floor(count))));
+    /**
+     * Return at most `count` rows (the server caps this at 1000, default 100).
+     * `referencedTable` limits the related rows of each row instead.
+     */
+    limit(count: number, options: RelatedOptions = {}): this {
+        const name = options.referencedTable ? `${options.referencedTable}.limit` : 'limit';
+        this.params.set(name, String(Math.max(0, Math.floor(count))));
         return this;
     }
 

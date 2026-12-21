@@ -6,6 +6,7 @@ import (
 
 	"app/models"
 	"app/quotas"
+	"app/restapi"
 	"app/tursodb"
 )
 
@@ -49,6 +50,8 @@ const rulesHelp = "Laravel-style validation rules checked on every insert and up
 	"A failing write answers 422 validation_failed with Laravel-style messages per field."
 
 var rulesParam = object{"type": "array", "items": object{"type": "string"}, "description": rulesHelp}
+
+const columnsHelp = `Columns to return (default all). Related tables go along through foreign keys: "comments(id,body)" adds a list, "author:users!author_id(name)" one row under another name, "tags(name)" a many-to-many through its link table, "comments(count)" a count. "*" keeps every column beside them. Filters and order reach them with a dot, like "comments.approved"; "comments!inner(id)" keeps only rows with a match.`
 
 var filtersParam = object{
 	"type":        "array",
@@ -372,7 +375,7 @@ var rowTools = []tool{
 		description: `Read rows from a table with optional columns, filters, order, limit (default 100, max 1000) and offset. Returns {"rows": [...]}, plus "total" (all matching rows) when count is set. Example: {"table":"orders","filters":[{"column":"status","op":"eq","value":"paid"}],"order":[{"column":"created_at","desc":true}],"limit":20}.`,
 		params: object{
 			"table":   str("Table name."),
-			"columns": stringList("Columns to return (default all)."),
+			"columns": stringList(columnsHelp),
 			"filters": filtersParam,
 			"order": object{"type": "array", "description": `Sort order, e.g. [{"column":"created_at","desc":true}].`, "items": object{
 				"type": "object", "properties": object{"column": str("Column."), "desc": boolean("Descending.")}, "required": []string{"column"},
@@ -390,6 +393,9 @@ var rowTools = []tool{
 			}
 			var q tursodb.Query
 			if err := c.decode(&q); err != nil {
+				return nil, err
+			}
+			if err := restapi.Nest(&q); err != nil {
 				return nil, err
 			}
 			q.Nearest, q.Actor = nil, c.actor()
@@ -478,7 +484,7 @@ var rowTools = []tool{
 			"k":       integer("How many rows (default 10)."),
 			"metric":  object{"type": "string", "enum": []string{"cosine", "l2", "dot"}, "description": "Distance metric (default cosine)."},
 			"filters": filtersParam,
-			"columns": stringList("Columns to return (default all)."),
+			"columns": stringList(columnsHelp),
 		},
 		required: []string{"table", "column", "vector"},
 		scope:    models.ScopeDataRead,
@@ -491,6 +497,10 @@ var rowTools = []tool{
 			if err := c.decode(&q); err != nil {
 				return nil, err
 			}
+			q.Order = nil
+			if err := restapi.Nest(&q); err != nil {
+				return nil, err
+			}
 			var n tursodb.Nearest
 			if err := c.decode(&n); err != nil {
 				return nil, err
@@ -498,7 +508,7 @@ var rowTools = []tool{
 			if q.Limit, err = c.int("k", 10); err != nil {
 				return nil, err
 			}
-			q.Order, q.Offset, q.Nearest, q.Actor = nil, 0, &n, c.actor()
+			q.Offset, q.Nearest, q.Actor = 0, &n, c.actor()
 			rows, _, err := db.Select(c.ctx, table, q)
 			if err != nil {
 				return nil, err

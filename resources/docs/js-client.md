@@ -85,6 +85,38 @@ await tp.from('posts').select().not('status', 'eq', 'draft')
 
 The filters are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `is`, `in` and `not(column, op, value)`. Use `%` as the wildcard in `like` and `ilike`.
 
+## Related rows
+
+Name a table linked by a foreign key inside `select()`, in either direction:
+
+```ts
+const { data: posts } = await tp.from('posts').select('id, title, comments(id, body)')
+// [{ id: 1, title: 'Low tide', comments: [{ id: 7, body: 'Lovely' }] }]
+
+const { data: comment } = await tp.from('comments')
+  .select('body, post:posts(id, title)')
+  .eq('id', 7)
+  .single()
+// { body: 'Lovely', post: { id: 1, title: 'Low tide' } }
+```
+
+Filter, sort and limit the related rows of each row:
+
+```ts
+// the latest 3 approved comments per post
+await tp.from('posts').select('title, comments(body)')
+  .eq('comments.approved', true)
+  .order('created_at', { ascending: false, referencedTable: 'comments' })
+  .limit(3, { referencedTable: 'comments' })
+
+await tp.from('posts').select('title, comments(count)')                       // comments: [{ count: 3 }]
+await tp.from('posts').select('title, tags(name)')                            // many-to-many
+await tp.from('posts').select('title, tags!inner(name)').eq('tags.name', 'go') // only posts tagged go
+await tp.from('posts').select('title, comments(id)').is('comments', null)     // only posts without comments
+```
+
+[Related rows](/docs/rest#related-rows) in the REST docs covers nesting, picking between foreign keys, access rules and limits.
+
 ## Ordering and paging
 
 Call `order()` once per sort key. `limit()` defaults to 100 and is capped at 1000.

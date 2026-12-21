@@ -48,6 +48,51 @@ curl 'https://your-tidepool.example.com/rest/v1/<ref>/people?age=gte.18&age=lt.6
 
 URL-encode `%` as `%25`. Inside `in.(…)`, wrap values that contain commas in double quotes: `tag=in.("a,b",c)`.
 
+## Related rows
+
+`select` follows foreign keys, so one request can return a post with its comments. Name the table, with the columns you want in parentheses:
+
+```bash
+curl 'https://your-tidepool.example.com/rest/v1/<ref>/posts?select=id,title,comments(id,body)' \
+  -H "Authorization: Bearer tp_anon_..."
+```
+
+```json
+[{ "id": 1, "title": "Low tide", "comments": [{ "id": 7, "body": "Lovely" }] }]
+```
+
+It works in both directions, up to three levels deep:
+
+| `select=` | Result |
+| --- | --- |
+| `title,comments(id,body)` | each post with a list of comments |
+| `body,posts(title)` | each comment with its post, one object or `null` |
+| `body,post:posts(title)` | the same, returned as `post` |
+| `title,tags(name)` | many-to-many, through a table with a foreign key to both |
+| `title,comments(count)` | `"comments": [{ "count": 3 }]` |
+| `title,comments(body,profiles(name))` | comments, each with its author's profile |
+| `*,comments(*)` | every column of both |
+
+When two foreign keys link the tables, pick one by its column: `author:people!author_id(name),editor:people!editor_id(name)`. The error names your options. For many-to-many, pick the link table: `tags!post_tags(name)`. For a table that references itself, the table name gives the children and the column gives the parent: `comments(id),parent:parent_id(id)`.
+
+Put the name in front to filter, sort or limit the related rows of each row:
+
+| Parameter | Meaning |
+| --- | --- |
+| `comments.approved=is.true` | only approved comments; posts without any stay |
+| `comments.order=created_at.desc` | newest comments first |
+| `comments.limit=3`, `comments.offset=3` | three comments per post, then the next three |
+| `select=title,comments!inner(id)` | only posts with a comment that matches the filters |
+| `comments=is.null` | only posts without comments that match |
+
+`comments` has to be in `select`. With `profiles` nested inside it, write `comments.profiles.name=eq.Ada`.
+
+Every table keeps its own rules: clients never get [hidden columns](#column-access-hidden-and-read-only-fields), or rows outside their [read scope](/docs/hooks#scoping-reads), and a `before_select` hook that denies one of the tables denies the request. End users only see their own row in `users`, so keep public names in a table of their own, such as `profiles`.
+
+A response holds at most 10,000 related rows, or 20 MB of them, and a `select` at most 10 related tables. Foreign keys of more than one column can't be followed. An index on the foreign key column keeps large tables fast.
+
+Inserts, updates and deletes take `select` too, for what they return. The filters and limits on related rows only work on reads. A key needs `data:read` to select related rows, and a delete reads them after the rows are gone.
+
 ## Ordering and paging
 
 `order` takes comma-separated columns with an optional `.desc`. `limit` defaults to 100 and is capped at 1000.

@@ -159,6 +159,22 @@ await tp.from('posts').select().in('status', ['draft', 'in review'])
 
 Values in `in()` that contain commas, quotes, parentheses or spaces are quoted for you.
 
+### Related rows
+
+`select()` follows foreign keys in both directions, up to three levels deep:
+
+```ts
+await tp.from('posts').select('id, title, comments(id, body)')            // comments: a list
+await tp.from('comments').select('body, post:posts(title)')               // post: one object or null
+await tp.from('posts').select('title, tags(name), comments(count)')       // many-to-many, and a count
+await tp.from('posts').select('title, author:people!author_id(name)')     // picks one of two foreign keys
+
+await tp.from('posts').select('title, comments!inner(body)')              // !inner drops posts without a match
+  .eq('comments.approved', true)
+  .order('id', { ascending: false, referencedTable: 'comments' })
+  .limit(3, { referencedTable: 'comments' })                              // per post
+```
+
 ### Ordering and paging
 
 ```ts

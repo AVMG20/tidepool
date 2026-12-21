@@ -74,7 +74,8 @@ type Nearest struct {
 }
 
 type Query struct {
-	Columns []string `json:"columns"`
+	Columns []string `json:"columns"` // none or "*" for all; with only Embeds, none
+	Embeds  []Embed  `json:"-"`
 	Filters []Filter `json:"filters"`
 	Order   []Order  `json:"order"`
 	Limit   int      `json:"limit"`
@@ -97,107 +98,82 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 		return nil, 0, err
 	}
 
-	cols := "*"
-	selected := q.Columns
-	if len(selected) == 1 && selected[0] == "*" {
-		selected = nil
-	}
-	if len(selected) == 0 && q.Actor.IsClient() && len(t.HiddenColumns()) > 0 {
-		for _, c := range t.Columns {
-			if !c.Hidden {
-				selected = append(selected, c.Name)
-			}
-		}
-	}
-	if len(selected) > 0 {
-		quoted := make([]string, len(selected))
-		for i, c := range selected {
-			if err := visible(t, q.Actor, c); err != nil {
-				return nil, 0, err
-			}
-			quoted[i] = quote(c)
-		}
-		cols = strings.Join(quoted, ", ")
-	}
-
-	scope, err := d.ReadScope(ctx, t, q.Actor)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	filters := q.Filters
-	var args []any
-	var orderSQL []string
+	var distance, vector string
 	if n := q.Nearest; n != nil {
-		c := t.Column(n.Column)
-		if c == nil || c.Kind != KindVector || visible(t, q.Actor, n.Column) != nil {
-			var vectors []string
-			for _, c := range t.Columns {
-				if c.Kind == KindVector && visible(t, q.Actor, c.Name) == nil {
-					vectors = append(vectors, c.Name)
-				}
-			}
-			return nil, 0, fmt.Errorf("%w: %q is not a vector column on %s%s", ErrInvalid, n.Column, table, suggest(n.Column, vectors, "vector columns"))
-		}
-		fn := map[string]string{"": "vector_distance_cos", "cosine": "vector_distance_cos", "l2": "vector_distance_l2", "dot": "vector_distance_dot"}[strings.ToLower(n.Metric)]
-		if fn == "" {
-			return nil, 0, fmt.Errorf("%w: metric must be cosine, l2 or dot", ErrInvalid)
-		}
-		_, vec, err := encode(*c, n.Vector)
-		if err != nil {
+		if distance, vector, err = nearestSQL(t, q.Actor, n); err != nil {
 			return nil, 0, err
 		}
-		cols += ", " + fn + "(" + quote(c.Name) + ", vector32(?)) AS _distance"
-		args = append(args, vec)
-		orderSQL = append(orderSQL, "_distance ASC")
 		// Turso can't measure the distance to a row without a vector.
-		filters = append(slices.Clone(filters), Filter{Column: c.Name, Op: "not.is", Value: "null"})
+		q.Filters = append(slices.Clone(q.Filters), Filter{Column: n.Column, Op: "not.is", Value: "null"})
 	}
-	for _, o := range q.Order {
-		if t.Column(o.Column) == nil || visible(t, q.Actor, o.Column) != nil {
-			return nil, 0, fmt.Errorf("%w: cannot order by unknown column %q%s", ErrInvalid, o.Column, suggest(o.Column, t.columnNames(q.Actor), "columns"))
-		}
-		dir := "ASC"
-		if o.Desc {
-			dir = "DESC"
-		}
-		orderSQL = append(orderSQL, quote(o.Column)+" "+dir)
-	}
-
-	where, whereArgs, err := whereSQL(t, q.Actor, filters, scope)
+	p, err := d.scoped(ctx, t, q)
 	if err != nil {
 		return nil, 0, err
 	}
 
+	cols, order, args := p.selectSQL(), p.order, p.args
+	if distance != "" {
+		cols += ", " + distance + " AS _distance"
+		order = append([]string{"_distance ASC"}, order...)
+		args = append([]any{vector}, args...)
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 	limit = min(limit, MaxLimit)
 
-	stmt := "SELECT " + cols + " FROM " + quote(table) + where
-	if len(orderSQL) > 0 {
-		stmt += " ORDER BY " + strings.Join(orderSQL, ", ")
+	from := " FROM " + quote(table) + p.where
+	stmt := "SELECT " + cols + from
+	if len(order) > 0 {
+		stmt += " ORDER BY " + strings.Join(order, ", ")
 	}
 	stmt += " LIMIT " + strconv.Itoa(limit) + " OFFSET " + strconv.Itoa(max(q.Offset, 0))
 
-	rows, err := d.reader(ctx).QueryContext(ctx, stmt, append(args, whereArgs...)...)
+	res, err := d.reader(ctx).QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err := scanRecords(rows, t)
+	rows, err := scanRecords(res, t)
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := d.embed(ctx, p, rows); err != nil {
 		return nil, 0, err
 	}
 
 	total := int64(-1)
 	if q.Count {
-		if err := d.reader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(table)+where, whereArgs...).Scan(&total); err != nil {
+		if err := d.reader(ctx).QueryRowContext(ctx, "SELECT COUNT(*)"+from, p.args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 	}
 
-	return out, total, nil
+	return rows, total, nil
+}
+
+// nearestSQL is the expression that measures the distance to a vector, with
+// its argument.
+func nearestSQL(t *Table, actor Actor, n *Nearest) (string, string, error) {
+	c := t.Column(n.Column)
+	if c == nil || c.Kind != KindVector || visible(t, actor, n.Column) != nil {
+		var vectors []string
+		for _, c := range t.Columns {
+			if c.Kind == KindVector && visible(t, actor, c.Name) == nil {
+				vectors = append(vectors, c.Name)
+			}
+		}
+		return "", "", fmt.Errorf("%w: %q is not a vector column on %s%s", ErrInvalid, n.Column, t.Name, suggest(n.Column, vectors, "vector columns"))
+	}
+	fn := map[string]string{"": "vector_distance_cos", "cosine": "vector_distance_cos", "l2": "vector_distance_l2", "dot": "vector_distance_dot"}[strings.ToLower(n.Metric)]
+	if fn == "" {
+		return "", "", fmt.Errorf("%w: metric must be cosine, l2 or dot", ErrInvalid)
+	}
+	_, vec, err := encode(*c, n.Vector)
+	if err != nil {
+		return "", "", err
+	}
+	return fn + "(" + quote(c.Name) + ", vector32(?))", vec.(string), nil
 }
 
 // Insert adds rows one by one in a transaction, running hooks for each, and
@@ -531,6 +507,9 @@ func whereSQL(t *Table, actor Actor, filters []Filter, scope Scope) (string, []a
 	var args []any
 	for _, f := range filters {
 		if t.Column(f.Column) == nil || visible(t, actor, f.Column) != nil {
+			if related, _, dotted := strings.Cut(f.Column, "."); dotted {
+				return "", nil, fmt.Errorf("%w: to filter on %s, add %s(...) to the selected columns", ErrInvalid, f.Column, related)
+			}
 			return "", nil, fmt.Errorf("%w: cannot filter on unknown column %q%s", ErrInvalid, f.Column, suggest(f.Column, t.columnNames(actor), "columns"))
 		}
 		expr, a, err := filterSQL(t.Column(f.Column), f)
@@ -541,6 +520,9 @@ func whereSQL(t *Table, actor Actor, filters []Filter, scope Scope) (string, []a
 		args = append(args, a...)
 	}
 	for _, group := range scope {
+		if len(group) == 0 {
+			group = []Filter{{Column: t.Columns[0].Name, Op: "in", Value: []any{}}}
+		}
 		alternatives := make([]string, 0, len(group))
 		for _, f := range group {
 			c := t.Column(f.Column)
@@ -553,9 +535,6 @@ func whereSQL(t *Table, actor Actor, filters []Filter, scope Scope) (string, []a
 			}
 			alternatives = append(alternatives, expr)
 			args = append(args, a...)
-		}
-		if len(alternatives) == 0 {
-			alternatives = append(alternatives, "0")
 		}
 		parts = append(parts, "("+strings.Join(alternatives, " OR ")+")")
 	}
@@ -575,7 +554,7 @@ func filterSQL(c *Column, f Filter) (string, []any, error) {
 	switch op {
 	case "eq", "neq", "gt", "gte", "lt", "lte":
 		sym := map[string]string{"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
-		mark, arg, err := encode(*c, f.Value)
+		mark, arg, err := encode(*c, asNumber(c.Kind, f.Value))
 		if err != nil {
 			return "", nil, err
 		}
@@ -607,12 +586,14 @@ func filterSQL(c *Column, f Filter) (string, []any, error) {
 			return "", nil, err
 		}
 		if len(vals) == 0 {
-			expr = "0"
+			// Never true. Turso drops the parameters next to a literal 0, and
+			// then refuses their arguments.
+			expr = col + " IS NOT " + col
 			break
 		}
 		marks := make([]string, len(vals))
 		for i, v := range vals {
-			mark, arg, err := encode(*c, v)
+			mark, arg, err := encode(*c, asNumber(c.Kind, v))
 			if err != nil {
 				return "", nil, err
 			}
@@ -628,6 +609,27 @@ func filterSQL(c *Column, f Filter) (string, []any, error) {
 		expr = "NOT (" + expr + ")"
 	}
 	return expr, args, nil
+}
+
+// asNumber turns a filter value sent as text into a number for numeric
+// columns, so it compares as one.
+func asNumber(kind Kind, v any) any {
+	s, ok := v.(string)
+	if !ok {
+		return v
+	}
+	switch kind {
+	case KindInteger:
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n
+		}
+		fallthrough
+	case KindReal, KindNumeric:
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+	}
+	return v
 }
 
 func listValue(v any) ([]any, error) {
@@ -655,13 +657,22 @@ func listValue(v any) ([]any, error) {
 }
 
 func scanRecords(rows *sql.Rows, t *Table) ([]map[string]any, error) {
+	out := []map[string]any{}
+	err := eachRecord(rows, t, func(rec map[string]any, _ int) error {
+		out = append(out, rec)
+		return nil
+	})
+	return out, err
+}
+
+// eachRecord calls visit with each row and the size of its text and blobs.
+func eachRecord(rows *sql.Rows, t *Table, visit func(rec map[string]any, size int) error) error {
 	defer rows.Close()
 
 	names, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := []map[string]any{}
 	for rows.Next() {
 		vals := make([]any, len(names))
 		ptrs := make([]any, len(names))
@@ -669,17 +680,26 @@ func scanRecords(rows *sql.Rows, t *Table) ([]map[string]any, error) {
 			ptrs[i] = &vals[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
+			return err
 		}
 		rec := make(map[string]any, len(names))
+		size := 0
 		for i, n := range names {
 			var col *Column
 			if t != nil {
 				col = t.Column(n)
 			}
 			rec[n] = decode(col, vals[i])
+			switch v := vals[i].(type) {
+			case string:
+				size += len(v)
+			case []byte:
+				size += len(v)
+			}
 		}
-		out = append(out, rec)
+		if err := visit(rec, size); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }

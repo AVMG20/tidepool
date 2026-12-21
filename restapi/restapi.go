@@ -24,30 +24,24 @@ func Parse(params url.Values, skip ...string) (tursodb.Query, error) {
 	var q tursodb.Query
 	var err error
 
-	q.Columns = Select(params.Get("select"))
-	if q.Order, err = Order(params.Get("order")); err != nil {
+	if q.Columns, q.Embeds, err = Select(params.Get("select")); err != nil {
 		return q, err
 	}
-	if q.Limit, err = number(params, "limit"); err != nil {
-		return q, err
-	}
-	if q.Offset, err = number(params, "offset"); err != nil {
+	if err := page(&q, params, ""); err != nil {
 		return q, err
 	}
 	q.Count = params.Get("count") == "exact"
-	q.Filters, err = Filters(params, skip...)
-	return q, err
-}
 
-// Select splits "a,b" into columns; "*" or nothing selects every column.
-func Select(s string) []string {
-	var cols []string
-	for _, c := range strings.Split(s, ",") {
-		if c = strings.TrimSpace(c); c != "" && c != "*" {
-			cols = append(cols, c)
+	filters, err := Filters(params, append(paging(q, ""), skip...)...)
+	if err != nil {
+		return q, err
+	}
+	for _, f := range filters {
+		if err := addFilter(&q, f); err != nil {
+			return q, err
 		}
 	}
-	return cols
+	return q, nil
 }
 
 // Order reads "col.desc,col2" (asc, desc, nullsfirst and nullslast modifiers).
@@ -123,42 +117,6 @@ func ParseFilter(column, expr string) (tursodb.Filter, error) {
 	return f, nil
 }
 
-// Coerce turns filter values sent as text into numbers for numeric columns,
-// so they compare as numbers.
-func Coerce(t *tursodb.Table, filters []tursodb.Filter) {
-	for i, f := range filters {
-		c := t.Column(f.Column)
-		if c == nil {
-			continue
-		}
-		switch v := f.Value.(type) {
-		case string:
-			filters[i].Value = coerce(c.Kind, v)
-		case []any:
-			for j, e := range v {
-				if s, ok := e.(string); ok {
-					v[j] = coerce(c.Kind, s)
-				}
-			}
-		}
-	}
-}
-
-func coerce(kind tursodb.Kind, s string) any {
-	switch kind {
-	case tursodb.KindInteger:
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-			return n
-		}
-		fallthrough
-	case tursodb.KindReal, tursodb.KindNumeric:
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
-			return f
-		}
-	}
-	return s
-}
-
 // List splits the inside of in.(...), a,b,"c,d", into values. Double quotes
 // keep commas and spaces, and a backslash escapes the next character (\" or
 // \\), as PostgREST clients send them.
@@ -198,7 +156,7 @@ func List(s string) []any {
 	return out
 }
 
-func number(params url.Values, name string) (int, error) {
+func whole(params url.Values, name string) (int, error) {
 	v := params.Get(name)
 	if v == "" {
 		return 0, nil

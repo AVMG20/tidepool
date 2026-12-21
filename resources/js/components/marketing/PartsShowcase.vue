@@ -16,17 +16,18 @@ const parts = [
     {
         name: 'Database',
         href: '/docs/rest',
-        text: 'Each project is its own Turso file, with writes that run concurrently. Every table gets a REST API.',
+        text: 'Each project is its own Turso file, with writes that run concurrently. Every table gets a REST API that follows your foreign keys.',
         snippets: [
             js(`const { data } = await tp
   .from('posts')
-  .select('id,title')
+  .select('title, comments(body)')
   .eq('public', true)`),
             json(
                 'data',
                 `[
-  { "id": 1, "title": "Low tide at seven" },
-  { "id": 4, "title": "What lives in a pool" }
+  { "title": "Low tide at seven",
+    "comments": [{ "body": "Bring boots" }] },
+  { "title": "What lives in a pool", "comments": [] }
 ]`,
             ),
         ],
