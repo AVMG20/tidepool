@@ -14,6 +14,7 @@ There is no RLS. Business logic lives in **code**: Go functions that run as HTTP
 - `access/`: who is calling. Middleware `access.Account{}`, `access.Project{}` (management API and dashboard: session, account token, project token, or the dashboard's service JWT), `access.Client{}` (public surfaces: project token, owner's account token, end-user JWT, or no key), `access.Scope("data:write")`. Then `access.From(ctx)` returns the `*Principal` (`Can(scope)`, `Role()`, `Actor(source)`). `access.SignJWT` / `access.VerifyJWT` (HS256, per-project secret). `access.Deny(status, msg)` is the standard JSON error.
 - `models/`: `User`, `Project` (Ref, Name, JWTSecret), `Token` (kinds account/project, roles anon/service, scopes, `NewTokenSecret`, `HashToken`), `SavedQuery`, `Function`, `FunctionLog`, `Secret`, `Webhook`, `WebhookDelivery`, plus migration `2026_12_21_000000_create_tidepool_tables`.
 - `services.Services.Turso`: the `*tursodb.Manager`. Get it with `services.From(r).Turso`.
+- `handlers/dashboard`: `dashboard.Render(r, "Project/Page", props)` renders a `/project/{ref}` page with the shared project props (`project`, `projects`, `token`). Routes must run `auth.Authenticate{}` + `access.Project{}`.
 - Route registration is split per workstream: `routes/platform.go` (platformWeb/API/Bare) and `routes/logic.go` (logicWeb/API/Bare). Edit only your own file. `routes/api.go` is mounted under `/api`, so register `/v1/...` there and it answers at `/api/v1/...`.
 
 ## Conventions
