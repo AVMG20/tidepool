@@ -28,7 +28,7 @@ const groups: { label: string; items: DocLink[] }[] = [
     {
         label: 'Client',
         items: [
-            { slug: 'js-client', title: 'JS client reference' },
+            { slug: 'js-client', title: 'JS client' },
             { slug: 'rest', title: 'REST API' },
         ],
     },
@@ -39,12 +39,17 @@ const groups: { label: string; items: DocLink[] }[] = [
             { slug: 'storage', title: 'Storage & image transforms' },
             { slug: 'realtime', title: 'Realtime' },
             { slug: 'functions', title: 'Go functions & hooks' },
+            { slug: 'hooks', title: 'Table hooks' },
             { slug: 'webhooks', title: 'Webhooks' },
         ],
     },
     {
         label: 'Agents',
         items: [{ slug: 'mcp', title: 'MCP & agents' }],
+    },
+    {
+        label: 'Operate',
+        items: [{ slug: 'self-hosting', title: 'Admin & self-hosting' }],
     },
 ];
 
@@ -63,13 +68,37 @@ const slug = computed(() => {
 });
 const current = computed(() => flat.find((d) => d.slug === slug.value) ?? null);
 const source = computed(() => (current.value ? (sources[slug.value] ?? null) : null));
+
+const toc = ref<TocEntry[]>([]);
+watch(slug, () => {
+    toc.value = [];
+    nextTick(() => {
+        if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+    });
+});
+
+/** The title and intro (everything before the first ## heading) and the sections after it. */
+const parts = computed(() => {
+    const src = source.value ?? '';
+    const at = src.search(/^## /m);
+    return at < 0 ? { head: src, body: '' } : { head: src.slice(0, at), body: src.slice(at) };
+});
+
+/** The ## headings with their ### children, for the table of contents at the top. */
+const outline = computed(() => {
+    const out: { entry: TocEntry; children: TocEntry[] }[] = [];
+    for (const entry of toc.value) {
+        if (entry.depth === 2 || !out.length) out.push({ entry, children: [] });
+        else out[out.length - 1]!.children.push(entry);
+    }
+    return out;
+});
 const index = computed(() => flat.findIndex((d) => d.slug === slug.value));
 const prev = computed(() => (index.value > 0 ? flat[index.value - 1] : null));
 const next = computed(() => (index.value >= 0 && index.value < flat.length - 1 ? flat[index.value + 1] : null));
 
 const href = (s: string) => (s === 'getting-started' ? '/docs' : `/docs/${s}`);
 
-const toc = ref<TocEntry[]>([]);
 const activeId = ref<string | null>(null);
 const mobileOpen = ref(false);
 const article = ref<HTMLElement>();
@@ -169,8 +198,37 @@ function scrollToHeading(id: string) {
 
                 <template v-if="current && source">
                     <p class="mb-3 label-xs text-brand-text!">{{ current.group }}</p>
-                    <div ref="article" @click="onClick">
-                        <Markdown :key="slug" :source="source" class="max-w-3xl" @toc="toc = $event" />
+                    <div ref="article" class="docs-article max-w-3xl" @click="onClick">
+                        <Markdown :key="`${slug}-head`" :source="parts.head" class="docs-head" />
+
+                        <nav
+                            v-if="outline.length"
+                            aria-label="Table of contents"
+                            class="mt-8 rounded-lg border bg-card/60 px-5 py-4"
+                        >
+                            <ul class="columns-1 gap-x-10 text-sm sm:columns-2">
+                                <li v-for="group in outline" :key="group.entry.id" class="break-inside-avoid py-1">
+                                    <a
+                                        :href="`#${group.entry.id}`"
+                                        class="text-foreground/85 underline-offset-4 hover:text-brand-text hover:underline"
+                                        @click.prevent="scrollToHeading(group.entry.id)"
+                                        >{{ group.entry.text }}</a
+                                    >
+                                    <ul v-if="group.children.length" class="mt-1 flex flex-col gap-1 border-l pl-3">
+                                        <li v-for="child in group.children" :key="child.id">
+                                            <a
+                                                :href="`#${child.id}`"
+                                                class="text-[13px] text-muted-foreground underline-offset-4 hover:text-brand-text hover:underline"
+                                                @click.prevent="scrollToHeading(child.id)"
+                                                >{{ child.text }}</a
+                                            >
+                                        </li>
+                                    </ul>
+                                </li>
+                            </ul>
+                        </nav>
+
+                        <Markdown v-if="parts.body" :key="slug" :source="parts.body" class="docs-body" @toc="toc = $event" />
                     </div>
 
                     <nav aria-label="Pagination" class="mt-16 grid max-w-3xl gap-3 border-t pt-8 sm:grid-cols-2">
@@ -273,3 +331,29 @@ function scrollToHeading(id: string) {
         </Sheet>
     </div>
 </template>
+
+<style scoped>
+/* Keep running text at a readable measure; code blocks and tables may use the full column. */
+.docs-article :deep(:is(p, li, blockquote)) {
+    max-width: 72ch;
+}
+.docs-article :deep(.docs-head h1) {
+    margin-bottom: 0.75rem;
+}
+.docs-article :deep(.docs-head p) {
+    font-size: 1.0625rem;
+    line-height: 1.75rem;
+    color: var(--muted-foreground);
+}
+/* The first section follows the table of contents, so it needs no divider. */
+.docs-article :deep(.docs-body > h2:first-child) {
+    margin-top: 2.5rem;
+}
+.docs-article :deep(.docs-body h2) {
+    margin-top: 3.5rem;
+}
+.docs-article :deep(.docs-body h2 + p),
+.docs-article :deep(.docs-body h3 + p) {
+    margin-top: 0.75rem;
+}
+</style>

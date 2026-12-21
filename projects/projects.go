@@ -150,8 +150,8 @@ func Summaries(ctx context.Context, user *models.User) ([]Summary, error) {
 			continue
 		}
 		out[i].SizeBytes = db.Size()
-		if tables, err := db.Tables(ctx); err == nil {
-			out[i].Tables = len(tables)
+		if names, err := db.TableNames(ctx); err == nil {
+			out[i].Tables = len(names)
 		}
 	}
 	return out, nil

@@ -20,6 +20,7 @@ const ERRORS_TABLE = `| Status | Code | When |
 | 403 | \`forbidden\` | The key lacks the scope this call needs |
 | 404 | \`not_found\` | Unknown table, row, bucket or file |
 | 409 | \`conflict\` | A unique constraint, or an email that is already registered |
+| 422 | \`validation_failed\` | A column's validation rules failed; \`fields\` lists the messages per column |
 | 422 | \`rejected\` | A before hook called \`tidepool.Reject\` (the hook may pick another status) |
 | 507 | \`quota_exceeded\` | The project owner's storage quota is full: inserts, updates and uploads are refused |`;
 

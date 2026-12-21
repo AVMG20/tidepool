@@ -115,7 +115,7 @@ func ParseFilter(column, expr string) (tursodb.Filter, error) {
 		if !strings.HasPrefix(value, "(") || !strings.HasSuffix(value, ")") {
 			return f, fmt.Errorf("%w: in filters look like in.(a,b,c)", tursodb.ErrInvalid)
 		}
-		f.Value = list(value[1 : len(value)-1])
+		f.Value = List(value[1 : len(value)-1])
 	}
 	if negate {
 		f.Op = "not." + op
@@ -159,25 +159,42 @@ func coerce(kind tursodb.Kind, s string) any {
 	return s
 }
 
-// list splits a,b,"c,d" into values, honouring double quotes.
-func list(s string) []any {
+// List splits the inside of in.(...), a,b,"c,d", into values. Double quotes
+// keep commas and spaces, and a backslash escapes the next character (\" or
+// \\), as PostgREST clients send them.
+func List(s string) []any {
 	out := []any{}
+	if strings.TrimSpace(s) == "" {
+		return out
+	}
 	var cur strings.Builder
-	quoted := false
-	for _, r := range s {
+	quoted, wasQuoted := false, false
+	flush := func() {
+		v := cur.String()
+		if !wasQuoted {
+			v = strings.TrimSpace(v)
+		}
+		out = append(out, v)
+		cur.Reset()
+		wasQuoted = false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		switch {
-		case r == '"':
+		case c == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+		case c == '"':
 			quoted = !quoted
-		case r == ',' && !quoted:
-			out = append(out, strings.TrimSpace(cur.String()))
-			cur.Reset()
+			wasQuoted = true
+		case c == ',' && !quoted:
+			flush()
+		case !quoted && wasQuoted && (c == ' ' || c == '\t'):
 		default:
-			cur.WriteRune(r)
+			cur.WriteByte(c)
 		}
 	}
-	if s != "" {
-		out = append(out, strings.TrimSpace(cur.String()))
-	}
+	flush()
 	return out
 }
 

@@ -2,6 +2,8 @@
 package projectwebhooks
 
 import (
+	"net/http"
+
 	"go.laravel.com/web"
 
 	"app/access"
@@ -36,7 +38,7 @@ func Store(r *web.Request) *web.Response {
 func Update(r *web.Request) *web.Response {
 	id, err := r.PathInt("id")
 	if err != nil {
-		return web.Fail(err)
+		return access.Deny(http.StatusNotFound, "webhook not found")
 	}
 	wh, err := webhooks.Find(r, access.From(r).Project, id)
 	if err != nil {
@@ -58,7 +60,7 @@ func Update(r *web.Request) *web.Response {
 func Destroy(r *web.Request) *web.Response {
 	id, err := r.PathInt("id")
 	if err != nil {
-		return web.Fail(err)
+		return access.Deny(http.StatusNotFound, "webhook not found")
 	}
 	wh, err := webhooks.Find(r, access.From(r).Project, id)
 	if err != nil {

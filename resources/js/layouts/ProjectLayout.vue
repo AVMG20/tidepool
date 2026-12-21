@@ -45,11 +45,13 @@ useStatusToast();
         <!-- Icon rail -->
         <nav
             aria-label="Project"
-            class="hidden w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 md:flex"
+            class="hidden w-14 shrink-0 flex-col items-center gap-1 border-r bg-sidebar pb-2 md:flex"
         >
-            <Link href="/projects" class="mb-2 flex size-9 items-center justify-center rounded-md hover:bg-sidebar-accent" aria-label="All projects">
-                <AppLogo :wordmark="false" />
-            </Link>
+            <div class="mb-1 flex h-12 w-full shrink-0 items-center justify-center border-b">
+                <Link href="/projects" class="flex size-9 items-center justify-center rounded-md hover:bg-sidebar-accent" aria-label="All projects">
+                    <AppLogo :wordmark="false" />
+                </Link>
+            </div>
             <template v-for="(group, g) in projectNav" :key="g">
                 <div v-if="g > 0" class="my-1 h-px w-6 bg-border" />
                 <Tooltip v-for="item in group" :key="item.key">

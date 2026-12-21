@@ -13,6 +13,7 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 }
 
 // Hooks: runs for the {table, event} pairs in the function's hooks.
+// w.Phase tells which phase it runs in when one function has several.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	return nil
 }
@@ -21,9 +22,15 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 ## Triggers
 
 - **HTTP** (`http: true`): `Handle` answers every method. Non-public functions need a key (`Authorization: Bearer <key>` or `apikey`); public ones accept anonymous calls. Timeout: 10s.
-- **Hooks**: events `before_insert`, `before_update`, `before_delete`, `after_insert`, `after_update`, `after_delete` on a table (or `"*"` for every table). Timeout: 2s.
-  - **Before** hooks run inside the write's transaction for writes made through REST, MCP, the dashboard and the SDK's `ctx.DB.Insert/Update/Delete`. Return an error to reject the write (the whole request fails); change `w.New` to change what is written. Raw SQL (`/sql`, `ctx.DB.Exec`) does not run hooks.
-  - **After** hooks run asynchronously after commit (within about a second). They cannot reject anything. Beware of loops: an after hook that writes to the table it watches triggers itself again.
+- **Hooks**: `{table, event}` pairs (table `"*"` matches every table). Each event is a phase and an operation; timeout 2s per hook. Hooks run for writes through REST, MCP, the dashboard and `ctx.DB.Insert/Update/Delete`; raw SQL (`/sql`, `ctx.DB.Exec`) does not run hooks.
+
+| Phase | Events | When | Can |
+| --- | --- | --- | --- |
+| **before** | `before_insert`, `before_update`, `before_delete` | in the write's transaction, before the row is written | validate, `Reject` (nothing is written), change `w.New` (fill or override columns, including read-only ones) |
+| **after** | `after_insert`, `after_update`, `after_delete` | in the same transaction, right after the row is written; `w.New` is the stored row with its generated `id` and defaults, `w.Old` the previous row | write to other tables with `ctx.DB` (atomically: everything commits or rolls back together), `Reject` to roll back the whole write |
+| **on** | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously (within about a second), best effort | side effects outside the database: emails, `ctx.Fetch` to other APIs. Cannot reject; an error is only logged |
+
+Writes a hook makes with `ctx.DB.Insert/Update/Delete` run that table's own hooks too, in the same transaction, and are published (realtime, webhooks, on hooks) only after the outer write commits. Nesting stops at 8 levels with a 422 (`hooks nested writes more than 8 levels deep`), which usually means a hook triggers itself.
 
 ## Handle's return value
 
@@ -57,9 +64,12 @@ Helpers: `tidepool.JSON(status, body)`, `tidepool.Text(status, text)`, `tidepool
 
 ## tidepool.Write
 
-`Op` (`insert`, `update`, `delete`), `Table`, `New map[string]any` (values being written: the changed columns for updates, nil for deletes), `Old map[string]any` (the current row for updates and deletes), `User` and `Source` (`rest`, `mcp`, `dashboard`, `function`, ...).
+`Phase` (`before`, `after`, `on`), `Op` (`insert`, `update`, `delete`), `Table`, `New map[string]any`, `Old map[string]any`, `User` and `Source` (`rest`, `mcp`, `dashboard`, `function`, ...).
 
-Values in `New` arrive as the client sent them: JSON numbers are `float64`, booleans `bool`. Values read with `ctx.DB` are SQL values: integers `int64`, reals `float64`, text `string`, blobs `[]byte`, NULL `nil` (booleans are stored as `int64` 0/1).
+- before: `New` holds the values being written (only the changed columns for updates, nil for deletes) and may be changed; `Old` is the current row for updates and deletes.
+- after and on: `New` is the stored row (nil for deletes) and `Old` the previous row. Changing `New` has no effect.
+
+In before hooks, values in `New` arrive as the client sent them: JSON numbers are `float64`, booleans `bool`. In after and on hooks they are stored values: integers `int64`, reals `float64`, booleans `bool`. Values read with `ctx.DB` are SQL values: integers `int64`, reals `float64`, text `string`, blobs `[]byte`, NULL `nil` (booleans are stored as `int64` 0/1).
 
 ## ctx.DB
 
@@ -74,8 +84,8 @@ updated, err := ctx.DB.Update("posts", tidepool.Where{"id": 1}, map[string]any{"
 deleted, err := ctx.DB.Delete("posts", tidepool.Where{"id": 1})
 ```
 
-- `Query`, `First` and `Exec` run raw SQL with `?` placeholders. Inside a before hook they run in the write's transaction (they see the row being written and roll back with it).
-- `Select`, `Insert`, `Update` and `Delete` use the data plane: column types are converted (JSON, booleans, vectors), before hooks run, and changes reach realtime, webhooks and after hooks. They are not available inside before hooks (use `Exec`). `Where` matches equal values (`nil` matches NULL); use `Query` for anything more complex.
+- `Query`, `First` and `Exec` run raw SQL with `?` placeholders. `Select`, `Insert`, `Update` and `Delete` use the data plane: column types are converted (JSON, booleans, vectors) and the table's hooks run. `Where` matches equal values (`nil` matches NULL); use `Query` for anything more complex.
+- Inside before and after hooks, all of them run in the write's transaction: they see the rows written so far and commit or roll back with the write. In HTTP functions and on hooks, each data-plane call is its own transaction.
 - Functions act with the service role: they can read and write every table.
 
 ## Rejecting
@@ -90,7 +100,92 @@ return tidepool.Reject(403, "only the author can edit a post")
 
 `tidepool` plus these standard packages: bytes, cmp, crypto/aes, crypto/cipher, crypto/ed25519, crypto/hmac, crypto/md5, crypto/rand, crypto/sha1, crypto/sha256, crypto/sha512, crypto/subtle, encoding/base32, encoding/base64, encoding/binary, encoding/csv, encoding/hex, encoding/json, encoding/xml, errors, fmt, hash, hash/crc32, hash/fnv, html, io, maps, math, math/big, math/bits, math/rand, math/rand/v2, net/url, regexp, slices, sort, strconv, strings, time, unicode, unicode/utf16, unicode/utf8. No `os`, `net`, `reflect`, `unsafe` and so on, and no `go` statements. Use `ctx.Fetch` for HTTP and `ctx.Log` for output.
 
-## Example: business rules as a hook
+## Example: a webshop
+
+Tables: `products(id, name, price real, stock integer)` and `orders(id, product_id, quantity, unit_price real read_only, total real read_only, status text read_only)`, plus `audit(action)`. Read-only columns can't be set by clients (anon key, end users); hooks set them. One function attached to `{orders, before_insert}` and `{orders, after_insert}` prices the order and takes the stock atomically:
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"tidepool"
+)
+
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	if w.Phase == "after" {
+		return reserve(ctx, w)
+	}
+
+	// before_insert: validate and enrich the order from the current product.
+	qty := number(w.New["quantity"])
+	if qty < 1 {
+		return tidepool.Reject(422, "quantity must be at least 1")
+	}
+	product, err := ctx.DB.First("SELECT name, price, stock FROM products WHERE id = ?", w.New["product_id"])
+	if err != nil {
+		return err
+	}
+	if product == nil {
+		return tidepool.Reject(422, "unknown product")
+	}
+	if number(product["stock"]) < qty {
+		return tidepool.Reject(422, fmt.Sprintf("only %v of %v left", product["stock"], product["name"]))
+	}
+	w.New["unit_price"] = product["price"]
+	w.New["total"] = number(product["price"]) * qty
+	w.New["status"] = "placed"
+	return nil
+}
+
+// after_insert: the order is stored (w.New["id"] is set); take the stock and
+// audit it in the same transaction. A Reject here rolls the order back too.
+func reserve(ctx *tidepool.Context, w *tidepool.Write) error {
+	qty := number(w.New["quantity"])
+	product, err := ctx.DB.First("SELECT stock FROM products WHERE id = ?", w.New["product_id"])
+	if err != nil {
+		return err
+	}
+	if _, err := ctx.DB.Update("products", tidepool.Where{"id": w.New["product_id"]}, map[string]any{"stock": number(product["stock"]) - qty}); err != nil {
+		return err
+	}
+	_, err = ctx.DB.Insert("audit", map[string]any{"action": fmt.Sprintf("order %v reserved %v", w.New["id"], qty)})
+	return err
+}
+
+func number(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	}
+	return 0
+}
+```
+
+A second function on `{orders, on_insert}` sends the receipt once the order is committed:
+
+```go
+package main
+
+import "tidepool"
+
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	res, err := ctx.Fetch("POST", "https://api.mailer.example/send", map[string]any{
+		"template": "receipt", "order": w.New["id"], "total": w.New["total"],
+	}, map[string]string{"Authorization": "Bearer " + ctx.Env("MAILER_KEY")})
+	if err != nil || !res.OK() {
+		ctx.Log("receipt not sent for order", w.New["id"], err)
+	}
+	return nil
+}
+```
+
+A client then just inserts `{"product_id": 1, "quantity": 2}` with its key or JWT and gets back the priced order; an order for more than the stock fails with 422 and changes nothing.
+
+## Example: comment rules
 
 Attach to `{table: "comments", event: "before_insert"}`:
 
@@ -161,6 +256,6 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 `POST /api/v1/projects/{ref}/functions/{slug}/invoke` (MCP: `invoke_function`) runs a function without publishing anything:
 
 - HTTP: `{"method": "POST", "path": "/", "query": {}, "headers": {}, "body": {...}}` returns `{status, headers, body, logs, error, duration_ms}`.
-- Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` returns `{accepted, status, error, new, logs, duration_ms}`. SQL the hook runs is rolled back.
+- Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` (any phase) returns `{accepted, status, error, new, logs, duration_ms}`. Everything the hook writes is rolled back.
 
 Every invocation is recorded in the function's logs (`GET .../functions/{slug}/logs`, MCP `get_function_logs`).

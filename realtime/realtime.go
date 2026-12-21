@@ -72,6 +72,7 @@ type subscription struct {
 type conn struct {
 	id     string
 	ref    string
+	client bool // an anon key or end user, who doesn't see hidden columns
 	hub    *Hub
 	out    chan message
 	cancel context.CancelFunc
@@ -82,8 +83,9 @@ type conn struct {
 }
 
 // Serve upgrades the request to a WebSocket for project ref and runs it
-// until the client leaves. The caller has already checked the key.
-func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string) {
+// until the client leaves. The caller has already checked the key; client
+// is true for anon keys and end users, who don't see hidden columns.
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string, client bool) {
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -94,7 +96,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	c := &conn{id: rand.Text()[:12], ref: ref, hub: h, out: make(chan message, queue), cancel: cancel, subs: map[string]subscription{}, channels: map[string]bool{}}
+	c := &conn{id: rand.Text()[:12], ref: ref, client: client, hub: h, out: make(chan message, queue), cancel: cancel, subs: map[string]subscription{}, channels: map[string]bool{}}
 	changes, stop := h.bus.Subscribe(ref)
 	defer stop()
 	defer h.leaveAll(c)
@@ -265,10 +267,18 @@ func (c *conn) matching(ch tursodb.Change) []message {
 		if s.table != "*" && s.table != ch.Table && ch.Type != "SCHEMA" {
 			continue
 		}
-		if s.filter != nil && !s.filter.match(ch.Record) && !s.filter.match(ch.OldRecord) {
+		if s.filter != nil && (c.client && slices.Contains(ch.Hidden, s.filter.column) || !s.filter.match(ch.Record) && !s.filter.match(ch.OldRecord)) {
 			continue
 		}
 		out = append(out, message{Type: "change", ID: id, Change: &ch})
+	}
+	if c.client && len(ch.Hidden) > 0 && len(out) > 0 {
+		shown := ch
+		shown.Record = tursodb.StripRecord(ch.Record, ch.Hidden)
+		shown.OldRecord = tursodb.StripRecord(ch.OldRecord, ch.Hidden)
+		for i := range out {
+			out[i].Change = &shown
+		}
 	}
 	return out
 }

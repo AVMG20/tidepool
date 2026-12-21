@@ -26,7 +26,12 @@ func Functions(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return Render(r, "Project/Functions/Index", inertia.Props{"functions": fns, "secrets": secrets})
+	triggers, err := functions.Triggers(r, project)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Functions/Index", inertia.Props{"functions": fns, "secrets": secrets, "hooks": triggers, "templates": functions.Templates})
 }
 
 func Function(r *web.Request) *web.Response {
@@ -86,13 +91,5 @@ func tableNames(r *web.Request) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	tables, err := db.Tables(r)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(tables))
-	for _, t := range tables {
-		names = append(names, t.Name)
-	}
-	return names, nil
+	return db.TableNames(r)
 }

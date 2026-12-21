@@ -78,7 +78,7 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 }
 ```
 
-The SDK gives the function: `ctx.DB` (Query/First/Exec in the write's transaction for hooks; Select/Insert/Update/Delete through the data plane for HTTP functions), `ctx.Env(name)` (project secrets), `ctx.Log(...)`, `ctx.User` (actor: role, user id, claims), `ctx.Fetch(...)` (outbound HTTP with a timeout), and `tidepool.Reject(status, msg)`. Before hooks may change `w.New`. After hooks run asynchronously off the change bus. Enforce timeouts and record every invocation in `function_logs`. Saving a function validates it with yaegi and stores `build_error`.
+The SDK gives the function: `ctx.DB` (Query/First/Exec in the write's transaction for hooks; Select/Insert/Update/Delete through the data plane for HTTP functions), `ctx.Env(name)` (project secrets), `ctx.Log(...)`, `ctx.User` (actor: role, user id, claims), `ctx.Fetch(...)` (outbound HTTP with a timeout), and `tidepool.Reject(status, msg)`. Before hooks may change `w.New`; after hooks run in the same transaction once the row is stored; on hooks run asynchronously off the change bus (see "Hook phases" below). Enforce timeouts and record every invocation in `function_logs`. Saving a function validates it with yaegi and stores `build_error`.
 
 ## Webhooks (logic workstream)
 
@@ -197,5 +197,41 @@ JSON endpoints in the web group (session + CSRF header, admins only; validation 
 - `GET /secrets` → `[{id, name, created_at, updated_at}]`; `PUT /secrets/{name} {value}` → the secret (never its value).
 - `Webhook`: `{id, project_id, name, url, table, events, headers, enabled, created_at, updated_at}`; `POST /webhooks {url, name?, table? ("*"), events? (all), headers?, enabled?}` → 201 with an extra `secret` (shown once). `WebhookDelivery`: `{id, webhook_id, event (INSERT|UPDATE|DELETE|TEST), payload (JSON text), status_code, response, error, attempt, duration_ms, created_at}`. `POST /webhooks/{id}/test` → the delivery.
 - Realtime presence: `{"type":"presence","channel","members":[{"id": "<connection id>", "presence": {...}}]}` goes to every member on join/leave. `ack` echoes the message `id` (and `channel`). Events may include `"SCHEMA"` or `"*"`.
-- After hooks and webhook deliveries run from server ticks (`functions:after-hooks`, `webhooks:deliver`, every 250ms); only `serve` runs them.
+- `on_*` hooks and webhook deliveries run from server ticks (`functions:on-hooks`, `webhooks:deliver`, every 250ms); only `serve` runs them.
 - MCP: `/mcp/{ref}` (project token, account token or dashboard JWT) and `/mcp` (account token; adds `list_projects`, `create_project`, `delete_project`, and a required `project` argument on every other tool). Also `resources/list|read` for `tidepool://sdk`, `tidepool://schema`, `tidepool://llms.txt`, `tidepool://openapi.json`.
+
+## Column access
+
+Field-level rules for clients, Tidepool's alternative to RLS for columns. Clients are the anon key and end-user JWTs (`Actor.Role` `anon` or `authenticated`); the service role, account and service tokens, the dashboard JWT, functions and hooks are trusted and see and set everything.
+
+- `hidden`: never shown to clients. It is stripped from REST rows (select, nearest, and the rows returned by insert/update/delete), MCP rows for an anon project token, and realtime `record`/`old_record` for client connections; a client realtime filter on it never matches. Selecting, filtering or ordering on it as a client is a 400, as if the column didn't exist. It is left out of the OpenAPI document; llms.txt marks it. Webhooks and after hooks receive full rows.
+- `read_only`: clients can't set it. A client insert or update that contains it answers 400 `{"error": {"code": "read_only_column", "message": "column X is read-only; it is set by hooks or the service role"}}`. The check runs before the before hooks, so a hook can fill it (slugs, author ids, computed scores).
+- Stored in the project database's internal `_tp_column_meta(table_name, column_name, hidden, read_only)` table, kept in step with table and column renames and drops (changes made with raw SQL `ALTER TABLE` are not tracked).
+- `tursodb.Column` and `tursodb.ColumnDef` carry `hidden` and `read_only`; `CreateTable`, `AddColumn` and `AlterColumn` apply them, `db.SetColumnAccess(ctx, table, column, hidden, readOnly *bool)` changes them without a rebuild. `Query.Actor` says who reads (its zero value is trusted); `Insert`, `Update` and `Delete` use their actor.
+- API: `PATCH /api/v1/projects/{ref}/tables/{table}/columns/{column}` with only `{hidden?, read_only?}` sets the flags without a rebuild. MCP: `set_column_access`, and `hidden`/`read_only` in `create_table`, `add_column` and `alter_column`.
+
+## Column validation rules
+
+Laravel-style rules per column, so simple validation needs no hook. They live in `_tp_column_meta.rules` (a JSON array of strings) and show as `Column.rules` (always an array) and `ColumnDef.rules`.
+
+- Rules: `required`, `nullable`, `string`, `integer`, `numeric`, `boolean`, `array`, `json`, `date`, `email`, `url`, `uuid`, `alpha`, `alpha_num`, `alpha_dash`, `lowercase`, `uppercase`, `min:N`, `max:N`, `between:A,B`, `size:N`, `gt:N`, `gte:N`, `lt:N`, `lte:N` (string length, number value for numeric columns or rules, or item count for arrays), `regex:/pattern/flags` (flags `i`, `m`, `s`), `in:a,b`, `not_in:a,b`, `starts_with:a,b`, `ends_with:a,b`, `exists:table,column` (column defaults to the rule's own column), `unique` (in the column's table, ignoring the row being updated).
+- Rules are checked when saved: an unknown or malformed rule is a 400 that lists the valid rules.
+- Every data-plane `Insert` and `Update` checks them, for every role (REST, MCP, the JS client, the dashboard, functions' `ctx.DB.Insert/Update`); raw SQL skips them. Order: the client `read_only` check, before hooks, rules, the write, after hooks, so hooks can fill in values first. On update only the columns in the update are checked, except `required`, which also fails when a column left out is null in the stored row. `exists` and `unique` run inside the write's transaction.
+- A failing write answers 422 `{"error": {"code": "validation_failed", "message": "The title field is required. (and 1 more error)", "fields": {"title": ["The title field is required."], "price": ["The price field must be at least 0."]}, "row": 1}}`, with Laravel's messages; `row` is the index of the failing record in a bulk insert. In Go this is `*tursodb.ValidationError`.
+- API: `PATCH /api/v1/projects/{ref}/tables/{table}/columns/{column}` with only `{rules}` (optionally with `hidden`/`read_only`) saves them without a rebuild; `rules` is also accepted by `POST /tables`, `POST /columns` and full column changes. `db.SetColumnRules(ctx, table, column, rules)`. MCP: `set_column_rules`, and `rules` in `create_table`, `add_column` and `alter_column`.
+- The OpenAPI document maps rules to JSON Schema (`minLength`/`maxLength`, `minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `minItems`/`maxItems`, `pattern`, `enum`, `format` email/uri/uuid, and `required` on the insert schema); llms.txt lists each column's rules.
+
+## Hook phases
+
+A function attaches to table writes with `hooks: [{table, event}]` (table `"*"` for all). Events come in three phases:
+
+| Phase | Events | Runs | May |
+| --- | --- | --- | --- |
+| before | `before_insert`, `before_update`, `before_delete` | in the write's transaction, before the row is written | validate, `Reject` (nothing is written), change `w.New` (including read-only columns) |
+| after | `after_insert`, `after_update`, `after_delete` | in the same transaction, after the row is written; `w.New` is the stored row (with id and defaults), `w.Old` the previous one | write other tables with `ctx.DB` (atomic with the write), `Reject` to roll everything back |
+| on | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously off the change bus, best effort | external side effects (email, `ctx.Fetch`); errors are only logged |
+
+- In before and after hooks, `ctx.DB.Query/First/Exec` and `ctx.DB.Select/Insert/Update/Delete` all run in the write's transaction. Data-plane writes run that table's hooks too and are published (realtime, webhooks, on hooks) only after the outer commit. Nesting deeper than 8 levels fails with 422 ("hooks nested writes more than 8 levels deep").
+- In tursodb: `Write.Phase` is `"before"` or `"after"`; hooks registered with `Manager.OnWrite` run in both phases. A write's transaction travels in the hook's context, so `db.Insert/Update/Delete(ctx, ...)` from a hook joins it; `db.DryRun(ctx, fn)` runs writes in a transaction that is always rolled back.
+- Existing `after_*` hooks were renamed to `on_*` by migration `2026_12_21_200000_rename_after_hooks`, keeping their asynchronous behaviour.
+- `GET /api/v1/projects/{ref}/hooks` (and MCP `list_hooks`) → `[{table, event, phase, op, function, enabled, build_error}]` sorted by table and run order. The `Project/Functions/Index` page also gets `hooks` (same shape) and `templates: [{name, description, source, http, hooks}]`; `POST /functions {slug, template}` starts from a template (`http`, `hook`, `webshop-orders`, `notify`).

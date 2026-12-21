@@ -16,8 +16,8 @@ import ValueInput from './ValueInput.vue';
 const props = defineProps<{ table: Table; row: RowData | null; readonly?: boolean }>();
 const open = defineModel<boolean>('open', { required: true });
 const emit = defineEmits<{
-    insert: [values: RowData, done: (ok: boolean) => void];
-    update: [row: RowData, values: RowData, done: (ok: boolean) => void];
+    insert: [values: RowData, done: (ok: boolean, fields?: Record<string, string[]>) => void];
+    update: [row: RowData, values: RowData, done: (ok: boolean, fields?: Record<string, string[]>) => void];
     delete: [row: RowData];
 }>();
 
@@ -95,9 +95,16 @@ function submit() {
         return;
     }
     saving.value = true;
-    const done = (ok: boolean) => {
+    const done = (ok: boolean, fields?: Record<string, string[]>) => {
         saving.value = false;
-        if (ok) open.value = false;
+        if (ok) {
+            open.value = false;
+            return;
+        }
+        if (fields) {
+            for (const [name, msgs] of Object.entries(fields)) errors[name] = msgs.join(' ');
+            tab.value = 'form';
+        }
     };
     if (props.row) emit('update', props.row, data, done);
     else emit('insert', data, done);
@@ -179,6 +186,9 @@ const restFilter = computed(() =>
                                     @update:model-value="setValue(c, $event)"
                                 />
                                 <p v-if="errors[c.name]" class="text-xs text-destructive" role="alert">{{ errors[c.name] }}</p>
+                                <p v-else-if="c.rules?.length && !readonly" class="truncate font-mono text-[11px] text-subtle-foreground" :title="c.rules.join(' · ')">
+                                    {{ c.rules.join(' · ') }}
+                                </p>
                             </div>
                         </div>
                     </TabsContent>

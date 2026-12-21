@@ -56,5 +56,8 @@ func Handle(r *web.Request) *web.Response {
 	for k, v := range reply.Headers {
 		res = res.WithHeader(k, v)
 	}
-	return res
+	// Functions are user code served from the dashboard's origin: a sandbox
+	// gives their pages an opaque origin, so they can't use its session.
+	res.Header.Add("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads")
+	return res.WithHeader("X-Content-Type-Options", "nosniff")
 }

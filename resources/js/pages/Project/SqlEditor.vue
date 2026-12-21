@@ -9,7 +9,6 @@ import { useSqlHistory, useStored, type HistoryEntry } from '@/components/sql/hi
 import { splitStatements } from '@/components/sql/split';
 import SqlResults from '@/components/sql/SqlResults.vue';
 import SqlSidebar from '@/components/sql/SqlSidebar.vue';
-import type { SqlTemplate } from '@/components/sql/templates';
 import type { RunState } from '@/components/sql/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -66,6 +65,8 @@ const newId = () => Math.random().toString(36).slice(2, 10);
 const blankTab = (n = 1): EditorTab => ({ id: newId(), name: n > 1 ? `Untitled ${n}` : 'Untitled', sql: '' });
 
 const tabs = useStored<EditorTab[]>(`tidepool.sql.tabs.${ref_}`, [blankTab()]);
+const removedTemplates = ['Create table with vector column', 'Vector similarity search', 'Insert sample rows', 'Count rows per table', 'JSON extraction', 'Recent changes', 'Create index', 'Upsert with ON CONFLICT', 'Transaction'];
+tabs.value = tabs.value.filter((t) => t.savedId || !removedTemplates.includes(t.name));
 if (!tabs.value.length) tabs.value = [blankTab()];
 const activeId = useStored<string>(`tidepool.sql.active.${ref_}`, tabs.value[0]!.id);
 if (!tabs.value.some((t) => t.id === activeId.value)) activeId.value = tabs.value[0]!.id;
@@ -86,16 +87,7 @@ function newTab(init: Partial<EditorTab> = {}) {
     nextTick(() => editor.value?.focus());
 }
 
-async function closeTab(tab: EditorTab) {
-    if (isDirty(tab) && tab.sql.trim()) {
-        const ok = await confirm({
-            title: `Close ${tab.name}?`,
-            description: 'It has changes that are not saved. They will be lost.',
-            confirmText: 'Close without saving',
-            destructive: true,
-        });
-        if (!ok) return;
-    }
+function closeTab(tab: EditorTab) {
     const i = tabs.value.findIndex((t) => t.id === tab.id);
     tabs.value.splice(i, 1);
     delete runs.value[tab.id];
@@ -112,8 +104,10 @@ function openSaved(query: SavedQuery) {
     newTab({ name: query.name, sql: query.sql, savedId: query.id, savedSql: query.sql });
 }
 
-function openTemplate(t: SqlTemplate) {
-    newTab({ name: t.name, sql: t.sql });
+function openTable(name: string) {
+    const sql = `SELECT * FROM "${name.replaceAll('"', '""')}" LIMIT 100;`;
+    newTab({ name, sql });
+    nextTick(() => void execute());
 }
 
 function openHistory(h: HistoryEntry) {
@@ -320,7 +314,7 @@ watch(activeId, () => nextTick(() => editor.value?.focus()));
                 @open="openSaved"
                 @rename="renameSaved"
                 @delete="deleteSaved"
-                @template="openTemplate"
+                @table="openTable"
                 @history="openHistory"
                 @clear-history="history.clear()"
                 @insert="(t) => editor?.insert(t)"
@@ -329,7 +323,7 @@ watch(activeId, () => nextTick(() => editor.value?.focus()));
 
         <div ref="container" class="flex min-h-0 flex-1 flex-col">
             <!-- Tabs + toolbar -->
-            <div class="flex h-10 shrink-0 items-stretch border-b bg-surface">
+            <div class="flex h-11 shrink-0 items-stretch border-b bg-surface">
                 <div class="flex min-w-0 flex-1 items-stretch overflow-x-auto" role="tablist" aria-label="Open queries">
                     <div
                         v-for="tab in tabs"
@@ -348,7 +342,9 @@ watch(activeId, () => nextTick(() => editor.value?.focus()));
                             role="tab"
                             :aria-selected="tab.id === active.id"
                             class="flex min-w-0 items-center gap-1.5 py-2"
-                            @click="activeId = tab.id"
+                            title="Shift-click or middle-click to close"
+                            @click="$event.shiftKey ? closeTab(tab) : (activeId = tab.id)"
+                            @auxclick.prevent="$event.button === 1 && closeTab(tab)"
                         >
                             <span class="truncate">{{ tab.name }}</span>
                             <span

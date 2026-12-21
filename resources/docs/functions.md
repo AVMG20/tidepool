@@ -122,11 +122,41 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 }
 ```
 
-## Reacting after a write
+## Setting read-only fields in a hook
 
-`after_*` hooks run after the commit, usually within a second. They can't reject anything, so use them for side effects.
+Clients can't write a [read-only column](/docs/rest#column-access-hidden-and-read-only-fields), but a before hook can. This one derives a `slug` from the title on every insert.
 
 ```go
+package main
+
+import (
+	"regexp"
+	"strings"
+
+	"tidepool"
+)
+
+var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	title, _ := w.New["title"].(string)
+	slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(title), "-"), "-")
+	if slug == "" {
+		return tidepool.Reject(422, "posts need a title")
+	}
+	w.New["slug"] = slug
+	return nil
+}
+```
+
+Attach it with `{"table": "posts", "event": "before_insert"}` and mark `slug` read-only. Hooks also see hidden columns in `w.New` and `w.Old`.
+
+## Reacting after a write
+
+`after_*` hooks run in the same transaction, right after the row is written, so `w.New` has its id. Writes they make commit or roll back with the original write. `on_*` hooks run after the commit, asynchronously, for emails and HTTP calls.
+
+```go
+// on_insert on orders: tell Slack, after the order is safely stored.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	_, err := ctx.Fetch("POST", ctx.Env("SLACK_WEBHOOK_URL"),
 		map[string]any{"text": "New order #" + fmt.Sprint(w.New["id"])}, nil)
@@ -134,16 +164,17 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 }
 ```
 
-An after hook that writes to the table it watches triggers itself again, so guard against loops.
+An `on_*` hook that writes to the table it watches triggers itself again, so guard against loops. See [Table hooks](/docs/hooks) for the full lifecycle and a webshop example.
 
 ## Hook events
 
 | Event | Runs | Can reject |
 | --- | --- | --- |
-| `before_insert`, `before_update`, `before_delete` | in the transaction, per row | yes |
-| `after_insert`, `after_update`, `after_delete` | after commit, async | no |
+| `before_insert`, `before_update`, `before_delete` | in the transaction, before the row is written | yes |
+| `after_insert`, `after_update`, `after_delete` | in the same transaction, after the row is written | yes, rolls everything back |
+| `on_insert`, `on_update`, `on_delete` | after commit, asynchronously, best-effort | no |
 
-Hooks run for writes through REST, MCP, the dashboard and `ctx.DB.Insert/Update/Delete`. Raw SQL doesn't run hooks. `table` may be `"*"`. Hooks time out after 2 seconds, and a before hook that times out rejects the write.
+Hooks run for writes through REST, MCP, the dashboard and `ctx.DB.Insert/Update/Delete`. Raw SQL doesn't run hooks. `table` may be `"*"`. Hooks time out after 2 seconds, and a `before_*` or `after_*` hook that times out rejects the write.
 
 ## Reading secrets
 

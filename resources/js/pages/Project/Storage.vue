@@ -114,6 +114,8 @@ async function load() {
     objects.value = res.data as unknown as StoredObject[];
 }
 
+const selected = ref(new Set<string>());
+
 watch(
     () => props.bucket?.name,
     () => {
@@ -188,7 +190,6 @@ function thumbUrl(o: StoredObject): string | null {
 
 // ---- Selection and deletion -------------------------------------------------------
 
-const selected = ref(new Set<string>());
 const allSelected = computed(() => files.value.length > 0 && files.value.every((f) => selected.value.has(f.object.name)));
 
 function toggle(name: string, on: boolean) {
@@ -452,7 +453,7 @@ function bucketHref(name: string) {
             @drop.prevent="onDrop"
         >
             <!-- Toolbar -->
-            <div class="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+            <div class="flex min-h-11 flex-wrap items-center gap-2 border-b px-4 py-1.5">
                 <nav aria-label="Folder" class="flex min-w-0 flex-1 items-center gap-0.5 text-sm">
                     <button
                         type="button"

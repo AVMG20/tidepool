@@ -110,8 +110,7 @@ const abilities = [
                         </p>
                         <p class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-subtle-foreground">
                             <span>Self-hosted</span><span aria-hidden="true">·</span><span>One binary</span
-                            ><span aria-hidden="true">·</span><span>Built on Turso</span><span aria-hidden="true">·</span
-                            ><span>MIT</span>
+                            ><span aria-hidden="true">·</span><span>Built on Turso</span>
                         </p>
                     </div>
                 </div>

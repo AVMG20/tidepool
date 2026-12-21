@@ -81,6 +81,7 @@ type slot struct {
 	write *tidepool.Write
 	value any
 	err   error
+	done  bool
 }
 
 // Check validates source for a function that serves HTTP and/or runs hooks,
@@ -100,7 +101,8 @@ func Check(source string, http, hooks bool) error {
 }
 
 func compile(source string) (*program, error) {
-	if err := checkSource(source); err != nil {
+	source, err := prepare(source)
+	if err != nil {
 		return nil, err
 	}
 
@@ -109,12 +111,12 @@ func compile(source string) (*program, error) {
 	if err := i.Use(symbols); err != nil {
 		return nil, err
 	}
-	err := i.Use(interp.Exports{"tidepoolcall/tidepoolcall": {
+	err = i.Use(interp.Exports{"tidepoolcall/tidepoolcall": {
 		"Context":     reflect.ValueOf(func() *tidepool.Context { return s.ctx }),
 		"Request":     reflect.ValueOf(func() *tidepool.Request { return s.req }),
 		"Write":       reflect.ValueOf(func() *tidepool.Write { return s.write }),
-		"Return":      reflect.ValueOf(func(v any, err error) { s.value, s.err = v, err }),
-		"ReturnError": reflect.ValueOf(func(err error) { s.err = err }),
+		"Return":      reflect.ValueOf(func(v any, err error) { s.value, s.err, s.done = v, err, true }),
+		"ReturnError": reflect.ValueOf(func(err error) { s.err, s.done = err, true }),
 	}})
 	if err != nil {
 		return nil, err
@@ -152,32 +154,62 @@ func compile(source string) (*program, error) {
 	return p, nil
 }
 
-// checkSource enforces the sandbox before yaegi sees the code: package main,
-// allowed imports only, and no goroutines (which could outlive the call).
-func checkSource(source string) error {
+// prepare enforces the sandbox before yaegi sees the code (package main,
+// allowed imports only, no goroutines, which could outlive the call) and
+// works around a yaegi bug: assigning an arithmetic or unary expression to
+// an element of a compiled map, such as w.New["total"] = price * qty,
+// silently ends the function. Parenthesizing the expression avoids it, and
+// keeps line and column numbers stable for build errors.
+func prepare(source string) (string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", source, parser.SkipObjectResolution)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if file.Name.Name != "main" {
-		return fmt.Errorf("%s: the package must be main", fset.Position(file.Name.Pos()))
+		return "", fmt.Errorf("%s: the package must be main", fset.Position(file.Name.Pos()))
 	}
 	for _, imp := range file.Imports {
 		path, _ := strconv.Unquote(imp.Path.Value)
 		if path != "tidepool" && !slices.Contains(AllowedImports, path) {
-			return fmt.Errorf("%s: import %q is not allowed (allowed: tidepool, %s)", fset.Position(imp.Pos()), path, strings.Join(AllowedImports, ", "))
+			return "", fmt.Errorf("%s: import %q is not allowed (allowed: tidepool, %s)", fset.Position(imp.Pos()), path, strings.Join(AllowedImports, ", "))
 		}
 	}
 
 	var bad error
+	var wrap []ast.Expr
 	ast.Inspect(file, func(n ast.Node) bool {
-		if g, ok := n.(*ast.GoStmt); ok && bad == nil {
-			bad = fmt.Errorf("%s: go statements are not allowed in functions", fset.Position(g.Pos()))
+		switch n := n.(type) {
+		case *ast.GoStmt:
+			if bad == nil {
+				bad = fmt.Errorf("%s: go statements are not allowed in functions", fset.Position(n.Pos()))
+			}
+		case *ast.AssignStmt:
+			if len(n.Lhs) != len(n.Rhs) {
+				break
+			}
+			for i, lhs := range n.Lhs {
+				if _, ok := lhs.(*ast.IndexExpr); !ok {
+					continue
+				}
+				switch n.Rhs[i].(type) {
+				case *ast.BinaryExpr, *ast.UnaryExpr:
+					wrap = append(wrap, n.Rhs[i])
+				}
+			}
 		}
 		return bad == nil
 	})
-	return bad
+	if bad != nil {
+		return "", bad
+	}
+
+	out := []byte(source)
+	for i := len(wrap) - 1; i >= 0; i-- {
+		start, end := fset.Position(wrap[i].Pos()).Offset, fset.Position(wrap[i].End()).Offset
+		out = slices.Concat(out[:start], []byte("("), out[start:end], []byte(")"), out[end:])
+	}
+	return string(out), nil
 }
 
 func buildError(err error) error {
@@ -195,7 +227,7 @@ func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, r
 	p.uses++
 
 	_, evalErr := p.interp.EvalWithContext(ctx, entry+"()")
-	value, err = p.slot.value, p.slot.err
+	value, err, done := p.slot.value, p.slot.err, p.slot.done
 	*p.slot = slot{}
 
 	if evalErr != nil {
@@ -207,6 +239,9 @@ func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, r
 			return nil, fmt.Errorf("panic: %v", panicked.Value), false
 		}
 		return nil, evalErr, false
+	}
+	if !done {
+		return nil, errors.New("the function stopped before returning (an interpreter error); simplify the statement that runs last, or log steps with ctx.Log to find it"), false
 	}
 	return value, err, true
 }

@@ -11,8 +11,11 @@ import (
 )
 
 var hooksParam = object{
-	"type":        "array",
-	"description": `Row-write hooks that run the function's Hook, e.g. [{"table":"comments","event":"before_insert"}]. Replaces the current hooks.`,
+	"type": "array",
+	"description": `When the function's Hook runs, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}]. Replaces the current hooks. ` +
+		"Phases: before_* runs in the write's transaction before the row is written (validate, tidepool.Reject, change w.New); " +
+		"after_* runs in the same transaction once the row is stored (w.New has its id; write to other tables with ctx.DB atomically, or Reject to roll everything back); " +
+		"on_* runs after commit, asynchronously (emails, ctx.Fetch; cannot reject).",
 	"items": object{
 		"type": "object",
 		"properties": object{
@@ -33,6 +36,16 @@ func functionParams(slugDescription string) object {
 		"enabled":     boolean("Run the function (default true)."),
 		"hooks":       hooksParam,
 	}
+}
+
+func templateParam() object {
+	names := make([]string, len(functions.Templates))
+	desc := "Start from a template when no source is given (it also sets http and hooks unless you pass them):"
+	for i, t := range functions.Templates {
+		names[i] = t.Name
+		desc += " " + t.Name + ": " + t.Description
+	}
+	return object{"type": "string", "enum": names, "description": desc}
 }
 
 var functionTools = []tool{
@@ -70,10 +83,14 @@ var functionTools = []tool{
 	},
 	{
 		name:        "create_function",
-		description: "Create a Go function. It deploys when saved; without source it starts from a template. If the code does not build, the function is saved with the build error and this tool reports it so you can fix it with update_function.",
-		params:      functionParams("Unique name: lowercase letters, digits, - and _."),
-		required:    []string{"slug"},
-		scope:       models.ScopeFunctions,
+		description: "Create a Go function: an HTTP endpoint (Handle) and/or hooks (Hook) on table writes. It deploys when saved. Pass source (read get_sdk_reference first) or a template. If the code does not build, the function is saved with its build error and this tool reports it so you can fix it with update_function.",
+		params: func() object {
+			p := functionParams("Unique name: lowercase letters, digits, - and _.")
+			p["template"] = templateParam()
+			return p
+		}(),
+		required: []string{"slug"},
+		scope:    models.ScopeFunctions,
 		run: func(c *call) (any, error) {
 			var in functions.Input
 			if err := c.decode(&in); err != nil {
@@ -135,7 +152,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "invoke_function",
-		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert), table, new and old rows and get {accepted, status, error, new, logs}; SQL a test hook runs is rolled back.",
+		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. To test the whole chain for real, use insert_rows.",
 		params: object{
 			"slug":    str("The function's slug."),
 			"method":  str("HTTP method (default GET, or POST with a body)."),
@@ -160,6 +177,14 @@ var functionTools = []tool{
 				return nil, err
 			}
 			return services.From(c.ctx).Functions.Test(c.ctx, c.project, fn, in, functions.UserOf(c.principal))
+		},
+	},
+	{
+		name:        "list_hooks",
+		description: "Which tables have which hooks: every {table, event} with its phase (before, after, on), operation and function, in the order they run.",
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			return functions.Triggers(c.ctx, c.project)
 		},
 	},
 	{
@@ -342,6 +367,20 @@ var webhookTools = []tool{
 				return nil, err
 			}
 			return webhooks.Deliveries(c.ctx, c.project, int64(id), limit)
+		},
+	},
+	{
+		name:        "rotate_webhook_secret",
+		description: "Give a webhook a new signing secret, for example after the old one leaked. Returns the new secret once; deliveries are signed with it from now on.",
+		params:      object{"id": integer("The webhook's id.")},
+		required:    []string{"id"},
+		scope:       models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			wh, err := c.webhook()
+			if err != nil {
+				return nil, err
+			}
+			return webhooks.RotateSecret(c.ctx, wh)
 		},
 	},
 	{

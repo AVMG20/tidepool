@@ -39,6 +39,20 @@ func Response(err error) *web.Response {
 		return New(status, "rejected", rejected.Message)
 	}
 
+	var readOnly *tursodb.ReadOnlyError
+	if errors.As(err, &readOnly) {
+		return New(http.StatusBadRequest, "read_only_column", readOnly.Error())
+	}
+
+	var invalid *tursodb.ValidationError
+	if errors.As(err, &invalid) {
+		body := map[string]any{"code": "validation_failed", "message": invalid.Error(), "fields": invalid.Fields}
+		if invalid.Row >= 0 {
+			body["row"] = invalid.Row
+		}
+		return web.JSON(map[string]any{"error": body}).WithStatus(http.StatusUnprocessableEntity)
+	}
+
 	var stmt *tursodb.StatementError
 	if errors.As(err, &stmt) {
 		return web.JSON(map[string]any{"error": Statement(stmt)}).WithStatus(http.StatusBadRequest)

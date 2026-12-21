@@ -1,4 +1,4 @@
-/*! @tidepool/js v0.1.0 | MIT | import { createClient } from '/sdk/tidepool.js' */
+/*! @tidepool/js, served by Tidepool | import { createClient } from '/sdk/tidepool.js' */
 /**
  * @tidepool/js: the JavaScript client for Tidepool.
  *
@@ -26,6 +26,8 @@ function pick(e) {
         out.statement_index = e.statement_index;
     if (e.details !== undefined)
         out.details = e.details;
+    if (e.fields !== undefined)
+        out.fields = e.fields;
     return out;
 }
 function codeForStatus(status) {
@@ -53,12 +55,13 @@ async function errorFrom(res) {
     if (body && typeof body === 'object' && 'error' in body) {
         const e = body.error;
         if (e && typeof e === 'object') {
-            const { code, message, statement_index, ...rest } = e;
+            const { code, message, statement_index, fields, ...rest } = e;
             const details = 'results' in body ? { results: body.results } : rest;
             return fail({
                 code: typeof code === 'string' ? code : undefined,
                 message: typeof message === 'string' ? message : res.statusText || 'Request failed',
                 statement_index: typeof statement_index === 'number' ? statement_index : undefined,
+                fields: fields && typeof fields === 'object' ? fields : undefined,
                 details: Object.keys(details).length ? details : undefined,
             }, res.status);
         }
@@ -298,6 +301,8 @@ export class QueryBuilder {
         const s = params.toString();
         return s ? `?${s}` : '';
     }
+    // Thenable on purpose: `await tp.from('t').select()` runs the request.
+    // oxlint-disable-next-line unicorn/no-thenable
     then(onfulfilled, onrejected) {
         return this.execute().then(onfulfilled, onrejected);
     }
@@ -556,6 +561,8 @@ export class AuthClient {
         }
     }
     emit(event) {
+        // Copy first: a listener may unsubscribe while we iterate.
+        // oxlint-disable-next-line unicorn/no-useless-spread
         for (const l of [...this.listeners]) {
             try {
                 l(event, this.session);

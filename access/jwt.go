@@ -48,6 +48,12 @@ func VerifyJWT(project *models.Project, token string) (*EndUser, error) {
 	if err != nil || !hmac.Equal(sig, sign(project.JWTSecret, parts[0]+"."+parts[1])) {
 		return nil, errors.New("bad signature")
 	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if raw, err := base64.RawURLEncoding.DecodeString(parts[0]); err != nil || json.Unmarshal(raw, &header) != nil || header.Alg != "HS256" {
+		return nil, errors.New("jwt must use HS256")
+	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		return nil, err

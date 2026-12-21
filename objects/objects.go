@@ -70,9 +70,10 @@ type BucketInput struct {
 }
 
 // CanRead reports whether the caller may read a bucket's objects: anyone for
-// a public bucket, otherwise a key with data:read.
+// a public bucket, otherwise a key with data:read that isn't the publishable
+// anon key (which ships in browsers, so it can't guard private files).
 func CanRead(p *access.Principal, b models.Bucket) bool {
-	return b.Public || (p != nil && hasKey(p) && p.Can(models.ScopeDataRead))
+	return b.Public || (p != nil && hasKey(p) && p.Can(models.ScopeDataRead) && p.Role() != models.RoleAnon)
 }
 
 // CanWrite reports whether the caller may change a bucket's objects.
@@ -236,8 +237,15 @@ func (s *Store) Remove(ref, bucket, name string) error {
 	return nil
 }
 
-// List returns up to 1000 files in a bucket whose names start with prefix.
-func (s *Store) List(ref, bucket, prefix string) ([]Object, error) {
+// MaxList is the most files List returns at once.
+const MaxList = 1000
+
+// List returns the files in a bucket whose names start with prefix, in name
+// order: up to limit of them (at most MaxList) after skipping offset.
+func (s *Store) List(ref, bucket, prefix string, limit, offset int) ([]Object, error) {
+	if limit <= 0 || limit > MaxList {
+		limit = MaxList
+	}
 	if !bucketName.MatchString(bucket) || !filepath.IsLocal(ref) {
 		return nil, fmt.Errorf("%w: bad bucket", tursodb.ErrInvalid)
 	}
@@ -258,12 +266,16 @@ func (s *Store) List(ref, bucket, prefix string) ([]Object, error) {
 		if !strings.HasPrefix(name, prefix) {
 			return nil
 		}
+		if offset > 0 {
+			offset--
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
 		}
 		out = append(out, describe(bucket, name, info, p))
-		if len(out) >= 1000 {
+		if len(out) >= limit {
 			return filepath.SkipAll
 		}
 		return nil

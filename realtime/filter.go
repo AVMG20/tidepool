@@ -1,10 +1,13 @@
 package realtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"app/restapi"
 )
 
 // filter is a subscription's "column=op.value" condition, applied to a
@@ -30,13 +33,27 @@ func parseFilter(s string) (*filter, error) {
 	switch op {
 	case "eq", "neq", "gt", "gte", "lt", "lte":
 	case "in":
-		for v := range strings.SplitSeq(strings.Trim(value, "()"), ",") {
-			f.list = append(f.list, strings.Trim(strings.TrimSpace(v), `"`))
+		for _, v := range restapi.List(strings.TrimSuffix(strings.TrimPrefix(value, "("), ")")) {
+			f.list = append(f.list, v.(string))
 		}
 	default:
 		return nil, fmt.Errorf("filter operator %q must be eq, neq, gt, gte, lt, lte or in", op)
 	}
 	return f, nil
+}
+
+// same compares a record value with a filter value as the REST filters do:
+// numbers by value, and booleans also as 1 and 0.
+func same(got, want string) bool {
+	if got == want {
+		return true
+	}
+	if b, ok := map[string]string{"true": "1", "false": "0"}[got]; ok {
+		return b == want || strings.EqualFold(got, want)
+	}
+	a, errA := strconv.ParseFloat(got, 64)
+	w, errW := strconv.ParseFloat(want, 64)
+	return errA == nil && errW == nil && a == w
 }
 
 func (f *filter) match(record map[string]any) bool {
@@ -48,17 +65,28 @@ func (f *filter) match(record map[string]any) bool {
 		return false
 	}
 	got := "null"
-	if v != nil {
+	switch x := v.(type) {
+	case nil:
+	case bool:
+		got = "false"
+		if x {
+			got = "true"
+		}
+	case []byte:
+		got = string(x)
+	case json.RawMessage:
+		got = string(x)
+	default:
 		got = fmt.Sprint(v)
 	}
 
 	switch f.op {
 	case "eq":
-		return got == f.value
+		return same(got, f.value)
 	case "neq":
-		return got != f.value
+		return !same(got, f.value)
 	case "in":
-		return slices.Contains(f.list, got)
+		return slices.ContainsFunc(f.list, func(want string) bool { return same(got, want) })
 	}
 
 	a, errA := strconv.ParseFloat(got, 64)

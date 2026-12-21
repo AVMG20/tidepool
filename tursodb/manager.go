@@ -141,6 +141,9 @@ type DB struct {
 	Ref     string
 	SQL     *sql.DB
 	manager *Manager
+
+	metaMu    sync.Mutex
+	metaReady bool
 }
 
 // Size returns the database's size on disk in bytes, including its logs.

@@ -9,16 +9,16 @@ import (
 	"app/services"
 )
 
-// ticks drain the change bus in the server process: after_* function hooks
-// and webhook deliveries run here, off the writers' requests.
+// ticks drain the change bus in the server process: on_* function hooks
+// and webhook deliveries run here, after commit, off the writers' requests.
 var ticks = []laravel.Tick{
 	{
-		Name:        "functions:after-hooks",
+		Name:        "functions:on-hooks",
 		Every:       250 * time.Millisecond,
 		Immediately: true,
 		When:        serverOnly,
 		Run: func(ctx context.Context) error {
-			return services.From(ctx).Functions.RunAfterHooks(ctx)
+			return services.From(ctx).Functions.RunAsyncHooks(ctx)
 		},
 	},
 	{

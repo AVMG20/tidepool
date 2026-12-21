@@ -4,6 +4,7 @@ package openapi
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,7 @@ func Document(ctx context.Context, project *models.Project) (map[string]any, err
 	}
 
 	for _, t := range tables {
+		t = clientView(t)
 		schemas[schemaName(t.Name)] = rowSchema(t, false)
 		if t.Type == "table" {
 			schemas[schemaName(t.Name)+"Insert"] = rowSchema(t, true)
@@ -204,16 +206,36 @@ func filterParams(t tursodb.Table) []any {
 	return out
 }
 
+// clientView is the table as clients see it: without its hidden columns.
+func clientView(t tursodb.Table) tursodb.Table {
+	cols := make([]tursodb.Column, 0, len(t.Columns))
+	for _, c := range t.Columns {
+		if !c.Hidden {
+			cols = append(cols, c)
+		}
+	}
+	t.Columns = cols
+	return t
+}
+
 func rowSchema(t tursodb.Table, insert bool) object {
 	props := object{}
 	var required []string
 	for _, c := range t.Columns {
+		if insert && c.ReadOnly {
+			continue
+		}
 		s := columnSchema(c)
+		constrain(s, c)
+		if c.ReadOnly {
+			s["readOnly"] = true
+			s["description"] = s["description"].(string) + ", read-only (set by hooks or the service role)"
+		}
 		if !c.NotNull && !c.PrimaryKey {
 			s["type"] = []any{s["type"], "null"}
 		}
 		props[c.Name] = s
-		if insert && c.NotNull && c.Default == nil && !c.PrimaryKey {
+		if insert && (c.NotNull && c.Default == nil && !c.PrimaryKey || slices.Contains(c.Rules, "required")) {
 			required = append(required, c.Name)
 		}
 	}
@@ -222,6 +244,82 @@ func rowSchema(t tursodb.Table, insert bool) object {
 		out["required"] = required
 	}
 	return out
+}
+
+// constrain adds a column's validation rules to its JSON Schema, so clients
+// see the limits a write must meet.
+func constrain(s object, c tursodb.Column) {
+	numeric := c.Kind == tursodb.KindInteger || c.Kind == tursodb.KindReal || c.Kind == tursodb.KindNumeric ||
+		slices.Contains(c.Rules, "integer") || slices.Contains(c.Rules, "numeric")
+	list := c.Kind == tursodb.KindJSON && slices.Contains(c.Rules, "array")
+	bound := func(lower bool, exclusive bool, n float64) {
+		switch {
+		case numeric && exclusive && lower:
+			s["exclusiveMinimum"] = n
+		case numeric && exclusive:
+			s["exclusiveMaximum"] = n
+		case numeric && lower:
+			s["minimum"] = n
+		case numeric:
+			s["maximum"] = n
+		case list && lower:
+			s["minItems"] = int(n)
+		case list:
+			s["maxItems"] = int(n)
+		case lower:
+			s["minLength"] = int(n)
+		default:
+			s["maxLength"] = int(n)
+		}
+	}
+	for _, r := range c.Rules {
+		name, arg, _ := strings.Cut(r, ":")
+		args := strings.Split(arg, ",")
+		n, _ := strconv.ParseFloat(args[0], 64)
+		switch name {
+		case "min", "gte":
+			bound(true, false, n)
+		case "max", "lte":
+			bound(false, false, n)
+		case "gt":
+			bound(true, !list && numeric, n)
+		case "lt":
+			bound(false, !list && numeric, n)
+		case "size":
+			bound(true, false, n)
+			bound(false, false, n)
+		case "between":
+			m, _ := strconv.ParseFloat(args[len(args)-1], 64)
+			bound(true, false, n)
+			bound(false, false, m)
+		case "email":
+			s["format"] = "email"
+		case "url":
+			s["format"] = "uri"
+		case "uuid":
+			s["format"] = "uuid"
+		case "regex":
+			if end := strings.LastIndex(arg, "/"); end > 0 {
+				pattern := arg[1:end]
+				if strings.Contains(arg[end:], "i") {
+					pattern = "(?i)" + pattern
+				}
+				s["pattern"] = pattern
+			}
+		case "in":
+			enum := make([]any, len(args))
+			for i, a := range args {
+				enum[i] = a
+				if f, err := strconv.ParseFloat(a, 64); err == nil && numeric {
+					enum[i] = f
+				}
+			}
+			s["enum"] = enum
+		}
+	}
+	if len(c.Rules) > 0 {
+		s["description"] = s["description"].(string) + ", rules: " + strings.Join(c.Rules, "|")
+	}
 }
 
 func columnSchema(c tursodb.Column) object {

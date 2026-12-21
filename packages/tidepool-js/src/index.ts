@@ -25,6 +25,8 @@ export interface TidepoolError {
     statement_index?: number;
     /** Extra details from the server (for SQL, the results of the statements that ran). */
     details?: unknown;
+    /** For `validation_failed` (422): the failed rules, field by field. */
+    fields?: Record<string, string[]>;
 }
 
 export interface Success<T> {
@@ -99,6 +101,7 @@ function pick(e: Partial<TidepoolError>): Partial<TidepoolError> {
     const out: Partial<TidepoolError> = {};
     if (e.statement_index !== undefined) out.statement_index = e.statement_index;
     if (e.details !== undefined) out.details = e.details;
+    if (e.fields !== undefined) out.fields = e.fields;
     return out;
 }
 
@@ -120,13 +123,15 @@ async function errorFrom(res: Response): Promise<Failure> {
     if (body && typeof body === 'object' && 'error' in body) {
         const e = (body as { error: unknown }).error;
         if (e && typeof e === 'object') {
-            const { code, message, statement_index, ...rest } = e as Record<string, unknown>;
+            const { code, message, statement_index, fields, ...rest } = e as Record<string, unknown>;
             const details = 'results' in (body as object) ? { results: (body as unknown as { results: unknown }).results } : rest;
             return fail(
                 {
                     code: typeof code === 'string' ? code : undefined,
                     message: typeof message === 'string' ? message : res.statusText || 'Request failed',
                     statement_index: typeof statement_index === 'number' ? statement_index : undefined,
+                    fields:
+                        fields && typeof fields === 'object' ? (fields as Record<string, string[]>) : undefined,
                     details: Object.keys(details).length ? details : undefined,
                 },
                 res.status,
@@ -380,6 +385,8 @@ export class QueryBuilder<T = Row[]> implements PromiseLike<Result<T>> {
         return s ? `?${s}` : '';
     }
 
+    // Thenable on purpose: `await tp.from('t').select()` runs the request.
+    // oxlint-disable-next-line unicorn/no-thenable
     then<A = Result<T>, B = never>(
         onfulfilled?: ((value: Result<T>) => A | PromiseLike<A>) | null,
         onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
@@ -711,6 +718,8 @@ export class AuthClient {
     }
 
     private emit(event: AuthEvent): void {
+        // Copy first: a listener may unsubscribe while we iterate.
+        // oxlint-disable-next-line unicorn/no-useless-spread
         for (const l of [...this.listeners]) {
             try {
                 l(event, this.session);

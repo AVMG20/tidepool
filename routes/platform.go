@@ -5,6 +5,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -151,8 +152,9 @@ func platformBare(route *routing.Router, cfg *config.Config) {
 	write.Delete("/{table}", rest.Destroy)
 
 	users := route.Prefix("/auth/v1/{ref}").Middleware(access.Client{})
-	users.Post("/signup", signups.Store).Middleware(access.Scope(models.ScopeDataRead))
-	users.Post("/token", authtokens.Store).Middleware(access.Scope(models.ScopeDataRead))
+	signIn := users.Middleware(middleware.ThrottlePerMinute(30).WithBucket("end-user-auth"), access.Scope(models.ScopeDataRead))
+	signIn.Post("/signup", signups.Store)
+	signIn.Post("/token", authtokens.Store)
 	users.Get("/user", authuser.Show)
 
 	files := route.Prefix("/storage/v1/{ref}").Middleware(access.Client{})

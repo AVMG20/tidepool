@@ -106,7 +106,7 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 		AssertExactJSON(map[string]any{"greeting": "Ahoy", "role": "anon", "path": "/a/b", "q": "1"})
 	client.WithToken(f.service).GetJSON(url+"/echo").AssertOK().AssertJSONPath("role", "service")
 	client.GetJSON(url+"/echo/teapot").AssertStatus(418).AssertJSONPath("short", true)
-	client.GetJSON(url+"/echo/reject").AssertForbidden().AssertJSONPath("error.message", "nope")
+	client.GetJSON(url+"/echo/reject").AssertForbidden().AssertJSONPath("error.message", "nope").AssertJSONPath("error.code", "rejected")
 	client.GetJSON(url+"/echo/panic").AssertInternalServerError().
 		AssertJSONPathWhere("error.message", func(msg string) bool { return strings.Contains(msg, "nil map") })
 	client.Get(url+"/echo/text").AssertOK().AssertHeader("Content-Type", "text/plain; charset=utf-8")
@@ -164,7 +164,7 @@ func TestBeforeHooksRejectAndChangeWrites(t *testing.T) {
 	}).AssertOK().AssertJSONPath("accepted", false).AssertJSONPath("status", 422)
 }
 
-func TestAfterHooksRunOffTheChangeBus(t *testing.T) {
+func TestOnHooksRunAfterCommit(t *testing.T) {
 	client := platform(t)
 	f := newProject(t, client)
 	ctx := client.Context()
@@ -173,7 +173,7 @@ func TestAfterHooksRunOffTheChangeBus(t *testing.T) {
 	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/functions", map[string]any{
 		"slug":  "audit",
 		"http":  false,
-		"hooks": []map[string]string{{"table": "posts", "event": "after_insert"}, {"table": "posts", "event": "after_delete"}},
+		"hooks": []map[string]string{{"table": "posts", "event": "on_insert"}, {"table": "posts", "event": "on_delete"}},
 		"source": `package main
 
 import "tidepool"
@@ -183,7 +183,7 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	if w.Op == "delete" {
 		title, _ = w.Old["title"].(string)
 	}
-	_, err := ctx.DB.Insert("audit", map[string]any{"action": w.Op + ":" + title})
+	_, err := ctx.DB.Insert("audit", map[string]any{"action": w.Phase + " " + w.Op + ":" + title})
 	return err
 }
 `,
@@ -195,11 +195,14 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	if _, err := pdb.Delete(ctx, "posts", []tursodb.Filter{{Column: "title", Op: "eq", Value: "First"}}, tursodb.Actor{Role: "service", Source: "rest"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Tick("functions:after-hooks"); err != nil {
+	if rows, _, _ := pdb.Select(ctx, "audit", tursodb.Query{}); len(rows) != 0 {
+		t.Fatalf("on hooks run after commit, not during the write: %v", rows)
+	}
+	if err := client.Tick("functions:on-hooks"); err != nil {
 		t.Fatal(err)
 	}
 
-	rows, _, err := pdb.Select(ctx, "audit", tursodb.Query{Order: []tursodb.Order{{Column: "id"}}})
+	rows, _, err := pdb.Select(ctx, "audit", tursodb.Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,10 +210,10 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	for _, r := range rows {
 		actions[r["action"]] = true
 	}
-	if len(rows) != 2 || !actions["insert:Third"] || !actions["delete:First"] {
-		t.Fatalf("after hooks should audit the writes, got %v", rows)
+	if len(rows) != 2 || !actions["on insert:Third"] || !actions["on delete:First"] {
+		t.Fatalf("on hooks should audit the writes, got %v", rows)
 	}
-	client.AssertDatabaseHas("function_logs", db.Values{"trigger": "after_insert", "level": "info"})
+	client.AssertDatabaseHas("function_logs", db.Values{"trigger": "on_insert", "level": "info"})
 }
 
 func TestFunctionPagesRender(t *testing.T) {
@@ -224,7 +227,7 @@ func TestFunctionPagesRender(t *testing.T) {
 	appURL := config.From(client.Context()).App.URL
 
 	page.Get("/project/"+f.project.Ref+"/functions").AssertOK().AssertInertia("Project/Functions/Index").
-		AssertPropCount("functions", 1).AssertPropCount("secrets", 0)
+		AssertPropCount("functions", 1).AssertPropCount("secrets", 0).AssertPropCount("hooks", 0).AssertPropCount("templates", 4)
 	edit := page.Get("/project/"+f.project.Ref+"/functions/hello").AssertOK().AssertInertia("Project/Functions/Edit").
 		AssertProp("function.slug", "hello").AssertPropCount("tables", 3)
 	if !strings.HasPrefix(edit.Prop[string]("sdk"), "# Tidepool functions SDK") {

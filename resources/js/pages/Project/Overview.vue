@@ -16,6 +16,7 @@ import { computed } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import CopyField from '@/components/CopyField.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import BusinessLogicCard from '@/components/hooks/BusinessLogicCard.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import StatCard from '@/components/StatCard.vue';
 import ServiceKeyDialog from '@/components/project/ServiceKeyDialog.vue';
@@ -143,6 +144,16 @@ const steps = computed(() => [
                         </Link>
                     </li>
                 </ul>
+
+                <div class="mt-3 flex items-center justify-between">
+                    <h2 id="logic-heading" class="text-sm font-medium">Business logic</h2>
+                    <Link :href="`${base}/functions`" class="text-xs text-muted-foreground hover:text-foreground">Functions →</Link>
+                </div>
+                <BusinessLogicCard
+                    aria-labelledby="logic-heading"
+                    :project-ref="project.ref"
+                    :first-table="tables.find((t) => t.type !== 'view')?.name ?? null"
+                />
             </section>
 
             <section aria-labelledby="connect-heading" class="flex flex-col gap-3">

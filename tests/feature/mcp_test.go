@@ -110,7 +110,7 @@ func TestMCPToolsAreWellFormed(t *testing.T) {
 			t.Errorf("account tools need a project argument, got %v", required)
 		}
 	}
-	for _, n := range []string{"list_projects", "create_project", "delete_project", "list_tables", "create_table", "select_rows", "vector_search", "execute_sql", "create_function", "invoke_function", "set_secret", "create_webhook", "create_token", "create_user", "upload_object", "get_openapi", "get_llms_txt"} {
+	for _, n := range []string{"list_projects", "create_project", "delete_project", "list_tables", "create_table", "select_rows", "vector_search", "execute_sql", "create_function", "list_hooks", "invoke_function", "set_secret", "create_webhook", "create_token", "create_user", "upload_object", "get_openapi", "get_llms_txt"} {
 		if !seen[n] {
 			t.Errorf("missing tool %s", n)
 		}

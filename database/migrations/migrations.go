@@ -12,4 +12,6 @@ var All = []db.Migration{
 	{Name: "2026_12_21_100001_add_quotas_to_users_table", Run: addQuotasToUsersTable},
 	{Name: "2026_12_21_100002_create_settings_table", Run: createSettingsTable},
 	{Name: "2026_12_21_100003_create_invites_table", Run: createInvitesTable},
+	{Name: "2026_12_21_200000_rename_after_hooks", Run: renameAfterHooks},
+	{Name: "2026_12_21_300000_add_project_lookup_indexes", Run: addProjectLookupIndexes},
 }

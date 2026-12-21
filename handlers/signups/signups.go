@@ -8,6 +8,7 @@ import (
 	"app/apierr"
 	"app/endusers"
 	"app/projects"
+	"app/quotas"
 )
 
 // Store creates the user and signs them in.
@@ -19,6 +20,9 @@ func Store(r *web.Request) *web.Response {
 	project := access.From(r).Project
 	db, err := projects.DB(r, project)
 	if err != nil {
+		return apierr.Response(err)
+	}
+	if err := quotas.CheckStorage(r, project); err != nil {
 		return apierr.Response(err)
 	}
 

@@ -15,6 +15,7 @@ import (
 	"app/objects"
 	"app/openapi"
 	"app/projects"
+	"app/quotas"
 	"app/realtime"
 	"app/services"
 )
@@ -158,7 +159,7 @@ var platformTools = []tool{
 	},
 	{
 		name:        "create_user",
-		description: "Create an end user with an email and password (at least 8 characters) and optional data.",
+		description: "Create an end user with an email and password (6-72 characters) and optional data. They can then sign in at POST /auth/v1/{ref}/token.",
 		params:      object{"email": str("Email address."), "password": str("Password."), "data": anyObject("Extra user data.")},
 		required:    []string{"email", "password"},
 		scope:       models.ScopeAuthAdmin,
@@ -260,8 +261,8 @@ var platformTools = []tool{
 	},
 	{
 		name:        "list_objects",
-		description: "List the objects in a bucket, optionally under a path prefix.",
-		params:      object{"bucket": str("Bucket name."), "prefix": str("Path prefix, e.g. avatars/.")},
+		description: "List the objects in a bucket by name, optionally under a path prefix. Returns at most limit objects (default and max 1000); page with offset.",
+		params:      object{"bucket": str("Bucket name."), "prefix": str("Path prefix, e.g. avatars/."), "limit": integer("At most this many (default 1000)."), "offset": integer("Skip this many.")},
 		required:    []string{"bucket"},
 		scope:       models.ScopeDataRead,
 		run: func(c *call) (any, error) {
@@ -270,10 +271,18 @@ var platformTools = []tool{
 				return nil, err
 			}
 			store := services.From(c.ctx).Objects
-			if _, err := store.Bucket(c.ctx, c.project, name); err != nil {
-				return nil, fmt.Errorf("bucket %q: %w", name, err)
+			if _, err := c.readableBucket(name); err != nil {
+				return nil, err
 			}
-			return store.List(c.project.Ref, name, c.optStr("prefix"))
+			limit, err := c.int("limit", objects.MaxList)
+			if err != nil {
+				return nil, err
+			}
+			offset, err := c.int("offset", 0)
+			if err != nil {
+				return nil, err
+			}
+			return store.List(c.project.Ref, name, c.optStr("prefix"), limit, max(offset, 0))
 		},
 	},
 	{
@@ -310,10 +319,14 @@ var platformTools = []tool{
 			if err != nil {
 				return nil, fmt.Errorf("bucket %q: %w (see list_buckets or create_bucket)", bucket, err)
 			}
+			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
+				return nil, err
+			}
 			obj, err := store.Put(c.ctx, c.project, b, path, bytes.NewReader(body), c.optStr("content_type"))
 			if err != nil {
 				return nil, err
 			}
+			quotas.Forget(c.ctx, c.project.UserID)
 			return object{"object": obj, "urls": objectURLs(c, b, path)}, nil
 		},
 	},
@@ -326,6 +339,9 @@ var platformTools = []tool{
 		run: func(c *call) (any, error) {
 			bucket, path, err := c.objectPath()
 			if err != nil {
+				return nil, err
+			}
+			if _, err := c.readableBucket(bucket); err != nil {
 				return nil, err
 			}
 			file, obj, err := services.From(c.ctx).Objects.File(c.project.Ref, bucket, path)
@@ -372,7 +388,7 @@ var platformTools = []tool{
 	},
 	{
 		name:        "get_object_url",
-		description: "The download URL of a stored file and, for images, a render URL that resizes or converts it. Public buckets need no key; private ones need a key with data:read.",
+		description: "The download URL of a stored file and, for images, a render URL that resizes or converts it. Public buckets need no key; private ones need a service key or a signed-in user's JWT (not the anon key).",
 		params: object{
 			"bucket":  str("Bucket name."),
 			"path":    str("Object path."),
@@ -389,7 +405,7 @@ var platformTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			b, err := services.From(c.ctx).Objects.Bucket(c.ctx, c.project, bucket)
+			b, err := c.readableBucket(bucket)
 			if err != nil {
 				return nil, err
 			}
@@ -423,6 +439,17 @@ var platformTools = []tool{
 	},
 }
 
+func (c *call) readableBucket(name string) (models.Bucket, error) {
+	b, err := services.From(c.ctx).Objects.Bucket(c.ctx, c.project, name)
+	if err != nil {
+		return b, fmt.Errorf("bucket %q: %w (see list_buckets or create_bucket)", name, err)
+	}
+	if !objects.CanRead(c.principal, b) {
+		return b, fmt.Errorf("bucket %q is private: the anon key can only read public buckets", name)
+	}
+	return b, nil
+}
+
 func (c *call) objectPath() (string, string, error) {
 	bucket, err := c.str("bucket")
 	if err != nil {
@@ -454,7 +481,7 @@ func objectURLs(c *call, b models.Bucket, path string) object {
 	}
 	out["render_url"] = render
 	if !b.Public {
-		out["note"] = "private bucket: send Authorization: Bearer <key> (or ?apikey=) with data:read"
+		out["note"] = "private bucket: send Authorization: Bearer <key> (or ?apikey=) with a service key or a signed-in user's JWT; the anon key only reads public buckets"
 	}
 	return out
 }

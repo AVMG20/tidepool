@@ -59,7 +59,13 @@ func Options() laravel.Options {
 		Jobs:      jobs.All,
 		Ticks:     ticks,
 
-		Services: laravel.BuildServices(services.New),
+		// quotas builds on services, so the functions runtime gets its quota
+		// check here rather than in services.New.
+		Services: laravel.BuildServices(func(env *config.Env, app *laravel.App) services.Services {
+			s := services.New(env, app)
+			s.Functions.CheckStorage = quotas.CheckStorage
+			return s
+		}),
 	}
 }
 

@@ -60,3 +60,15 @@ func TestAdminsManageEndUsers(t *testing.T) {
 	api.DeleteJSON(base + "/" + id).AssertNotFound()
 	api.GetJSON(base).AssertOK().AssertJSONCount("", 0)
 }
+
+func TestEndUserSignInsAreThrottled(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	login := "/auth/v1/" + f.project.Ref + "/token"
+	anon := client.WithToken(f.anon)
+
+	for range 30 {
+		anon.PostJSON(login, map[string]any{"email": "nobody@example.com", "password": "wrong-password"}).AssertBadRequest()
+	}
+	anon.PostJSON(login, map[string]any{"email": "nobody@example.com", "password": "wrong-password"}).AssertStatus(429)
+}

@@ -15,12 +15,15 @@ import {
     Table2,
     TextCursorInput,
     Trash2,
+    Zap,
 } from '@lucide/vue';
 import type { QueryBuilder } from '@tidepool/js';
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import CodeBlock from '@/components/CodeBlock.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import HooksPanel from '@/components/hooks/HooksPanel.vue';
+import { useHooks } from '@/components/hooks/useHooks';
 import ColumnSheet from '@/components/table-editor/ColumnSheet.vue';
 import CreateTableDialog from '@/components/table-editor/CreateTableDialog.vue';
 import FilterPopover from '@/components/table-editor/FilterPopover.vue';
@@ -47,6 +50,7 @@ import { useCopy } from '@/composables/useCopy';
 import { useTidepool } from '@/composables/useTidepool';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatNumber, pluralize } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import type { Column, ProjectProps, Table } from '@/types';
 
 const props = defineProps<{ tables: Table[]; table: Table | null }>();
@@ -85,6 +89,25 @@ const schemaEditable = computed(() => !!table.value && table.value.type !== 'vie
 const isView = computed(() => table.value?.type === 'view');
 const pageCount = computed(() => (total.value === null ? null : Math.max(1, Math.ceil(total.value / pageSize.value))));
 const from = computed(() => (rows.value.length ? pageIndex.value * pageSize.value + 1 : 0));
+
+// ---- Data | Hooks view (kept in ?view=hooks) -------------------------------
+type View = 'data' | 'hooks';
+function viewFrom(url: string): View {
+    const query = url.split('?')[1] ?? '';
+    return new URLSearchParams(query).get('view') === 'hooks' ? 'hooks' : 'data';
+}
+const view = ref<View>(viewFrom(page.url));
+const hooks = useHooks();
+const hookCount = computed(() => (table.value ? hooks.countFor(table.value.name) : 0));
+onMounted(() => void hooks.refresh());
+
+function setView(next: View) {
+    view.value = next;
+    const url = new URL(window.location.href);
+    if (next === 'hooks') url.searchParams.set('view', 'hooks');
+    else url.searchParams.delete('view');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+}
 const to = computed(() => pageIndex.value * pageSize.value + rows.value.length);
 
 function rowKey(row: RowData, index: number): string {
@@ -182,10 +205,15 @@ function match(q: QueryBuilder<RowData[]>, row: RowData) {
     return q;
 }
 
-async function saveCell(row: RowData, column: Column, value: unknown, done: (ok: boolean) => void) {
+type RowDone = (ok: boolean, fields?: Record<string, string[]>) => void;
+
+async function saveCell(row: RowData, column: Column, value: unknown, done: (ok: boolean, error?: string) => void) {
     const t = table.value!;
     const res = await match(tp.from(t.name).update({ [column.name]: value }), row);
     if (res.error) {
+        // Validation errors for this cell show inline; anything else is a toast.
+        const own = res.error.fields?.[column.name];
+        if (own?.length) return done(false, own.join(' '));
         toast.error(`Could not update ${column.name}`, { description: res.error.message });
         return done(false);
     }
@@ -199,10 +227,11 @@ async function saveCell(row: RowData, column: Column, value: unknown, done: (ok:
     done(true);
 }
 
-async function updateRow(row: RowData, values: RowData, done: (ok: boolean) => void) {
+async function updateRow(row: RowData, values: RowData, done: RowDone) {
     const t = table.value!;
     const res = await match(tp.from(t.name).update(values), row);
     if (res.error) {
+        if (res.error.fields) return done(false, res.error.fields);
         toast.error('Could not save the row', { description: res.error.message });
         return done(false);
     }
@@ -212,10 +241,11 @@ async function updateRow(row: RowData, values: RowData, done: (ok: boolean) => v
     done(true);
 }
 
-async function insertRow(values: RowData, done: (ok: boolean) => void) {
+async function insertRow(values: RowData, done: RowDone) {
     const t = table.value!;
     const res = await tp.from(t.name).insert(values);
     if (res.error) {
+        if (res.error.fields) return done(false, res.error.fields);
         toast.error('Could not insert the row', { description: res.error.message });
         return done(false);
     }
@@ -321,6 +351,28 @@ async function dropColumn(c: Column) {
     router.reload({ only: ['tables', 'table'] });
 }
 
+/** Toggles a column's API access flag. Flag-only PATCHes don't rebuild the table. */
+async function toggleAccess(c: Column, flag: 'hidden' | 'read_only', value: boolean) {
+    const t = table.value!;
+    const res = await api.patch<Table>(`/tables/${encodeURIComponent(t.name)}/columns/${encodeURIComponent(c.name)}`, {
+        [flag]: value,
+    });
+    if (res.error) {
+        toast.error('Could not change column access', { description: res.error.message });
+        return;
+    }
+    const what =
+        flag === 'hidden'
+            ? value
+                ? 'is now hidden from clients'
+                : 'is visible to clients again'
+            : value
+              ? 'is now read-only for clients'
+              : 'is writable by clients again';
+    toast.success(`${c.name} ${what}`);
+    router.reload({ only: ['tables', 'table'] });
+}
+
 async function submitTableRename(name: string): Promise<string | null> {
     const t = table.value!;
     const res = await api.patch<Table>(`/tables/${encodeURIComponent(t.name)}`, { name });
@@ -363,7 +415,13 @@ function newRow() {
 <template>
     <ProjectLayout title="Table editor" sidebar-title="Table editor" flush>
         <template #sidebar>
-            <TableList :tables="tables" :active="table?.name" :project-ref="ref_" @create="createOpen = true" />
+            <TableList
+                :tables="tables"
+                :active="table?.name"
+                :project-ref="ref_"
+                :link-query="view === 'hooks' ? '?view=hooks' : ''"
+                @create="createOpen = true"
+            />
         </template>
 
         <!-- No tables at all -->
@@ -410,7 +468,7 @@ function newRow() {
 
         <template v-else>
             <!-- Toolbar -->
-            <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-background px-3 py-2">
+            <div class="flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b bg-background px-3 py-1.5">
                 <div class="mr-1 flex min-w-0 items-center gap-2">
                     <component :is="isView ? Eye : Table2" class="size-4 shrink-0 text-muted-foreground" />
                     <h1 class="truncate font-mono text-sm font-medium">{{ table.name }}</h1>
@@ -423,7 +481,7 @@ function newRow() {
                             <DropdownMenuItem @select="copy(table.name, 'Table name copied')"><Copy /> Copy name</DropdownMenuItem>
                             <DropdownMenuItem @select="definitionOpen = true"><Code2 /> View definition</DropdownMenuItem>
                             <DropdownMenuItem as-child>
-                                <Link :href="`/project/${ref_}/docs/${encodeURIComponent(table.name)}`"><BookOpen /> API docs</Link>
+                                <Link :href="`/project/${ref_}/docs/table-${encodeURIComponent(table.name)}`"><BookOpen /> API docs</Link>
                             </DropdownMenuItem>
                             <template v-if="schemaEditable">
                                 <DropdownMenuSeparator />
@@ -437,6 +495,32 @@ function newRow() {
                         </DropdownMenuContent>
                     </DropdownMenu>
                 </div>
+                <div role="tablist" aria-label="Table view" class="flex h-7 items-center rounded-md border bg-muted p-0.5">
+                    <button
+                        v-for="v in (['data', 'hooks'] as const)"
+                        :key="v"
+                        type="button"
+                        role="tab"
+                        :aria-selected="view === v"
+                        :class="
+                            cn(
+                                'flex h-full items-center gap-1.5 rounded px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground',
+                                view === v && 'bg-accent text-foreground shadow-xs',
+                            )
+                        "
+                        @click="setView(v)"
+                    >
+                        <component :is="v === 'data' ? Rows3 : Zap" class="size-3.5" />
+                        {{ v === 'data' ? 'Data' : 'Hooks' }}
+                        <span
+                            v-if="v === 'hooks' && hookCount"
+                            class="rounded-full bg-brand/15 px-1.5 text-[10px] leading-4 font-medium text-brand-text tabular-nums"
+                            :aria-label="`${hookCount} hooks`"
+                            >{{ hookCount }}</span
+                        >
+                    </button>
+                </div>
+                <template v-if="view === 'data'">
                 <div class="h-5 w-px bg-border" />
                 <FilterPopover v-model="filters" :columns="table.columns" />
                 <SortPopover v-model="sorts" :columns="table.columns" />
@@ -445,7 +529,8 @@ function newRow() {
                     <Button size="sm" @click="newRow"><Plus /> Insert row</Button>
                     <Button v-if="schemaEditable" variant="outline" size="sm" @click="addColumn"><Plus /> Column</Button>
                 </template>
-                <div class="ml-auto flex items-center gap-1.5">
+                </template>
+                <div v-if="view === 'data'" class="ml-auto flex items-center gap-1.5">
                     <Button v-if="selectedRows.length" variant="destructive" size="sm" @click="deleteRows(selectedRows)">
                         <Trash2 /> Delete {{ pluralize(selectedRows.length, 'row') }}
                     </Button>
@@ -459,6 +544,9 @@ function newRow() {
                     </Tooltip>
                 </div>
             </div>
+            <HooksPanel v-if="view === 'hooks'" :table="table.name" :is-view="isView" />
+
+            <template v-else>
             <p v-if="!editable && !isView" class="shrink-0 border-b bg-warning/10 px-3 py-1.5 text-xs text-warning">
                 This table has no primary key, so rows can't be edited here. Use the SQL editor, or recreate it with a primary key.
             </p>
@@ -486,6 +574,7 @@ function newRow() {
                 @edit-column="editColumn"
                 @rename-column="renameColumn"
                 @drop-column="dropColumn"
+                @toggle-access="toggleAccess"
                 @add-column="addColumn"
             >
                 <template #empty>
@@ -545,6 +634,7 @@ function newRow() {
                     </Button>
                 </div>
             </footer>
+            </template>
 
             <RowSheet
                 v-model:open="rowOpen"

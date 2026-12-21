@@ -90,6 +90,7 @@ func run(r *web.Request, s search) *web.Response {
 		Limit:   s.K,
 		Count:   rest.PrefersCount(r),
 		Nearest: &tursodb.Nearest{Column: s.Column, Vector: s.Vector, Metric: s.Metric},
+		Actor:   access.From(r).Actor("rest"),
 	})
 	if err != nil {
 		return apierr.Response(err)

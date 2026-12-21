@@ -121,6 +121,88 @@ A `GET` with the same fields as query parameters works for short vectors: `?colu
 
 To store a vector, insert it as a JSON array of numbers with the column's dimensions.
 
+## Column access: hidden and read-only fields
+
+Two per-column flags decide what clients may see and set. They apply to anon keys and signed-in users; the service role, the dashboard and [hooks](/docs/functions#setting-read-only-fields-in-a-hook) are not limited by them.
+
+| Flag | Clients with an anon key or user token |
+| --- | --- |
+| `hidden` | Never see the column. It is left out of every response, and filtering or ordering on it behaves as if the column doesn't exist. |
+| `read_only` | Can read the column but not set it. A request that sends it fails and nothing is written. |
+
+Toggle them in the table editor (column menu, or the "API access" section of the column sheet), or with the management API. Changing only these flags doesn't rebuild the table.
+
+```bash
+curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/tables/posts/columns/slug \
+  -H "Authorization: Bearer $TIDEPOOL_SERVICE_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"read_only": true}'
+```
+
+You can also set them when you create a column, as part of the column definition:
+
+```json
+{ "name": "internal_notes", "type": "text", "hidden": true }
+```
+
+## Validation rules
+
+Give a column Laravel-style rules and every insert and update checks them, whoever writes: anon keys, users, the service role, MCP and functions. They run after before hooks, so a hook can fill in a value first. Raw SQL skips them.
+
+Set them in the table editor (the "Validation" section of the column sheet) or with the management API. Sending only `rules` doesn't rebuild the table.
+
+```bash
+curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/tables/users/columns/email \
+  -H "Authorization: Bearer $TIDEPOOL_SERVICE_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"rules": ["required", "email", "max:255", "unique"]}'
+```
+
+A write that breaks a rule fails with a 422 and the messages per column. In a bulk insert, `row` is the index of the failing record.
+
+```js
+const { error } = await tp.from('users').insert({ email: 'not-an-email' })
+// error.code   → 'validation_failed'
+// error.fields → { email: ['The email field must be a valid email address.'] }
+```
+
+```json
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "The email field must be a valid email address.",
+    "fields": { "email": ["The email field must be a valid email address."] }
+  }
+}
+```
+
+On an update, only the columns you send are checked, except `required`, which applies to the row as it will be stored.
+
+| Rule | Passes when the value… |
+| --- | --- |
+| `required` | is present and not empty |
+| `nullable` | is NULL (the other rules are skipped) |
+| `string`, `integer`, `numeric`, `boolean`, `array`, `json`, `date` | has that type (`json` is a JSON string, `date` a date or datetime string) |
+| `email`, `url`, `uuid` | is a valid email address, URL or UUID |
+| `alpha`, `alpha_num`, `alpha_dash` | has only letters; letters and digits; or also `-` and `_` |
+| `lowercase`, `uppercase` | is all lower or upper case |
+| `min:N`, `max:N`, `size:N`, `between:A,B` | has that size: characters for strings, items for arrays, the value for numbers |
+| `gt:N`, `gte:N`, `lt:N`, `lte:N` | compares that way with N |
+| `regex:/pattern/flags` | matches the pattern (flags `i`, `m`, `s`) |
+| `in:a,b`, `not_in:a,b` | is (or isn't) one of the values |
+| `starts_with:a,b`, `ends_with:a,b` | starts or ends with one of the values |
+| `exists:table,column` | matches a row in another table (column defaults to the column's own name) |
+| `unique` | no other row has the same value |
+
+A slug column that a hook fills in, and a status with a fixed set of values:
+
+```json
+[
+  { "name": "slug", "type": "text", "read_only": true, "rules": ["required", "alpha_dash", "max:80", "unique"] },
+  { "name": "status", "type": "text", "default": "draft", "rules": ["in:draft,published,archived"] }
+]
+```
+
 ## Handling errors
 
 Errors share one shape. Hook rejections use the status and message the hook chose.
@@ -136,7 +218,7 @@ Errors share one shape. Hook rejections use the status and message the hook chos
 | 403 | the key lacks the scope |
 | 404 | unknown table or project |
 | 409 | unique constraint violation |
-| 422 | a hook rejected the write (or any status it chose) |
+| 422 | a validation rule failed (`validation_failed`, with `fields`), or a hook rejected the write (or any status it chose) |
 | 507 | the owner's storage quota is used up (`quota_exceeded`) |
 
 ## Getting the OpenAPI document

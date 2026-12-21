@@ -43,6 +43,12 @@ export interface Column {
     primary_key: boolean;
     unique: boolean;
     references: Reference | null;
+    /** Never returned to anon keys or end-user JWTs; only the service role, the dashboard and hooks see it. */
+    hidden?: boolean;
+    /** Clients can't set it; only hooks and the service role can. */
+    read_only?: boolean;
+    /** Laravel-style validation rules, e.g. ["required", "max:255", "email"]. */
+    rules?: string[] | null;
 }
 
 export interface Index {
@@ -71,6 +77,10 @@ export interface ColumnDef {
     primary_key?: boolean;
     unique?: boolean;
     references?: Reference | null;
+    hidden?: boolean;
+    read_only?: boolean;
+    /** Laravel-style validation rules, e.g. ["required", "max:255", "email"]. */
+    rules?: string[] | null;
 }
 
 export interface TableDef {
@@ -99,10 +109,47 @@ export interface Change {
     commit_timestamp: string;
 }
 
+export interface Usage {
+    /** Database files plus stored objects across the user's projects. */
+    bytes: number;
+    quota_bytes: number;
+    projects: number;
+    max_projects: number;
+}
+
 export interface User {
     id: number;
     name: string;
     email: string;
+    is_admin?: boolean;
+    usage?: Usage | null;
+}
+
+export type RegistrationMode = 'open' | 'invite' | 'closed';
+
+/** A row on the admin page (effective limits, defaults filled in). */
+export interface AdminUser {
+    id: number;
+    name: string;
+    email: string;
+    is_admin: boolean;
+    projects: number;
+    usage_bytes: number;
+    quota_bytes: number;
+    max_projects: number;
+    created_at: string;
+}
+
+export interface Invite {
+    id: number;
+    token: string;
+    /** The full /register?invite= link. */
+    url: string;
+    email: string | null;
+    uses: number;
+    max_uses: number | null;
+    expires_at: string | null;
+    created_at: string;
 }
 
 export interface ProjectSummary {
@@ -153,13 +200,23 @@ export interface SavedQuery {
     updated_at: string;
 }
 
+/**
+ * Hook events, in three phases per operation:
+ * - before_*: in the write's transaction, before the row is written (validate, enrich w.New, Reject).
+ * - after_*: in the same transaction, after the row is written (sees the new id; atomic writes to
+ *   other tables; Reject rolls everything back).
+ * - on_*: asynchronously after commit (emails, HTTP calls); best-effort, cannot reject.
+ */
 export type HookEvent =
     | 'before_insert'
     | 'before_update'
     | 'before_delete'
     | 'after_insert'
     | 'after_update'
-    | 'after_delete';
+    | 'after_delete'
+    | 'on_insert'
+    | 'on_update'
+    | 'on_delete';
 
 export const HOOK_EVENTS: HookEvent[] = [
     'before_insert',
@@ -168,6 +225,9 @@ export const HOOK_EVENTS: HookEvent[] = [
     'after_insert',
     'after_update',
     'after_delete',
+    'on_insert',
+    'on_update',
+    'on_delete',
 ];
 
 export interface FunctionHook {

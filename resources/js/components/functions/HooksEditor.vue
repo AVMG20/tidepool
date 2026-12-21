@@ -24,9 +24,11 @@ function update(i: number, patch: Partial<FunctionHook>) {
             <h3 class="text-sm font-medium">Hooks</h3>
             <p class="text-xs text-muted-foreground">
                 Run this function's <code class="font-mono text-foreground">Hook</code> on row writes.
-                <strong class="font-medium text-foreground">Before</strong> hooks run in the write's transaction and can
-                reject or change it. <strong class="font-medium text-foreground">After</strong> hooks run once the change
-                is committed. Changes apply when you save.
+                <strong class="font-medium text-foreground">before_*</strong> runs in the write's transaction before the
+                row is written and can change or reject it. <strong class="font-medium text-foreground">after_*</strong>
+                runs in the same transaction after the row is written; rejecting rolls everything back.
+                <strong class="font-medium text-foreground">on_*</strong> runs after commit, asynchronously. Changes apply
+                when you save.
             </p>
         </div>
 

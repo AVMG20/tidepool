@@ -10,6 +10,7 @@ import (
 	"app/access"
 	"app/apierr"
 	"app/projects"
+	"app/quotas"
 	"app/tursodb"
 )
 
@@ -31,6 +32,11 @@ func Store(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
+	if tursodb.AddsData(in.Query) {
+		if err := quotas.CheckStorage(r, access.From(r).Project); err != nil {
+			return apierr.Response(err)
+		}
+	}
 	results, err := db.Run(r, in.Query, in.Params, "sql")
 	if results == nil {
 		results = []tursodb.Result{}

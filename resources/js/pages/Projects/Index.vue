@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { Database, FolderKanban, Plus, Search } from '@lucide/vue';
+import { Database, FolderKanban, HardDrive, Plus, Search } from '@lucide/vue';
 import { computed, onMounted, ref } from 'vue';
+import UsageBar from '@/components/admin/UsageBar.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import NewProjectDialog from '@/components/project/NewProjectDialog.vue';
@@ -10,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import AppLayout from '@/layouts/AppLayout.vue';
 import { formatBytes, pluralize, timeAgo } from '@/lib/format';
+import type { SharedProps, Usage } from '@/types';
 
 interface ProjectCard {
     ref: string;
@@ -19,9 +21,16 @@ interface ProjectCard {
     size_bytes: number;
 }
 
-const props = defineProps<{ projects: ProjectCard[] }>();
+const props = defineProps<{ projects: ProjectCard[]; usage?: Usage | null }>();
 
-const page = usePage();
+const page = usePage<SharedProps>();
+const usage = computed<Usage | null>(() => props.usage ?? page.props.auth?.user?.usage ?? null);
+const storageRatio = computed(() =>
+    usage.value && usage.value.quota_bytes > 0 ? usage.value.bytes / usage.value.quota_bytes : 0,
+);
+const atProjectCap = computed(
+    () => !!usage.value && usage.value.max_projects > 0 && usage.value.projects >= usage.value.max_projects,
+);
 const creating = ref(false);
 const query = ref('');
 
@@ -41,6 +50,46 @@ onMounted(() => {
         <PageHeader title="Projects" description="Every project is one Turso database with its own APIs, keys and MCP server.">
             <Button @click="creating = true"><Plus /> New project</Button>
         </PageHeader>
+
+        <section
+            v-if="usage"
+            aria-label="Your usage"
+            class="grid gap-4 rounded-xl border bg-card p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-center"
+        >
+            <div class="flex flex-col gap-1.5">
+                <div class="flex items-baseline justify-between gap-2 text-xs">
+                    <span class="flex items-center gap-1.5 text-muted-foreground"><HardDrive class="size-3.5" /> Storage</span>
+                    <span
+                        :class="[
+                            'tabular-nums',
+                            storageRatio >= 1 ? 'text-destructive' : storageRatio >= 0.8 ? 'text-warning' : 'text-foreground',
+                        ]"
+                        >{{ formatBytes(usage.bytes) }} of {{ formatBytes(usage.quota_bytes) }}</span
+                    >
+                </div>
+                <UsageBar :value="usage.bytes" :max="usage.quota_bytes" label="Storage used" />
+            </div>
+            <div class="flex flex-col gap-1.5">
+                <div class="flex items-baseline justify-between gap-2 text-xs">
+                    <span class="flex items-center gap-1.5 text-muted-foreground"><Database class="size-3.5" /> Projects</span>
+                    <span :class="['tabular-nums', atProjectCap ? 'text-warning' : 'text-foreground']"
+                        >{{ usage.projects }} of {{ usage.max_projects }}</span
+                    >
+                </div>
+                <UsageBar :value="usage.projects" :max="usage.max_projects" label="Projects used" />
+            </div>
+            <p class="text-xs text-muted-foreground sm:max-w-[16rem]">
+                <template v-if="storageRatio >= 1">
+                    <span class="font-medium text-destructive">Over quota.</span> Uploads and row writes are refused until you
+                    free up space.
+                </template>
+                <template v-else-if="storageRatio >= 0.8">
+                    <span class="font-medium text-warning">Almost full.</span> Writes stop at the quota; ask an admin for more.
+                </template>
+                <template v-else-if="atProjectCap">You've reached your project limit.</template>
+                <template v-else>Storage counts database files and stored objects.</template>
+            </p>
+        </section>
 
         <div v-if="projects.length > 3" class="relative max-w-xs">
             <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />

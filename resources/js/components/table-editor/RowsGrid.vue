@@ -3,10 +3,15 @@ import {
     ArrowDown,
     ArrowUp,
     ChevronDown,
+    Eye,
+    EyeOff,
     Fingerprint,
     KeyRound,
     Link2,
     Loader2,
+    Lock,
+    ShieldCheck,
+    LockOpen,
     Maximize2,
     Pencil,
     Plus,
@@ -27,6 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import type { Column } from '@/types';
 import { display, needsPopover, parseInput, toInput, type RowData, type SortRule } from './editor';
@@ -43,13 +49,14 @@ const props = defineProps<{
 }>();
 const selected = defineModel<Set<string>>('selected', { required: true });
 const emit = defineEmits<{
-    save: [row: RowData, column: Column, value: unknown, done: (ok: boolean) => void];
+    save: [row: RowData, column: Column, value: unknown, done: (ok: boolean, error?: string) => void];
     openRow: [row: RowData];
     sortBy: [column: string, ascending: boolean];
     editColumn: [column: Column];
     renameColumn: [column: Column];
     dropColumn: [column: Column];
     addColumn: [];
+    toggleAccess: [column: Column, flag: 'hidden' | 'read_only', value: boolean];
 }>();
 
 const active = ref<{ r: number; c: number } | null>(null);
@@ -163,9 +170,12 @@ function commit(value?: unknown, opts: { move?: number } = {}) {
         }
     }
     saving.value = true;
-    emit('save', row, col, v, (ok) => {
+    emit('save', row, col, v, (ok, error) => {
         saving.value = false;
-        if (!ok) return;
+        if (!ok) {
+            if (error && editing.value === e) e.error = error;
+            return;
+        }
         editing.value = null;
         popoverAnchor.value = null;
         focusCell(e.r + (opts.move ?? 0), e.c);
@@ -290,6 +300,27 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                 <Fingerprint v-else-if="col.unique" class="size-3 shrink-0 text-muted-foreground" aria-label="Unique" />
                                 <span class="truncate font-mono text-xs font-medium text-foreground">{{ col.name }}</span>
                                 <TypeBadge :column="col" class="shrink-0" />
+                                <Tooltip v-if="col.hidden">
+                                    <TooltipTrigger as-child>
+                                        <span class="flex shrink-0 text-muted-foreground"><EyeOff class="size-3" aria-label="Hidden from clients" /></span>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Hidden from clients: only the service role, the dashboard and hooks can read it</TooltipContent>
+                                </Tooltip>
+                                <Tooltip v-if="col.read_only">
+                                    <TooltipTrigger as-child>
+                                        <span class="flex shrink-0 text-muted-foreground"><Lock class="size-3" aria-label="Read-only for clients" /></span>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Read-only for clients: only hooks and the service role can set it</TooltipContent>
+                                </Tooltip>
+                                <Tooltip v-if="col.rules?.length">
+                                    <TooltipTrigger as-child>
+                                        <span class="flex shrink-0 text-muted-foreground"><ShieldCheck class="size-3" aria-label="Validation rules" /></span>
+                                    </TooltipTrigger>
+                                    <TooltipContent class="max-w-xs">
+                                        <span class="block text-muted-foreground">Validation rules</span>
+                                        <span class="font-mono">{{ col.rules.join(' · ') }}</span>
+                                    </TooltipContent>
+                                </Tooltip>
                                 <ArrowUp v-if="sortDir(col.name) === 'asc'" class="size-3 shrink-0 text-brand-text" />
                                 <ArrowDown v-else-if="sortDir(col.name) === 'desc'" class="size-3 shrink-0 text-brand-text" />
                                 <ChevronDown class="ml-auto size-3 shrink-0 text-subtle-foreground opacity-0 group-hover:opacity-100" />
@@ -300,6 +331,9 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     <span v-if="col.not_null"> · not null</span>
                                     <span v-if="col.default !== null"> · default {{ col.default }}</span>
                                     <span v-if="col.references" class="block font-mono">→ {{ col.references.table }}.{{ col.references.column }}</span>
+                                    <span v-if="col.hidden || col.read_only" class="block">
+                                        {{ [col.hidden && 'hidden from clients', col.read_only && 'read-only for clients'].filter(Boolean).join(' · ') }}
+                                    </span>
                                 </div>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem @select="emit('sortBy', col.name, true)"><ArrowUp /> Sort ascending</DropdownMenuItem>
@@ -308,6 +342,16 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem @select="emit('editColumn', col)"><Pencil /> Edit column</DropdownMenuItem>
                                     <DropdownMenuItem @select="emit('renameColumn', col)"><TextCursorInput /> Rename column</DropdownMenuItem>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem @select="emit('toggleAccess', col, 'hidden', !col.hidden)">
+                                        <component :is="col.hidden ? Eye : EyeOff" />
+                                        {{ col.hidden ? 'Show to clients' : 'Hide from clients' }}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem @select="emit('toggleAccess', col, 'read_only', !col.read_only)">
+                                        <component :is="col.read_only ? LockOpen : Lock" />
+                                        {{ col.read_only ? 'Make writable' : 'Make read-only' }}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuSeparator />
                                     <DropdownMenuItem class="text-destructive focus:text-destructive" @select="emit('dropColumn', col)">
                                         <Trash2 /> Drop column
                                     </DropdownMenuItem>

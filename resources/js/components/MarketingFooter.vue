@@ -71,7 +71,7 @@ const columns: { title: string; links: FooterLink[] }[] = [
             <div
                 class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-subtle-foreground sm:px-6"
             >
-                <span>Tidepool · MIT licensed · Built with Turso, Go and Laravel for Go</span>
+                <span>Tidepool · Self-hosted · Built with Turso, Go and Laravel for Go</span>
                 <ThemeToggle />
             </div>
         </div>

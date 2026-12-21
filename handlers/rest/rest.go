@@ -28,6 +28,7 @@ func Index(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 	q.Count = q.Count || PrefersCount(r)
+	q.Actor = access.From(r).Actor("rest")
 
 	db, table, err := open(r)
 	if err != nil {

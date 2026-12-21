@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,8 +42,10 @@ func (rc *receiver) all() []received {
 	return append([]received(nil), rc.requests...)
 }
 
+var privateNetwork = map[string]string{"TIDEPOOL_ALLOW_PRIVATE_NETWORK": "true"}
+
 func TestWebhooksDeliverSignedChanges(t *testing.T) {
-	client := platform(t)
+	client := platform(t, privateNetwork)
 	f := newProject(t, client)
 	pdb := blogTables(t, client, f)
 	rc := &receiver{status: http.StatusOK}
@@ -91,13 +94,24 @@ func TestWebhooksDeliverSignedChanges(t *testing.T) {
 
 	api.PostJSON(base+"/"+itoa(id)+"/test", nil).AssertOK().AssertJSONPath("event", "TEST").AssertJSONPath("status_code", 200)
 	api.GetJSON(base+"/"+itoa(id)+"/deliveries").AssertOK().AssertJSONCount("", 2)
+
+	rotated := api.PostJSON(base+"/"+itoa(id)+"/rotate-secret", nil).AssertOK().JSON[map[string]any]()["secret"].(string)
+	if rotated == secret || !strings.HasPrefix(rotated, "whsec_") {
+		t.Fatalf("want a new secret, got %q", rotated)
+	}
+	api.PostJSON(base+"/"+itoa(id)+"/test", nil).AssertOK()
+	if last := rc.all()[len(rc.all())-1]; last.header.Get("X-Tidepool-Signature") != webhooks.Sign(rotated, last.body) {
+		t.Fatal("deliveries after a rotation must be signed with the new secret")
+	}
+	api.PostJSON(base+"/nope/rotate-secret", nil).AssertNotFound()
+	client.WithToken(f.anon).PostJSON(base+"/"+itoa(id)+"/rotate-secret", nil).AssertForbidden()
 	api.PatchJSON(base+"/"+itoa(id), map[string]any{"enabled": false}).AssertOK().AssertJSONPath("enabled", false).AssertJSONMissingPath("secret")
 	api.DeleteJSON(base + "/" + itoa(id)).AssertNoContent()
 	api.GetJSON(base).AssertOK().AssertJSONCount("", 0)
 }
 
 func TestWebhooksRetryFailedDeliveries(t *testing.T) {
-	client := platform(t)
+	client := platform(t, privateNetwork)
 	f := newProject(t, client)
 	pdb := blogTables(t, client, f)
 	rc := &receiver{status: http.StatusInternalServerError}
@@ -122,4 +136,22 @@ func TestWebhooksRetryFailedDeliveries(t *testing.T) {
 		t.Fatalf("want %d attempts, got %d", webhooks.Attempts, n)
 	}
 	client.AssertDatabaseHas("webhook_deliveries", db.Values{"event": "DELETE", "status_code": 500, "attempt": 3, "error": "the endpoint answered 500"})
+}
+
+func TestWebhooksCannotReachPrivateNetworksByDefault(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	rc := &receiver{status: http.StatusOK}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+	base := "/api/v1/projects/" + f.project.Ref + "/webhooks"
+	api := client.WithToken(f.service)
+
+	id := int64(api.PostJSON(base, map[string]any{"url": srv.URL}).AssertCreated().JSON[map[string]any]()["id"].(float64))
+	api.PostJSON(base+"/"+itoa(id)+"/test", nil).AssertOK().
+		AssertJSONPathWhere("error", func(msg string) bool { return strings.Contains(msg, "not allowed") })
+
+	if n := len(rc.all()); n != 0 {
+		t.Fatalf("the private endpoint was reached %d times", n)
+	}
 }

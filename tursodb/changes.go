@@ -17,6 +17,10 @@ type Change struct {
 	Count           int64          `json:"count"`
 	Source          string         `json:"source"` // rest, mcp, dashboard, sql, function
 	CommitTimestamp time.Time      `json:"commit_timestamp"`
+
+	// Hidden names the table's hidden columns, which realtime strips from
+	// the records it sends to clients.
+	Hidden []string `json:"-"`
 }
 
 // Bus fans committed changes out to in-process subscribers. Slow

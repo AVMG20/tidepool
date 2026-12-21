@@ -21,6 +21,8 @@ func platform(t *testing.T, env ...map[string]string) *laraveltest.Client {
 	vars := map[string]string{
 		"TIDEPOOL_DATA_DIR":    t.TempDir(),
 		"TIDEPOOL_STORAGE_DIR": t.TempDir(),
+
+		"TIDEPOOL_ALLOW_PRIVATE_NETWORK": "false",
 	}
 	for _, e := range env {
 		for k, v := range e {

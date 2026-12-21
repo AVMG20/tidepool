@@ -12,10 +12,12 @@ import (
 	"app/handlers/functioninvocations"
 	"app/handlers/functionlogs"
 	"app/handlers/projectfunctions"
+	"app/handlers/projecthooks"
 	"app/handlers/projectsecrets"
 	"app/handlers/projectwebhooks"
 	"app/handlers/realtimesockets"
 	"app/handlers/webhookdeliveries"
+	"app/handlers/webhooksecrets"
 	"app/handlers/webhooktests"
 	"app/mcp"
 	"app/models"
@@ -44,6 +46,7 @@ func logicAPI(route *routing.Router, cfg *config.Config) {
 	fns.Delete("/functions/{slug}", projectfunctions.Destroy)
 	fns.Post("/functions/{slug}/invoke", functioninvocations.Store)
 	fns.Get("/functions/{slug}/logs", functionlogs.Index)
+	fns.Get("/hooks", projecthooks.Index)
 	fns.Get("/secrets", projectsecrets.Index)
 	fns.Put("/secrets/{name}", projectsecrets.Update)
 	fns.Delete("/secrets/{name}", projectsecrets.Destroy)
@@ -55,6 +58,7 @@ func logicAPI(route *routing.Router, cfg *config.Config) {
 	hooks.Delete("/webhooks/{id}", projectwebhooks.Destroy)
 	hooks.Get("/webhooks/{id}/deliveries", webhookdeliveries.Index)
 	hooks.Post("/webhooks/{id}/test", webhooktests.Store)
+	hooks.Post("/webhooks/{id}/rotate-secret", webhooksecrets.Store)
 
 	docs := project.Middleware(access.Scope(models.ScopeDataRead))
 	docs.Get("/openapi.json", apidocs.JSON)

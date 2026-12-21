@@ -99,6 +99,7 @@ interface TidepoolError {
   status: number          // HTTP status, 0 when the request never reached the server
   statement_index?: number // SQL only
   details?: unknown        // SQL only: { results } of the statements that ran
+  fields?: Record<string, string[]> // validation_failed only: messages per column
 }
 ```
 
@@ -111,6 +112,15 @@ data.forEach((todo) => console.log(todo.title))
 ```
 
 A rejection from a Go hook arrives as `code: 'rejected'` with the status and message the hook chose.
+
+When a write breaks a column's validation rules, the error is a 422 with `code: 'validation_failed'` and the messages per column in `fields`:
+
+```ts
+const { error } = await tp.from('posts').insert({ title: '' })
+if (error?.code === 'validation_failed') {
+  console.log(error.fields) // { title: ['The title field is required.'] }
+}
+```
 
 ## Reading rows
 
@@ -437,13 +447,11 @@ Exported types include `Result`, `TidepoolError`, `Row`, `Change`, `Session`, `U
 
 ## Development
 
+The client lives in the Tidepool repo and always matches the server it ships with: there are no separate releases or changelog. Build it from the repo root:
+
 ```bash
 npm run build:sdk   # from the Tidepool repo root: tsc → dist/, then copies to public/sdk/
 npx vp test run     # unit tests (mocked fetch and WebSocket)
 ```
 
 The package is a single source file, `src/index.ts`. `npm run build` inside this folder emits `dist/index.js` (ESM) and `dist/index.d.ts`. The Tidepool build copies both to `public/sdk/tidepool.js` and `public/sdk/tidepool.d.ts`, which every install serves.
-
-## License
-
-MIT

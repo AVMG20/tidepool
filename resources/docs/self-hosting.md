@@ -1,0 +1,133 @@
+# Admin & self-hosting
+
+Tidepool is one Go binary plus a `public/` and a `storage/` directory. This page covers building and running it, the settings it reads, and the admin page for registration and quotas.
+
+## Building
+
+Build the frontend, then the binary.
+
+```bash
+npm ci
+npm run build
+go build -o tidepool .
+```
+
+`npm run build` also writes the JS client to `public/sdk/tidepool.js`.
+
+## Configuring
+
+Copy `.env.example` to `.env` next to the binary and set at least these:
+
+```ini
+APP_URL=https://tidepool.example.com
+APP_ENV=production
+APP_DEBUG=false
+APP_KEY=
+TIDEPOOL_ADMIN_EMAILS=you@example.com
+```
+
+Generate the app key with `./tidepool key:generate --show`. `APP_URL` is used in API URLs, snippets and invite links, so set it to the public address.
+
+## Settings
+
+| Variable | Default | |
+| --- | --- | --- |
+| `APP_URL` | `http://localhost:8000` | public base URL |
+| `DATABASE_URL` | `sqlite:storage/tidepool.sqlite` | the control-plane database (users, projects, keys) |
+| `TIDEPOOL_DATA_DIR` | `storage/projects` | project databases, one `<ref>.db` per project |
+| `TIDEPOOL_STORAGE_DIR` | `storage` | uploaded files (`objects/`) and image renders (`cache/images/`) |
+| `TIDEPOOL_IMAGE_CACHE_BYTES` | `1073741824` (1 GB) | size cap of the render cache |
+| `TIDEPOOL_ADMIN_EMAILS` | | comma-separated admin emails |
+| `TIDEPOOL_DEFAULT_QUOTA_BYTES` | `5368709120` (5 GB) | default storage cap per user |
+| `TIDEPOOL_DEFAULT_MAX_PROJECTS` | `100` | default project cap per user |
+| `SERVER_HOST`, `SERVER_PORT` | `127.0.0.1`, `8000` | where the server listens |
+
+## Running
+
+Run migrations, then start the server from the directory that holds `public/` and `storage/`.
+
+```bash
+./tidepool migrate --force
+SERVER_HOST=0.0.0.0 ./tidepool
+```
+
+Run it under a process manager such as systemd so it restarts on failure. `on_*` hooks and webhook deliveries run inside the server process, so there is no separate worker to start.
+
+## Putting it behind a proxy
+
+Terminate TLS in a reverse proxy and forward everything, including WebSocket upgrades for `/realtime/v1/`.
+
+```
+tidepool.example.com {
+	reverse_proxy 127.0.0.1:8000
+}
+```
+
+That is a complete Caddy config; Caddy handles certificates and WebSockets for you.
+
+## Becoming an admin
+
+Admins are the users whose email is in `TIDEPOOL_ADMIN_EMAILS`. They can always register, even when registration is closed, and they see **Admin** in the user menu.
+
+```ini
+TIDEPOOL_ADMIN_EMAILS=you@example.com,ops@example.com
+```
+
+## Registration modes
+
+The admin page sets who may create an account.
+
+| Mode | Who can register |
+| --- | --- |
+| `invite` (default) | people with a valid invite link |
+| `open` | anyone |
+| `closed` | nobody except admins |
+
+When registration isn't allowed, the sign-up form shows the reason on the email field.
+
+## Inviting people
+
+Create invites on the admin page. An invite can be locked to one email, limited to a number of uses, and set to expire after some days.
+
+```
+https://tidepool.example.com/register?invite=<token>
+```
+
+Send the link; the registration form picks up the invite. Delete an invite to revoke it.
+
+## Quotas
+
+Each user has a storage cap over their project databases plus uploaded files, and a cap on the number of projects. Admins can override both per user on the admin page.
+
+Past the storage cap, uploads and REST inserts and updates fail with `507`:
+
+```json
+{ "error": { "code": "quota_exceeded", "message": "storage quota exceeded: 5368709120 of 5368709120 bytes used" } }
+```
+
+Past the project cap, creating a project fails: `403 quota_exceeded` from the API, a form error in the dashboard. Usage is measured at most every 30 seconds, so it can lag slightly behind.
+
+## The admin page
+
+`/admin` lists every user with their projects, storage use and limits, the invites, and the registration mode. From there you can change a user's quota (in GB) and project cap, or delete a user with all their projects.
+
+## Backing up
+
+Everything lives under `storage/` by default: the control-plane database, one Turso file per project (`<ref>.db` with its side files) and uploaded files. Stop the server and copy the directory.
+
+```bash
+systemctl stop tidepool
+tar czf tidepool-$(date +%F).tar.gz storage/tidepool.sqlite storage/projects storage/objects
+systemctl start tidepool
+```
+
+The render cache (`storage/cache`) can be skipped; it is rebuilt on demand. To restore, put the files back in place before starting the server.
+
+## Upgrading
+
+Build the new version, replace the binary and `public/build`, run migrations, then restart.
+
+```bash
+./tidepool migrate --force
+systemctl restart tidepool
+```

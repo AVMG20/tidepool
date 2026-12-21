@@ -19,6 +19,8 @@ export interface TidepoolError {
     statement_index?: number;
     /** Extra details from the server (for SQL, the results of the statements that ran). */
     details?: unknown;
+    /** For `validation_failed` (422): the failed rules, field by field. */
+    fields?: Record<string, string[]>;
 }
 export interface Success<T> {
     data: T;

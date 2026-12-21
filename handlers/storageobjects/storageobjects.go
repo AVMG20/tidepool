@@ -32,10 +32,18 @@ func Show(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
-	return web.File(path).
+	return Isolate(web.File(path).
 		WithHeader("Content-Type", obj.ContentType).
 		WithHeader("ETag", obj.ETag).
-		WithHeader("Cache-Control", CacheControl(bucket))
+		WithHeader("Cache-Control", CacheControl(bucket)))
+}
+
+// Isolate keeps a stored file from running as a page of this origin: an
+// uploaded HTML or SVG file could otherwise script the dashboard with its
+// viewer's session.
+func Isolate(res *web.Response) *web.Response {
+	return res.WithHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'").
+		WithHeader("X-Content-Type-Options", "nosniff")
 }
 
 // Store uploads a file from a raw body or a multipart "file" field,
@@ -115,7 +123,7 @@ func Readable(r *web.Request) (models.Bucket, *web.Response) {
 		if access.Bearer(r) == "" {
 			return bucket, access.Deny(http.StatusUnauthorized, "this bucket is private: send an API key")
 		}
-		return bucket, access.Deny(http.StatusForbidden, "this key lacks the data:read scope")
+		return bucket, access.Deny(http.StatusForbidden, "this bucket is private: use a service key or a signed-in user's JWT (the anon key can only read public buckets)")
 	}
 	return bucket, nil
 }

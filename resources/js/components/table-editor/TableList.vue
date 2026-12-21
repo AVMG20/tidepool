@@ -6,7 +6,7 @@ import { formatNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Table } from '@/types';
 
-const props = defineProps<{ tables: Table[]; active?: string | null; projectRef: string }>();
+const props = defineProps<{ tables: Table[]; active?: string | null; projectRef: string; linkQuery?: string }>();
 defineEmits<{ create: [] }>();
 
 const query = ref('');
@@ -36,7 +36,7 @@ const filtered = computed(() => {
             <Link
                 v-for="t in filtered"
                 :key="t.name"
-                :href="`/project/${projectRef}/editor/${encodeURIComponent(t.name)}`"
+                :href="`/project/${projectRef}/editor/${encodeURIComponent(t.name)}${linkQuery ?? ''}`"
                 preserve-scroll
                 :aria-current="t.name === active ? 'page' : undefined"
                 :class="

@@ -47,7 +47,7 @@ func Find(ctx context.Context, project *models.Project, id int64) (models.Webhoo
 // Create stores a webhook with a fresh secret. It defaults to every table
 // and every event.
 func Create(ctx context.Context, project *models.Project, in Input) (Created, error) {
-	wh := models.Webhook{ProjectID: project.ID, Table: "*", Enabled: true, Secret: "whsec_" + rand.Text()}
+	wh := models.Webhook{ProjectID: project.ID, Table: "*", Enabled: true, Secret: newSecret()}
 	wh.Events.V = Events
 	wh.Headers.V = map[string]string{}
 	if in.URL == nil {
@@ -63,6 +63,19 @@ func Create(ctx context.Context, project *models.Project, in Input) (Created, er
 		return Created{}, err
 	}
 	return Created{Webhook: wh, Secret: wh.Secret}, nil
+}
+
+// RotateSecret gives the webhook a new signing secret, returned once.
+func RotateSecret(ctx context.Context, wh models.Webhook) (Created, error) {
+	wh.Secret = newSecret()
+	if err := model.Save(ctx, &wh); err != nil {
+		return Created{}, err
+	}
+	return Created{Webhook: wh, Secret: wh.Secret}, nil
+}
+
+func newSecret() string {
+	return "whsec_" + rand.Text()
 }
 
 func Update(ctx context.Context, wh models.Webhook, in Input) (models.Webhook, error) {

@@ -10,13 +10,16 @@ import {
     Lock,
     Plus,
     Trash2,
-    Webhook,
+    Zap,
 } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
+import CodeBlock from '@/components/CodeBlock.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import Field from '@/components/Field.vue';
-import { functionTemplates, hooksFor, type FunctionTemplate } from '@/components/functions/templates';
+import { functionTemplates, type FunctionTemplate } from '@/components/functions/templates';
+import HooksByTable from '@/components/hooks/HooksByTable.vue';
+import { eventLabel, hookDescription, hookSlug, hookTemplate, parseEvent, PHASE_INFO } from '@/components/hooks/templates';
 import PageHeader from '@/components/PageHeader.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,7 +38,7 @@ import { confirm } from '@/composables/useConfirm';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { ProjectProps, Secret, Table, TidepoolFunction } from '@/types';
+import { HOOK_EVENTS, type HookEvent, type ProjectProps, type Secret, type Table, type TidepoolFunction } from '@/types';
 
 const props = defineProps<{ functions: TidepoolFunction[]; secrets: Secret[] }>();
 
@@ -44,34 +47,66 @@ const project = computed(() => page.props.project);
 const api = useApi();
 const editUrl = (slug: string) => `/project/${project.value.ref}/functions/${slug}`;
 
-function hookSummary(fn: TidepoolFunction) {
+/** Up to four trigger chips per function, then a "+n" count. */
+function hookChips(fn: TidepoolFunction) {
     const hooks = fn.hooks ?? [];
-    if (!hooks.length) return '';
-    const first = hooks[0]!;
-    const label = `${first.event.replace('_', ' ')} on ${first.table === '*' ? 'every table' : first.table}`;
-    return hooks.length > 1 ? `${label} +${hooks.length - 1}` : label;
+    return { shown: hooks.slice(0, 4), more: Math.max(0, hooks.length - 4) };
 }
 
 // ---- Create ---------------------------------------------------------------
 
+type Kind = 'http' | 'hook';
+
 const createOpen = ref(false);
+const kind = ref<Kind | null>(null);
 const template = ref<FunctionTemplate>(functionTemplates[0]!);
 const slug = ref('');
 const description = ref('');
 const hookTable = ref('');
+const hookEvent = ref<HookEvent>('before_insert');
 const tables = ref<string[] | null>(null);
 const creating = ref(false);
 const createError = ref<string | null>(null);
 
 const slugValid = computed(() => /^[a-z0-9][a-z0-9_-]{0,62}$/.test(slug.value));
+const hookSource = computed(() => hookTemplate(hookTable.value || '*', hookEvent.value));
+const hookHint = computed(() => {
+    const p = parseEvent(hookEvent.value)!;
+    return `${PHASE_INFO[p.phase].when}. ${PHASE_INFO[p.phase].can}`;
+});
 
-function openCreate(t: FunctionTemplate = functionTemplates[0]!) {
-    template.value = t;
+/** Opens the dialog; with a kind (and event) it skips the first question. */
+function openCreate(preset: { kind?: Kind; template?: FunctionTemplate; event?: HookEvent } = {}) {
+    kind.value = preset.kind ?? null;
+    template.value = preset.template ?? functionTemplates[0]!;
+    hookEvent.value = preset.event ?? 'before_insert';
     slug.value = '';
     description.value = '';
     createError.value = null;
     createOpen.value = true;
+    if (kind.value === 'hook') prefillHook();
 }
+
+function choose(k: Kind) {
+    kind.value = k;
+    createError.value = null;
+    if (k === 'hook') prefillHook();
+    else slug.value = '';
+}
+
+let lastPrefill = { slug: '', description: '' };
+/** Prefills slug and description from the table and event, unless the user typed their own. */
+function prefillHook() {
+    const table = hookTable.value || '*';
+    const next = { slug: hookSlug(table, hookEvent.value), description: hookDescription(table, hookEvent.value) };
+    if (!slug.value || slug.value === lastPrefill.slug) slug.value = next.slug;
+    if (!description.value || description.value === lastPrefill.description) description.value = next.description;
+    lastPrefill = next;
+}
+
+watch([hookTable, hookEvent], () => {
+    if (kind.value === 'hook') prefillHook();
+});
 
 watch(createOpen, async (open) => {
     if (!open || tables.value) return;
@@ -87,15 +122,26 @@ async function create() {
     }
     creating.value = true;
     createError.value = null;
-    const t = template.value;
-    const res = await api.post<TidepoolFunction>('/functions', {
-        slug: slug.value,
-        description: description.value.trim() || t.description,
-        source: t.source,
-        http: t.http,
-        public: t.public,
-        hooks: hooksFor(t, hookTable.value || '*'),
-    });
+    const body =
+        kind.value === 'hook'
+            ? {
+                  slug: slug.value,
+                  description: description.value.trim() || hookDescription(hookTable.value || '*', hookEvent.value),
+                  source: hookSource.value,
+                  http: false,
+                  public: false,
+                  enabled: true,
+                  hooks: [{ table: hookTable.value || '*', event: hookEvent.value }],
+              }
+            : {
+                  slug: slug.value,
+                  description: description.value.trim() || template.value.description,
+                  source: template.value.source,
+                  http: template.value.http,
+                  public: template.value.public,
+                  hooks: [],
+              };
+    const res = await api.post<TidepoolFunction>('/functions', body);
     creating.value = false;
     if (res.error) {
         createError.value = res.error.message;
@@ -105,6 +151,24 @@ async function create() {
     toast.success(`Created ${res.data.slug}`);
     router.visit(editUrl(res.data.slug));
 }
+
+const starters: { name: string; description: string; preset: { kind: Kind; template?: FunctionTemplate; event?: HookEvent } }[] = [
+    {
+        name: 'HTTP endpoint',
+        description: 'Answers requests at /functions/v1/{ref}/{slug}.',
+        preset: { kind: 'http', template: functionTemplates[0]! },
+    },
+    {
+        name: 'Validate writes',
+        description: 'A before_insert hook that checks and enriches new rows.',
+        preset: { kind: 'hook', event: 'before_insert' },
+    },
+    {
+        name: 'Notify on insert',
+        description: 'An on_insert hook that calls a webhook after commit.',
+        preset: { kind: 'hook', event: 'on_insert' },
+    },
+];
 
 // ---- Secrets --------------------------------------------------------------
 
@@ -173,14 +237,17 @@ async function deleteSecret(s: Secret) {
                 >
                     <div class="mt-2 grid w-full max-w-2xl gap-2 text-left sm:grid-cols-3">
                         <button
-                            v-for="t in functionTemplates.slice(0, 3)"
-                            :key="t.key"
+                            v-for="c in starters"
+                            :key="c.name"
                             type="button"
                             class="flex flex-col gap-1 rounded-lg border bg-card p-3 hover:border-border-strong hover:bg-accent/40"
-                            @click="openCreate(t)"
+                            @click="openCreate(c.preset)"
                         >
-                            <span class="text-sm font-medium">{{ t.name }}</span>
-                            <span class="text-xs text-muted-foreground">{{ t.description }}</span>
+                            <span class="flex items-center gap-1.5 text-sm font-medium">
+                                <component :is="c.preset.kind === 'http' ? Globe : Zap" class="size-3.5 text-brand-text" />
+                                {{ c.name }}
+                            </span>
+                            <span class="text-xs text-muted-foreground">{{ c.description }}</span>
                         </button>
                     </div>
                 </EmptyState>
@@ -205,17 +272,31 @@ async function deleteSecret(s: Secret) {
                             <div class="flex min-w-0 flex-1 flex-col gap-1">
                                 <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-mono text-sm font-medium text-foreground">{{ fn.slug }}</span>
-                                    <Badge v-if="fn.http" variant="info"><Globe /> HTTP</Badge>
                                     <Badge v-if="fn.http && fn.public" variant="warning">public</Badge>
                                     <Badge v-else-if="fn.http" variant="outline"><Lock /> key</Badge>
-                                    <Badge v-if="fn.hooks?.length" variant="secondary"><Webhook /> {{ fn.hooks.length }} hook{{ fn.hooks.length === 1 ? '' : 's' }}</Badge>
                                     <Badge v-if="!fn.enabled" variant="outline">disabled</Badge>
                                     <Badge v-if="fn.build_error" variant="destructive">build error</Badge>
                                 </div>
-                                <p class="truncate text-xs text-muted-foreground">
-                                    {{ fn.description || 'No description' }}
-                                    <template v-if="hookSummary(fn)"> · {{ hookSummary(fn) }}</template>
-                                </p>
+                                <p class="truncate text-xs text-muted-foreground">{{ fn.description || 'No description' }}</p>
+                                <div v-if="fn.http || fn.hooks?.length" class="flex flex-wrap items-center gap-1" aria-label="Triggers">
+                                    <span
+                                        v-if="fn.http"
+                                        class="inline-flex max-w-full items-center gap-1 rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                                    >
+                                        <Globe class="size-3 shrink-0 text-brand-text" />
+                                        <span class="truncate">/functions/v1/{{ project.ref }}/{{ fn.slug }}</span>
+                                    </span>
+                                    <span
+                                        v-for="h in hookChips(fn).shown"
+                                        :key="`${h.table}-${h.event}`"
+                                        class="inline-flex items-center gap-1 rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                                        :title="eventLabel(h.event)"
+                                    >
+                                        <Zap class="size-3 shrink-0 text-brand-text" />
+                                        {{ h.table === '*' ? 'every table' : h.table }} · {{ h.event }}
+                                    </span>
+                                    <span v-if="hookChips(fn).more" class="text-[11px] text-muted-foreground">+{{ hookChips(fn).more }} more</span>
+                                </div>
                             </div>
                             <div class="flex shrink-0 items-center gap-4 text-xs text-muted-foreground">
                                 <span class="font-mono">v{{ fn.version }}</span>
@@ -225,6 +306,14 @@ async function deleteSecret(s: Secret) {
                         </Link>
                     </li>
                 </ul>
+
+                <section aria-labelledby="hooks-heading" class="mt-3 flex flex-col gap-2">
+                    <div class="flex items-baseline justify-between gap-2">
+                        <h2 id="hooks-heading" class="text-sm font-medium">Hooks by table</h2>
+                        <span class="text-xs text-muted-foreground">Before · after (same transaction) · on (after commit)</span>
+                    </div>
+                    <HooksByTable :tables="tables ?? undefined" />
+                </section>
             </section>
 
             <!-- Secrets -->
@@ -314,70 +403,133 @@ async function deleteSecret(s: Secret) {
 
         <!-- New function -->
         <Dialog v-model:open="createOpen">
-            <DialogContent class="sm:max-w-xl">
+            <DialogContent class="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
                 <form class="flex flex-col gap-4" @submit.prevent="create">
                     <DialogHeader>
                         <DialogTitle>New function</DialogTitle>
-                        <DialogDescription>Pick a starting point. You can change everything in the editor.</DialogDescription>
+                        <DialogDescription>
+                            {{
+                                kind === null
+                                    ? 'What should start it? You can add more triggers in the editor later.'
+                                    : kind === 'http'
+                                      ? 'An HTTP endpoint answers every method at its URL.'
+                                      : 'A table hook runs on every write to a table.'
+                            }}
+                        </DialogDescription>
                     </DialogHeader>
 
-                    <fieldset class="grid gap-2 sm:grid-cols-2">
-                        <legend class="sr-only">Template</legend>
-                        <label
-                            v-for="t in functionTemplates"
-                            :key="t.key"
+                    <div role="radiogroup" aria-label="Trigger" class="grid gap-2 sm:grid-cols-2">
+                        <button
+                            v-for="k in (['http', 'hook'] as const)"
+                            :key="k"
+                            type="button"
+                            role="radio"
+                            :aria-checked="kind === k"
                             :class="
                                 cn(
-                                    'flex cursor-pointer flex-col gap-1 rounded-lg border bg-surface-2 p-3 hover:border-border-strong',
-                                    template.key === t.key && 'border-brand/60 bg-brand/5',
+                                    'flex items-start gap-3 rounded-lg border bg-surface-2 p-3 text-left hover:border-border-strong',
+                                    kind === k && 'border-brand/60 bg-brand/5',
                                 )
                             "
+                            @click="choose(k)"
                         >
-                            <input v-model="template" type="radio" name="template" :value="t" class="sr-only" />
-                            <span class="flex items-center gap-1.5 text-sm font-medium">
-                                <Globe v-if="t.http" class="size-3.5 text-info" />
-                                <Webhook v-else class="size-3.5 text-warning" />
-                                {{ t.name }}
+                            <component :is="k === 'http' ? Globe : Zap" class="mt-0.5 size-4 shrink-0 text-brand-text" />
+                            <span class="flex flex-col gap-0.5">
+                                <span class="text-sm font-medium">{{ k === 'http' ? 'HTTP endpoint' : 'Table hook' }}</span>
+                                <span class="text-xs text-muted-foreground">
+                                    {{
+                                        k === 'http'
+                                            ? `Called at /functions/v1/${project.ref}/{slug} by apps and webhooks.`
+                                            : 'Runs before, after or on insert, update or delete of a table.'
+                                    }}
+                                </span>
                             </span>
-                            <span class="text-xs text-muted-foreground">{{ t.description }}</span>
-                        </label>
-                    </fieldset>
+                        </button>
+                    </div>
 
-                    <Field
-                        label="Slug"
-                        for="fn-slug"
-                        :hint="slug && slugValid && template.http ? `Served at ${project.api_url}/functions/v1/${project.ref}/${slug}` : 'Lowercase letters, digits, dashes and underscores.'"
-                    >
-                        <Input
-                            id="fn-slug"
-                            v-model="slug"
-                            placeholder="hello-world"
-                            autocomplete="off"
-                            spellcheck="false"
-                            class="font-mono"
-                            autofocus
-                            @input="slug = slug.toLowerCase().replace(/\s+/g, '-')"
-                        />
-                    </Field>
-                    <Field label="Description" for="fn-description" optional>
-                        <Input id="fn-description" v-model="description" :placeholder="template.description" />
-                    </Field>
-                    <Field
-                        v-if="template.hookEvent"
-                        label="Table"
-                        for="fn-table"
-                        :hint="`Runs ${template.hookEvent.replace('_', ' ')} on this table. Add more hooks in the editor.`"
-                    >
-                        <Select v-model="hookTable">
-                            <SelectTrigger id="fn-table" class="w-full font-mono text-xs">
-                                <SelectValue placeholder="Choose a table" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="*">* (every table)</SelectItem>
-                                <SelectItem v-for="t in tables ?? []" :key="t" :value="t" class="font-mono text-xs">{{ t }}</SelectItem>
-                            </SelectContent>
-                        </Select>
-                    </Field>
+                    <template v-if="kind === 'http'">
+                        <fieldset class="grid gap-2 sm:grid-cols-2">
+                            <legend class="mb-1.5 text-xs font-medium text-muted-foreground">Template</legend>
+                            <label
+                                v-for="t in functionTemplates"
+                                :key="t.key"
+                                :class="
+                                    cn(
+                                        'flex cursor-pointer flex-col gap-1 rounded-lg border bg-surface-2 p-3 hover:border-border-strong',
+                                        template.key === t.key && 'border-brand/60 bg-brand/5',
+                                    )
+                                "
+                            >
+                                <input v-model="template" type="radio" name="template" :value="t" class="sr-only" />
+                                <span class="text-sm font-medium">{{ t.name }}</span>
+                                <span class="text-xs text-muted-foreground">{{ t.description }}</span>
+                            </label>
+                        </fieldset>
+                    </template>
+
+                    <template v-if="kind === 'hook'">
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <Field label="Table" for="fn-table">
+                                <Select v-model="hookTable">
+                                    <SelectTrigger id="fn-table" class="w-full font-mono text-xs">
+                                        <SelectValue placeholder="Choose a table" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="*">* (every table)</SelectItem>
+                                        <SelectItem v-for="t in tables ?? []" :key="t" :value="t" class="font-mono text-xs">{{ t }}</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </Field>
+                            <Field label="When" for="fn-event">
+                                <Select v-model="hookEvent">
+                                    <SelectTrigger id="fn-event" class="w-full">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem v-for="e in HOOK_EVENTS" :key="e" :value="e">
+                                            {{ eventLabel(e) }}
+                                            <span class="ml-1 font-mono text-[11px] text-muted-foreground">{{ e }}</span>
+                                        </SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </Field>
+                        </div>
+                        <p class="-mt-1 text-xs text-muted-foreground">{{ hookHint }}</p>
+                    </template>
+
+                    <template v-if="kind">
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <Field
+                                label="Slug"
+                                for="fn-slug"
+                                :hint="slug && slugValid && kind === 'http' ? `Served at /functions/v1/${project.ref}/${slug}` : 'Lowercase letters, digits, dashes and underscores.'"
+                            >
+                                <Input
+                                    id="fn-slug"
+                                    v-model="slug"
+                                    placeholder="hello-world"
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                    class="font-mono text-xs"
+                                    :aria-invalid="!!slug && !slugValid"
+                                    @input="slug = slug.toLowerCase().replace(/\s+/g, '-')"
+                                />
+                            </Field>
+                            <Field label="Description" for="fn-description" optional>
+                                <Input
+                                    id="fn-description"
+                                    v-model="description"
+                                    :placeholder="kind === 'http' ? template.description : ''"
+                                />
+                            </Field>
+                        </div>
+                        <details v-if="kind === 'hook'" class="group rounded-lg border bg-surface-2">
+                            <summary class="cursor-pointer px-3 py-2 text-xs text-muted-foreground hover:text-foreground">
+                                Starter code for {{ hookEvent }}
+                            </summary>
+                            <CodeBlock :code="hookSource" language="go" bare class="rounded-none border-0 border-t [&_pre]:max-h-64" />
+                        </details>
+                    </template>
 
                     <p v-if="createError" class="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive" role="alert">
                         {{ createError }}
@@ -385,7 +537,7 @@ async function deleteSecret(s: Secret) {
 
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="createOpen = false">Cancel</Button>
-                        <Button type="submit" :disabled="creating || !slug">
+                        <Button type="submit" :disabled="creating || !kind || !slug">
                             <Loader2 v-if="creating" class="animate-spin" /> Create and open editor
                         </Button>
                     </DialogFooter>

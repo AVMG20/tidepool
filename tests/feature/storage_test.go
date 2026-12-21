@@ -29,12 +29,18 @@ func TestFilesCanBeUploadedDownloadedAndDeleted(t *testing.T) {
 	etag := res.Header.Get("ETag")
 	api.WithHeader("If-None-Match", etag).Get(object).AssertNotModified()
 	client.Get(object).AssertUnauthorized()
+	client.WithToken(f.anon).Get(object).AssertForbidden()
+	client.WithToken(f.anon).GetJSON("/api/v1/projects/" + f.project.Ref + "/buckets/docs/objects").AssertForbidden()
 	client.WithToken(f.anon).PutBody(object, "text/plain", []byte("x")).AssertForbidden()
 
 	api.Upload("/storage/v1/"+f.project.Ref+"/object/docs/form.txt", nil, webtest.File{Field: "file", Name: "form.txt", Content: []byte("from a form")}).AssertOK().AssertJSONPath("size", 11)
 	api.GetJSON("/api/v1/projects/"+f.project.Ref+"/buckets/docs/objects?prefix=notes/").AssertOK().
 		AssertJSONCount("", 1).
 		AssertJSONPath("0.name", "notes/hello.txt")
+	api.GetJSON("/api/v1/projects/"+f.project.Ref+"/buckets/docs/objects?limit=1").AssertOK().
+		AssertJSONCount("", 1).AssertJSONPath("0.name", "form.txt")
+	api.GetJSON("/api/v1/projects/"+f.project.Ref+"/buckets/docs/objects?limit=1&offset=1").AssertOK().
+		AssertJSONCount("", 1).AssertJSONPath("0.name", "notes/hello.txt")
 
 	api.Delete(object).AssertNoContent()
 	api.Get(object).AssertNotFound()
@@ -54,6 +60,7 @@ func TestPublicBucketsAreReadableWithoutAKey(t *testing.T) {
 	api.PutBody("/storage/v1/"+f.project.Ref+"/object/avatars/me.txt", "text/plain", []byte("x")).AssertUnsupportedMediaType()
 
 	client.Get(object).AssertOK().AssertHeader("Content-Type", "image/png").AssertHeader("Cache-Control", "public, max-age=3600")
+	client.WithToken(f.anon).Get(object).AssertOK()
 	client.Get("/storage/v1/" + f.project.Ref + "/render/avatars/me.png?width=16").AssertOK()
 }
 
@@ -135,4 +142,18 @@ func testPNG(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestStoredFilesCannotScriptTheDashboardOrigin(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	api := client.WithToken(f.service)
+	api.PostJSON("/api/v1/projects/"+f.project.Ref+"/buckets", map[string]any{"name": "site", "public": true}).AssertCreated()
+	page := "/storage/v1/" + f.project.Ref + "/object/site/index.html"
+	api.PutBody(page, "text/html", []byte("<script>fetch('/admin')</script>")).AssertOK()
+
+	res := client.Get(page).AssertOK().AssertHeader("X-Content-Type-Options", "nosniff")
+	if csp := res.Header.Get("Content-Security-Policy"); !strings.HasPrefix(csp, "sandbox") {
+		t.Fatalf("want a sandboxing CSP, got %q", csp)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"app/models"
+	"app/quotas"
 	"app/tursodb"
 )
 
@@ -16,18 +17,35 @@ var columnDef = object{
 		"type":        object{"type": "string", "enum": tursodb.Kinds, "description": "Column type. vector needs dimensions; json stores any JSON value; boolean is stored as 0/1."},
 		"dimensions":  integer("Number of dimensions, for vector columns (e.g. 1536)."),
 		"not_null":    boolean("Reject NULL values."),
-		"default":     str("Default value as SQL text, e.g. 0, 'draft', now() (for datetime) or true."),
+		"default":     str("Default value: a number, true/false, null, now() (datetime/date), uuid(), a plain string such as draft, or a parenthesized SQL expression such as (lower(hex(randomblob(4))))."),
 		"primary_key": boolean("Make this the primary key. Without one, an integer id primary key is added."),
 		"unique":      boolean("Add a UNIQUE constraint."),
+		"hidden":      boolean("Never show this column to clients (anon key, end users): for internal fields. The service role, hooks and webhooks still see it."),
+		"read_only":   boolean("Clients can't set this column; before hooks and the service role can. Use it with a before_insert hook for server-computed fields."),
+		"rules":       rulesParam,
 		"references": object{
 			"type":        "object",
 			"description": "A foreign key.",
-			"properties":  object{"table": str("Referenced table."), "column": str("Referenced column (usually id)."), "on_delete": str("cascade, set null, restrict or no action.")},
-			"required":    []string{"table", "column"},
+			"properties": object{
+				"table":     str("Referenced table."),
+				"column":    str("Referenced column (default id)."),
+				"on_delete": object{"type": "string", "enum": []string{"cascade", "set null", "restrict", "set default", "no action"}, "description": "What happens to this row when the referenced row is deleted (default no action)."},
+			},
+			"required": []string{"table"},
 		},
 	},
 	"required": []string{"name", "type"},
 }
+
+const rulesHelp = "Laravel-style validation rules checked on every insert and update (after before hooks, for every role; raw SQL skips them). " +
+	"Presence: required, nullable. Types: string, integer, numeric, boolean, array, json, date, email, url, uuid. " +
+	"Size (string length, number value, or array count): min:N, max:N, between:A,B, size:N, gt:N, gte:N, lt:N, lte:N. " +
+	"Text: alpha, alpha_num, alpha_dash, lowercase, uppercase, regex:/^[a-z]+$/i, starts_with:a,b, ends_with:a,b. " +
+	"Sets: in:draft,published, not_in:a,b. Database: exists:table,column (default column: this one), unique (in this table). " +
+	`Examples: ["required","string","max:120"], ["nullable","numeric","min:0"], ["required","email","unique"], ["exists:users,id"]. ` +
+	"A failing write answers 422 validation_failed with Laravel-style messages per field."
+
+var rulesParam = object{"type": "array", "items": object{"type": "string"}, "description": rulesHelp}
 
 var filtersParam = object{
 	"type":        "array",
@@ -154,10 +172,17 @@ var schemaTools = []tool{
 	},
 	{
 		name:        "alter_column",
-		description: "Change a column's definition (type, name, constraints, default). The table is rebuilt and existing values are converted.",
-		params:      object{"table": str("Table name."), "column": str("Current column name."), "definition": columnDef},
-		required:    []string{"table", "column", "definition"},
-		scope:       models.ScopeSchemaWrite,
+		description: "Change a column's definition (name, type, constraints, default, hidden, read_only, rules). Fields you leave out of definition keep their current value. The table is rebuilt and existing values are kept; for flags or rules alone, set_column_access and set_column_rules skip the rebuild.",
+		params: object{"table": str("Table name."), "column": str("Current column name."), "definition": func() object {
+			def := object{}
+			for k, v := range columnDef {
+				def[k] = v
+			}
+			delete(def, "required")
+			return def
+		}()},
+		required: []string{"table", "column", "definition"},
+		scope:    models.ScopeSchemaWrite,
 		run: func(c *call) (any, error) {
 			db, table, err := c.table()
 			if err != nil {
@@ -167,11 +192,71 @@ var schemaTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			var col tursodb.ColumnDef
+			t, err := db.Table(c.ctx, table)
+			if err != nil {
+				return nil, err
+			}
+			current := t.Column(name)
+			if current == nil {
+				return nil, fmt.Errorf("column %q does not exist on %s (see describe_table)", name, table)
+			}
+			col := current.Def()
 			if err := c.arg("definition", &col); err != nil {
 				return nil, err
 			}
 			return db.AlterColumn(c.ctx, table, name, col)
+		},
+	},
+	{
+		name:        "set_column_rules",
+		description: "Replace a column's validation rules without rebuilding the table (an empty list removes them). " + rulesHelp,
+		params:      object{"table": str("Table name."), "column": str("Column name."), "rules": rulesParam},
+		required:    []string{"table", "column", "rules"},
+		scope:       models.ScopeSchemaWrite,
+		run: func(c *call) (any, error) {
+			db, table, err := c.table()
+			if err != nil {
+				return nil, err
+			}
+			column, err := c.str("column")
+			if err != nil {
+				return nil, err
+			}
+			var rules []string
+			if err := c.arg("rules", &rules); err != nil {
+				return nil, err
+			}
+			return db.SetColumnRules(c.ctx, table, column, rules)
+		},
+	},
+	{
+		name:        "set_column_access",
+		description: "Set a column's access flags without rebuilding the table. hidden: clients (anon key, end users) never see the column, and can't select, filter or order on it. read_only: clients can't set it; before hooks and the service role can (for slugs, owner ids, computed fields). Omitted flags keep their value.",
+		params: object{
+			"table":     str("Table name."),
+			"column":    str("Column name."),
+			"hidden":    boolean("Hide the column from clients."),
+			"read_only": boolean("Stop clients from setting the column."),
+		},
+		required: []string{"table", "column"},
+		scope:    models.ScopeSchemaWrite,
+		run: func(c *call) (any, error) {
+			db, table, err := c.table()
+			if err != nil {
+				return nil, err
+			}
+			column, err := c.str("column")
+			if err != nil {
+				return nil, err
+			}
+			var flags struct {
+				Hidden   *bool `json:"hidden"`
+				ReadOnly *bool `json:"read_only"`
+			}
+			if err := c.decode(&flags); err != nil {
+				return nil, err
+			}
+			return db.SetColumnAccess(c.ctx, table, column, flags.Hidden, flags.ReadOnly)
 		},
 	},
 	{
@@ -221,7 +306,7 @@ var schemaTools = []tool{
 			"table":   str("Table name."),
 			"columns": stringList("Columns to index, in order."),
 			"unique":  boolean("Make it a unique index."),
-			"name":    str("Index name (default: idx_<table>_<columns>)."),
+			"name":    str("Index name (default: <table>_<columns>_idx)."),
 		},
 		required: []string{"table", "columns"},
 		scope:    models.ScopeSchemaWrite,
@@ -287,7 +372,7 @@ var rowTools = []tool{
 			if err := c.decode(&q); err != nil {
 				return nil, err
 			}
-			q.Nearest = nil
+			q.Nearest, q.Actor = nil, c.actor()
 			rows, total, err := db.Select(c.ctx, table, q)
 			if err != nil {
 				return nil, err
@@ -314,6 +399,9 @@ var rowTools = []tool{
 			if err := c.arg("rows", &rows); err != nil {
 				return nil, err
 			}
+			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
+				return nil, err
+			}
 			return db.Insert(c.ctx, table, rows, c.actor())
 		},
 	},
@@ -334,6 +422,9 @@ var rowTools = []tool{
 			}
 			var values map[string]any
 			if err := c.arg("values", &values); err != nil {
+				return nil, err
+			}
+			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
 				return nil, err
 			}
 			return db.Update(c.ctx, table, filters, values, c.actor())
@@ -387,7 +478,7 @@ var rowTools = []tool{
 			if q.Limit, err = c.int("k", 10); err != nil {
 				return nil, err
 			}
-			q.Order, q.Offset, q.Nearest = nil, 0, &n
+			q.Order, q.Offset, q.Nearest, q.Actor = nil, 0, &n, c.actor()
 			rows, _, err := db.Select(c.ctx, table, q)
 			return rows, err
 		},
@@ -412,6 +503,11 @@ var rowTools = []tool{
 			db, err := c.db()
 			if err != nil {
 				return nil, err
+			}
+			if tursodb.AddsData(query) {
+				if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
+					return nil, err
+				}
 			}
 			results, err := db.Run(c.ctx, query, params, "mcp")
 			var stmt *tursodb.StatementError

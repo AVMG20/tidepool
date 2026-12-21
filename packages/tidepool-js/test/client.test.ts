@@ -214,6 +214,15 @@ describe('errors', () => {
         expect(res.error?.status).toBe(422);
     });
 
+    it('exposes validation messages per field', async () => {
+        const fields = { email: ['The email field must be a valid email address.'] };
+        const { tp } = client(
+            json({ error: { code: 'validation_failed', message: fields.email[0], fields, row: 0 } }, 422),
+        );
+        const res = await tp.from('users').insert({ email: 'nope' });
+        expect(res.error).toMatchObject({ code: 'validation_failed', status: 422, fields });
+    });
+
     it('reports network failures without throwing', async () => {
         const { tp } = client(new TypeError('Failed to fetch'));
         const res = await tp.from('t').select();

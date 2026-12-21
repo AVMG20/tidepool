@@ -78,7 +78,14 @@ func render(res Result) Reply {
 		reply.Status = statusOf(res.Err, http.StatusOK)
 		reply.Error = res.Err.Error()
 		reply.Headers["Content-Type"] = "application/json"
-		reply.Body = errorBody(reply.Status, reply.Error)
+		code := "function_error"
+		switch {
+		case reply.Status == http.StatusGatewayTimeout:
+			code = "timeout"
+		case errors.As(res.Err, new(*tidepool.Error)):
+			code = "rejected"
+		}
+		reply.Body = errorBody(code, reply.Error)
 		return reply
 	}
 
@@ -110,7 +117,7 @@ func render(res Result) Reply {
 			reply.Status = http.StatusInternalServerError
 			reply.Error = fmt.Sprintf("encoding the response as JSON: %v", err)
 			reply.Headers = map[string]string{"Content-Type": "application/json"}
-			reply.Body = errorBody(reply.Status, reply.Error)
+			reply.Body = errorBody("function_error", reply.Error)
 			return reply
 		}
 		reply.Body = encoded
@@ -130,11 +137,9 @@ func UserOf(p *access.Principal) tidepool.User {
 	return tidepool.User{Role: p.Role()}
 }
 
-func errorBody(status int, message string) []byte {
-	code := map[int]string{400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 422: "unprocessable", 500: "function_error", 504: "timeout"}[status]
-	if code == "" {
-		code = "error"
-	}
+// errorBody is the error envelope of a failed function: code rejected for
+// tidepool.Reject (with its status), as hooks answer on REST.
+func errorBody(code, message string) []byte {
 	b, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": message}})
 	return b
 }

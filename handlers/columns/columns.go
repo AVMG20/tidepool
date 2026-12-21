@@ -33,8 +33,10 @@ func Store(r *web.Request) *web.Response {
 	return web.Created(table)
 }
 
-// Update renames a column when the body only has a name, and otherwise
-// changes it (rebuilding the table); fields left out keep their value.
+// Update renames a column when the body only has a name, sets its access
+// flags and rules when it only has hidden, read_only and/or rules, and
+// otherwise changes it (rebuilding the table); fields left out keep their
+// value.
 func Update(r *web.Request) *web.Response {
 	tableName, name := r.PathValue("table"), r.PathValue("column")
 	raw, err := io.ReadAll(r.Body)
@@ -59,14 +61,32 @@ func Update(r *web.Request) *web.Response {
 		return apierr.Response(fmt.Errorf("%w: column %q does not exist on %s", tursodb.ErrNotFound, name, tableName))
 	}
 
-	if _, ok := fields["name"]; ok && len(fields) == 1 {
+	switch _, rename := fields["name"]; {
+	case rename && len(fields) == 1:
 		var in struct {
 			Name string `json:"name"`
 		}
 		json.Unmarshal(raw, &in)
 		table, err = db.RenameColumn(r, tableName, name, in.Name)
-	} else {
-		def := current(*col)
+	case onlyMeta(fields):
+		var in struct {
+			Hidden   *bool     `json:"hidden"`
+			ReadOnly *bool     `json:"read_only"`
+			Rules    *[]string `json:"rules"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return access.Deny(http.StatusBadRequest, "hidden and read_only must be booleans and rules a list of strings")
+		}
+		if in.Rules != nil {
+			if table, err = db.SetColumnRules(r, tableName, name, *in.Rules); err != nil {
+				return apierr.Response(err)
+			}
+		}
+		if in.Hidden != nil || in.ReadOnly != nil {
+			table, err = db.SetColumnAccess(r, tableName, name, in.Hidden, in.ReadOnly)
+		}
+	default:
+		def := col.Def()
 		if err := json.Unmarshal(raw, &def); err != nil {
 			return access.Deny(http.StatusBadRequest, "invalid column definition: "+err.Error())
 		}
@@ -92,11 +112,13 @@ func Destroy(r *web.Request) *web.Response {
 	return web.JSON(table)
 }
 
-func current(c tursodb.Column) tursodb.ColumnDef {
-	def := tursodb.ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References}
-	if c.Default != nil {
-		raw := "(" + *c.Default + ")"
-		def.Default = &raw
+// onlyMeta reports whether a change only touches what is kept beside the
+// table (access flags and rules), so it needs no rebuild.
+func onlyMeta(fields map[string]json.RawMessage) bool {
+	for k := range fields {
+		if k != "hidden" && k != "read_only" && k != "rules" {
+			return false
+		}
 	}
-	return def
+	return len(fields) > 0
 }

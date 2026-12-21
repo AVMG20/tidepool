@@ -140,10 +140,12 @@ func Redirect(url string) *Response {
 	return &Response{Status: http.StatusFound, Headers: map[string]string{"Location": url}}
 }
 
-// Write is the row write a hook runs for. Op is insert, update or delete.
-// New holds the values being written (nil for deletes); a before hook may
-// change it. Old holds the current row for updates and deletes.
+// Write is the row write a hook runs for. Phase is before, after or on; Op
+// is insert, update or delete. In before hooks New holds the values being
+// written (nil for deletes) and may be changed; in after and on hooks it is
+// the stored row. Old holds the previous row for updates and deletes.
 type Write struct {
+	Phase  string         `json:"phase"`
 	Op     string         `json:"op"`
 	Table  string         `json:"table"`
 	New    map[string]any `json:"new"`

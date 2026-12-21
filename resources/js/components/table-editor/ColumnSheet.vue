@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { router } from '@inertiajs/vue3';
-import { Loader2 } from '@lucide/vue';
+import { EyeOff, Loader2, Lock } from '@lucide/vue';
+import RulesEditor from './RulesEditor.vue';
 import { computed, reactive, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import Field from '@/components/Field.vue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useApi } from '@/composables/useApi';
@@ -28,6 +30,9 @@ const form = reactive({
     refTable: NONE,
     refColumn: '',
     onDelete: 'NO ACTION',
+    hidden: false,
+    read_only: false,
+    rules: [] as string[],
 });
 const saving = ref(false);
 const error = ref<string | null>(null);
@@ -49,6 +54,9 @@ watch(
         form.refTable = c?.references?.table ?? NONE;
         form.refColumn = c?.references?.column ?? '';
         form.onDelete = c?.references?.on_delete?.toUpperCase() || 'NO ACTION';
+        form.hidden = c?.hidden ?? false;
+        form.read_only = c?.read_only ?? false;
+        form.rules = [...(c?.rules ?? [])];
     },
     { immediate: true },
 );
@@ -78,6 +86,9 @@ function definition(): ColumnDef {
             form.refTable !== NONE
                 ? { table: form.refTable, column: form.refColumn || 'id', on_delete: form.onDelete === 'NO ACTION' ? undefined : form.onDelete }
                 : null,
+        hidden: form.hidden,
+        read_only: form.read_only,
+        rules: [...form.rules],
     };
 }
 
@@ -98,6 +109,15 @@ function changes(c: Column, def: ColumnDef): Partial<ColumnDef> {
     return out;
 }
 
+/** Access flags and rules that changed. They are sent on their own so the table isn't rebuilt. */
+function flagChanges(c: Column, def: ColumnDef): Pick<ColumnDef, 'hidden' | 'read_only' | 'rules'> {
+    const out: Pick<ColumnDef, 'hidden' | 'read_only' | 'rules'> = {};
+    if (!!def.hidden !== !!c.hidden) out.hidden = !!def.hidden;
+    if (!!def.read_only !== !!c.read_only) out.read_only = !!def.read_only;
+    if (JSON.stringify(def.rules ?? []) !== JSON.stringify(c.rules ?? [])) out.rules = def.rules ?? [];
+    return out;
+}
+
 async function submit() {
     const def = definition();
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(def.name)) {
@@ -109,18 +129,39 @@ async function submit() {
     let res;
     if (props.column) {
         const body = changes(props.column, def);
-        if (!Object.keys(body).length) {
+        const flags = flagChanges(props.column, def);
+        if (!Object.keys(body).length && !Object.keys(flags).length) {
             open.value = false;
             return;
         }
         saving.value = true;
-        res = await api.patch<Table>(`${base}/${encodeURIComponent(props.column.name)}`, body);
+        let name = props.column.name;
+        if (Object.keys(body).length) {
+            res = await api.patch<Table>(`${base}/${encodeURIComponent(name)}`, body);
+            if (!res.error && body.name) name = body.name;
+        }
+        // Rules and access flags go in their own PATCHes, which never rebuild the table.
+        const { rules, ...access } = flags;
+        if (!res?.error && Object.keys(access).length) {
+            res = await api.patch<Table>(`${base}/${encodeURIComponent(name)}`, access);
+        }
+        if (!res?.error && rules) {
+            res = await api.patch<Table>(`${base}/${encodeURIComponent(name)}`, { rules });
+        }
     } else {
         saving.value = true;
-        const body: ColumnDef = { ...def, default: def.default ?? undefined, references: def.references ?? undefined };
+        const body: ColumnDef = {
+            ...def,
+            default: def.default ?? undefined,
+            references: def.references ?? undefined,
+            hidden: def.hidden || undefined,
+            read_only: def.read_only || undefined,
+            rules: def.rules?.length ? def.rules : undefined,
+        };
         res = await api.post<Table>(base, body);
     }
     saving.value = false;
+    if (!res) return;
     if (res.error) {
         error.value = res.error.message;
         return;
@@ -235,6 +276,39 @@ async function submit() {
                                 <SelectItem v-for="o in ON_DELETE" :key="o" :value="o">On delete: {{ o.toLowerCase() }}</SelectItem>
                             </SelectContent>
                         </Select>
+                    </fieldset>
+
+                    <fieldset class="flex flex-col gap-2">
+                        <legend class="mb-1 text-xs font-medium text-muted-foreground">API access</legend>
+                        <label for="col-hidden" class="flex items-start gap-3 rounded-md border bg-surface-2 px-3 py-2">
+                            <EyeOff class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                            <span class="flex flex-1 flex-col">
+                                <span class="text-sm">Hidden from clients</span>
+                                <span class="text-xs text-muted-foreground">
+                                    Only the service role, the dashboard and hooks can read it. Anon keys and signed-in users never see it.
+                                </span>
+                            </span>
+                            <Switch id="col-hidden" v-model="form.hidden" class="mt-0.5" />
+                        </label>
+                        <label for="col-read-only" class="flex items-start gap-3 rounded-md border bg-surface-2 px-3 py-2">
+                            <Lock class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                            <span class="flex flex-1 flex-col">
+                                <span class="text-sm">Read-only for clients</span>
+                                <span class="text-xs text-muted-foreground">
+                                    Only hooks and the service role can set it, for example a before_insert hook that fills it in.
+                                </span>
+                            </span>
+                            <Switch id="col-read-only" v-model="form.read_only" class="mt-0.5" />
+                        </label>
+                        <p v-if="editing" class="text-xs text-muted-foreground">Changing only these switches doesn't rebuild the table.</p>
+                    </fieldset>
+
+                    <fieldset class="flex min-w-0 flex-col gap-2">
+                        <legend class="mb-1 text-xs font-medium text-muted-foreground">Validation</legend>
+                        <p class="-mt-1 text-xs text-muted-foreground">
+                            Laravel-style rules, checked on every insert and update from REST, MCP and functions, after before hooks. Raw SQL skips them.
+                        </p>
+                        <RulesEditor v-model="form.rules" :kind="form.type" :tables="refTables" />
                     </fieldset>
 
                     <p v-if="error" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">

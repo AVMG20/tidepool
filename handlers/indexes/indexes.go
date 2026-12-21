@@ -2,14 +2,11 @@
 package indexes
 
 import (
-	"fmt"
-
 	"go.laravel.com/web"
 
 	"app/access"
 	"app/apierr"
 	"app/projects"
-	"app/tursodb"
 )
 
 type newIndex struct {
@@ -43,13 +40,6 @@ func Destroy(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
-	var n int
-	if err := db.SQL.QueryRowContext(r, "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name = ?", name).Scan(&n); err != nil {
-		return apierr.Response(err)
-	}
-	if n == 0 || tursodb.IsInternal(name) {
-		return apierr.Response(fmt.Errorf("%w: index %q does not exist", tursodb.ErrNotFound, name))
-	}
 	if err := db.DropIndex(r, name); err != nil {
 		return apierr.Response(err)
 	}

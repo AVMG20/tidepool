@@ -1,8 +1,7 @@
 {
     "name": "@tidepool/js",
-    "version": "0.1.0",
+    "version": "0.0.0",
     "description": "JavaScript client for Tidepool: REST queries, vector search, auth, storage, functions and realtime.",
-    "license": "MIT",
     "type": "module",
     "main": "./dist/index.js",
     "module": "./dist/index.js",
@@ -13,11 +12,22 @@
             "import": "./dist/index.js"
         }
     },
-    "files": ["dist", "README.md"],
+    "files": [
+        "dist",
+        "README.md"
+    ],
     "sideEffects": false,
     "scripts": {
         "build": "tsc -p tsconfig.json",
         "test": "vitest run"
     },
-    "keywords": ["tidepool", "turso", "sqlite", "baas", "realtime", "vector"]
+    "keywords": [
+        "tidepool",
+        "turso",
+        "sqlite",
+        "baas",
+        "realtime",
+        "vector"
+    ],
+    "private": true
 }

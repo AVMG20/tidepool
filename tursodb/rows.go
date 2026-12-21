@@ -18,10 +18,13 @@ type Actor struct {
 	Source string         `json:"source"` // rest, mcp, dashboard, function
 }
 
-// Write is one row write passed to hooks. Hooks may change New before an
-// insert or update, and return an error to reject the write.
+// Write is one row write passed to hooks, twice: in the "before" phase,
+// before the row is written (hooks may change New), and in the "after"
+// phase, with New holding the stored row. Either may return an error to
+// reject the write; the whole transaction then rolls back.
 type Write struct {
 	Project string
+	Phase   string // before, after
 	Op      string // insert, update, delete
 	Table   *Table
 	New     map[string]any
@@ -73,6 +76,10 @@ type Query struct {
 	Offset  int      `json:"offset"`
 	Count   bool     `json:"count"`
 	Nearest *Nearest `json:"nearest"`
+
+	// Actor is who reads; clients (anon and authenticated) don't see hidden
+	// columns. The zero value is a trusted server-side reader.
+	Actor Actor `json:"-"`
 }
 
 const MaxLimit = 1000
@@ -85,18 +92,29 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	}
 
 	cols := "*"
-	if len(q.Columns) > 0 && !(len(q.Columns) == 1 && q.Columns[0] == "*") {
-		quoted := make([]string, len(q.Columns))
-		for i, c := range q.Columns {
-			if t.Column(c) == nil {
-				return nil, 0, fmt.Errorf("%w: column %q does not exist on %s", ErrInvalid, c, table)
+	selected := q.Columns
+	if len(selected) == 1 && selected[0] == "*" {
+		selected = nil
+	}
+	if len(selected) == 0 && q.Actor.IsClient() && len(t.HiddenColumns()) > 0 {
+		for _, c := range t.Columns {
+			if !c.Hidden {
+				selected = append(selected, c.Name)
+			}
+		}
+	}
+	if len(selected) > 0 {
+		quoted := make([]string, len(selected))
+		for i, c := range selected {
+			if err := visible(t, q.Actor, c); err != nil {
+				return nil, 0, err
 			}
 			quoted[i] = quote(c)
 		}
 		cols = strings.Join(quoted, ", ")
 	}
 
-	where, args, err := whereSQL(t, q.Filters)
+	where, args, err := whereSQL(t, q.Actor, q.Filters)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -104,7 +122,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	var orderSQL []string
 	if n := q.Nearest; n != nil {
 		c := t.Column(n.Column)
-		if c == nil || c.Kind != KindVector {
+		if c == nil || c.Kind != KindVector || visible(t, q.Actor, n.Column) != nil {
 			return nil, 0, fmt.Errorf("%w: %q is not a vector column on %s", ErrInvalid, n.Column, table)
 		}
 		fn := map[string]string{"": "vector_distance_cos", "cosine": "vector_distance_cos", "l2": "vector_distance_l2", "dot": "vector_distance_dot"}[strings.ToLower(n.Metric)]
@@ -120,7 +138,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 		orderSQL = append(orderSQL, "_distance ASC")
 	}
 	for _, o := range q.Order {
-		if t.Column(o.Column) == nil {
+		if t.Column(o.Column) == nil || visible(t, q.Actor, o.Column) != nil {
 			return nil, 0, fmt.Errorf("%w: cannot order by unknown column %q", ErrInvalid, o.Column)
 		}
 		dir := "ASC"
@@ -142,7 +160,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	}
 	stmt += " LIMIT " + strconv.Itoa(limit) + " OFFSET " + strconv.Itoa(max(q.Offset, 0))
 
-	rows, err := d.SQL.QueryContext(ctx, stmt, args...)
+	rows, err := d.reader(ctx).QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -157,7 +175,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 		if q.Nearest != nil {
 			countArgs = args[1:]
 		}
-		if err := d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(table)+where, countArgs...).Scan(&total); err != nil {
+		if err := d.reader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(table)+where, countArgs...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -176,18 +194,36 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 		return []map[string]any{}, nil
 	}
 
-	tx, err := d.SQL.BeginTx(ctx, nil)
+	ctx, scope, err := d.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer scope.rollback()
+	tx := scope.tx
 
 	hooks := d.manager.writeHooks()
 	var out []map[string]any
-	for _, rec := range records {
-		w := &Write{Project: d.Ref, Op: "insert", Table: t, New: rec, Actor: actor, Tx: tx}
+	for i, rec := range records {
+		if err := writable(t, actor, rec); err != nil {
+			return nil, err
+		}
+		w := &Write{Project: d.Ref, Phase: "before", Op: "insert", Table: t, New: rec, Actor: actor, Tx: tx}
 		if err := runHooks(ctx, hooks, w); err != nil {
 			return nil, err
+		}
+
+		if err := unknownColumns(t, w.New); err != nil {
+			return nil, err
+		}
+		invalid, err := validate(ctx, tx, t, w.New, nil, -1)
+		if err != nil {
+			return nil, err
+		}
+		if invalid != nil {
+			if len(records) > 1 {
+				invalid.Row = i
+			}
+			return nil, invalid
 		}
 
 		var names, marks []string
@@ -205,9 +241,6 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 			marks = append(marks, mark)
 			args = append(args, arg)
 		}
-		if err := unknownColumns(t, w.New); err != nil {
-			return nil, err
-		}
 
 		stmt := "INSERT INTO " + quote(table) + " DEFAULT VALUES RETURNING *"
 		if len(names) > 0 {
@@ -221,16 +254,19 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 		if err != nil {
 			return nil, err
 		}
+		for _, row := range got {
+			scope.record(Change{Project: d.Ref, Table: table, Type: "INSERT", Record: row, Count: 1, Source: actor.Source, Hidden: t.HiddenColumns()})
+			if err := runHooks(ctx, hooks, &Write{Project: d.Ref, Phase: "after", Op: "insert", Table: t, New: row, Actor: actor, Tx: tx}); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, got...)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := scope.commit(); err != nil {
 		return nil, err
 	}
-	for _, rec := range out {
-		d.manager.Bus.Publish(Change{Project: d.Ref, Table: table, Type: "INSERT", Record: rec, Count: 1, Source: actor.Source})
-	}
-	return out, nil
+	return shown(t, actor, out), nil
 }
 
 // Update changes every row matching filters (at least one is required) and
@@ -246,31 +282,42 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 	if err := unknownColumns(t, values); err != nil {
 		return nil, err
 	}
+	if err := writable(t, actor, values); err != nil {
+		return nil, err
+	}
 
-	tx, err := d.SQL.BeginTx(ctx, nil)
+	ctx, scope, err := d.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer scope.rollback()
+	tx := scope.tx
 
-	olds, rowids, err := d.matching(ctx, tx, t, filters)
+	olds, rowids, err := d.matching(ctx, tx, t, actor, filters)
 	if err != nil {
 		return nil, err
 	}
 
 	hooks := d.manager.writeHooks()
-	var news, oldOut []map[string]any
+	var news []map[string]any
 	for i, old := range olds {
 		changed := make(map[string]any, len(values))
 		for k, v := range values {
 			changed[k] = v
 		}
-		w := &Write{Project: d.Ref, Op: "update", Table: t, New: changed, Old: old, Actor: actor, Tx: tx}
+		w := &Write{Project: d.Ref, Phase: "before", Op: "update", Table: t, New: changed, Old: old, Actor: actor, Tx: tx}
 		if err := runHooks(ctx, hooks, w); err != nil {
 			return nil, err
 		}
 		if err := unknownColumns(t, w.New); err != nil {
 			return nil, err
+		}
+		invalid, err := validate(ctx, tx, t, w.New, old, rowids[i])
+		if err != nil {
+			return nil, err
+		}
+		if invalid != nil {
+			return nil, invalid
 		}
 
 		var sets []string
@@ -289,7 +336,6 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 		}
 		if len(sets) == 0 {
 			news = append(news, old)
-			oldOut = append(oldOut, old)
 			continue
 		}
 		args = append(args, rowids[i])
@@ -301,20 +347,22 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 		if err != nil {
 			return nil, err
 		}
+		for _, row := range got {
+			scope.record(Change{Project: d.Ref, Table: table, Type: "UPDATE", Record: row, OldRecord: old, Count: 1, Source: actor.Source, Hidden: t.HiddenColumns()})
+			if err := runHooks(ctx, hooks, &Write{Project: d.Ref, Phase: "after", Op: "update", Table: t, New: row, Old: old, Actor: actor, Tx: tx}); err != nil {
+				return nil, err
+			}
+		}
 		news = append(news, got...)
-		oldOut = append(oldOut, old)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := scope.commit(); err != nil {
 		return nil, err
-	}
-	for i, rec := range news {
-		d.manager.Bus.Publish(Change{Project: d.Ref, Table: table, Type: "UPDATE", Record: rec, OldRecord: oldOut[i], Count: 1, Source: actor.Source})
 	}
 	if news == nil {
 		news = []map[string]any{}
 	}
-	return news, nil
+	return shown(t, actor, news), nil
 }
 
 // Delete removes every row matching filters (at least one is required) and
@@ -328,38 +376,40 @@ func (d *DB) Delete(ctx context.Context, table string, filters []Filter, actor A
 		return nil, fmt.Errorf("%w: delete needs at least one filter", ErrInvalid)
 	}
 
-	tx, err := d.SQL.BeginTx(ctx, nil)
+	ctx, scope, err := d.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer scope.rollback()
+	tx := scope.tx
 
-	olds, rowids, err := d.matching(ctx, tx, t, filters)
+	olds, rowids, err := d.matching(ctx, tx, t, actor, filters)
 	if err != nil {
 		return nil, err
 	}
 
 	hooks := d.manager.writeHooks()
 	for i, old := range olds {
-		w := &Write{Project: d.Ref, Op: "delete", Table: t, Old: old, Actor: actor, Tx: tx}
+		w := &Write{Project: d.Ref, Phase: "before", Op: "delete", Table: t, Old: old, Actor: actor, Tx: tx}
 		if err := runHooks(ctx, hooks, w); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+quote(table)+" WHERE rowid = ?", rowids[i]); err != nil {
 			return nil, err
 		}
+		scope.record(Change{Project: d.Ref, Table: table, Type: "DELETE", OldRecord: old, Count: 1, Source: actor.Source, Hidden: t.HiddenColumns()})
+		if err := runHooks(ctx, hooks, &Write{Project: d.Ref, Phase: "after", Op: "delete", Table: t, Old: old, Actor: actor, Tx: tx}); err != nil {
+			return nil, err
+		}
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := scope.commit(); err != nil {
 		return nil, err
-	}
-	for _, old := range olds {
-		d.manager.Bus.Publish(Change{Project: d.Ref, Table: table, Type: "DELETE", OldRecord: old, Count: 1, Source: actor.Source})
 	}
 	if olds == nil {
 		olds = []map[string]any{}
 	}
-	return olds, nil
+	return shown(t, actor, olds), nil
 }
 
 func (d *DB) writableTable(ctx context.Context, table string) (*Table, error) {
@@ -373,8 +423,8 @@ func (d *DB) writableTable(ctx context.Context, table string) (*Table, error) {
 	return t, nil
 }
 
-func (d *DB) matching(ctx context.Context, tx *sql.Tx, t *Table, filters []Filter) ([]map[string]any, []int64, error) {
-	where, args, err := whereSQL(t, filters)
+func (d *DB) matching(ctx context.Context, tx *sql.Tx, t *Table, actor Actor, filters []Filter) ([]map[string]any, []int64, error) {
+	where, args, err := whereSQL(t, actor, filters)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -415,7 +465,7 @@ func unknownColumns(t *Table, rec map[string]any) error {
 	return nil
 }
 
-func whereSQL(t *Table, filters []Filter) (string, []any, error) {
+func whereSQL(t *Table, actor Actor, filters []Filter) (string, []any, error) {
 	if len(filters) == 0 {
 		return "", nil, nil
 	}
@@ -424,7 +474,7 @@ func whereSQL(t *Table, filters []Filter) (string, []any, error) {
 	var args []any
 	for _, f := range filters {
 		c := t.Column(f.Column)
-		if c == nil {
+		if c == nil || visible(t, actor, f.Column) != nil {
 			return "", nil, fmt.Errorf("%w: cannot filter on unknown column %q", ErrInvalid, f.Column)
 		}
 		op, negate := strings.CutPrefix(strings.ToLower(f.Op), "not.")

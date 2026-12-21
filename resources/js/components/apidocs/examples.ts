@@ -42,6 +42,18 @@ function rest(ctx: DocContext, table: string, query = ''): string {
 /** A plausible example value for a column, as a JS literal. */
 export function sample(c: Column, i = 0): unknown {
     const n = c.name.toLowerCase();
+    // Respect the column's validation rules so examples don't fail them.
+    const rules = c.rules ?? [];
+    const listed = rules.find((r) => r.startsWith('in:'));
+    if (listed) {
+        const values = listed.slice(3).split(',');
+        const v = values[i % values.length] ?? values[0] ?? '';
+        return c.kind === 'integer' || c.kind === 'real' || c.kind === 'numeric' ? Number(v) : v;
+    }
+    if (rules.includes('email')) return i ? 'grace@example.com' : 'ada@example.com';
+    if (rules.includes('url')) return 'https://example.com';
+    if (rules.includes('uuid')) return '5f1c3a52-8f0e-4a8b-9c1d-2e7f6b3a9d10';
+    if (rules.includes('alpha_dash') || rules.includes('lowercase')) return i ? 'second-post' : 'hello-world';
     switch (c.kind) {
         case 'integer':
             return n.endsWith('_id') ? 1 : 42 + i;
@@ -77,11 +89,21 @@ function literal(v: unknown): string {
     return JSON.stringify(v);
 }
 
-/** Columns a client would normally send on insert. */
+/** Columns a client would normally send on insert (never hidden or read-only ones). */
 export function writableColumns(t: Table): Column[] {
     return t.columns.filter(
-        (c) => !(c.primary_key && (c.kind === 'integer' || c.default !== null)) && c.default === null && c.kind !== 'blob',
+        (c) =>
+            !c.hidden &&
+            !c.read_only &&
+            !(c.primary_key && (c.kind === 'integer' || c.default !== null)) &&
+            c.default === null &&
+            c.kind !== 'blob',
     );
+}
+
+/** The table as clients see it: hidden columns are never returned to anon keys or end users. */
+export function clientTable(t: Table): Table {
+    return { ...t, columns: t.columns.filter((c) => !c.hidden) };
 }
 
 function record(t: Table, i = 0, opts: { vectorVar?: boolean } = {}): { js: string; json: Record<string, unknown> } {
@@ -143,9 +165,10 @@ curl -X ${method} '${url}' \\
 }
 
 /** Task-oriented sections for one table, in reading order. */
-export function tableExamples(t: Table, ctx: DocContext): Example[] {
+export function tableExamples(full: Table, ctx: DocContext): Example[] {
+    const t = clientTable(full);
     const name = t.name;
-    const id = pk(t);
+    const id = pk(full);
     const idName = id?.name ?? 'id';
     const idVal = id ? sample(id) : 1;
     const text = textColumn(t);
@@ -214,6 +237,9 @@ export function tableExamples(t: Table, ctx: DocContext): Example[] {
     }
 
     const nullable = t.columns.find((c) => !c.not_null && !c.primary_key) ?? text ?? id;
+    const intId = !id || id.kind === 'integer';
+    const listJs = intId ? '[1, 2, 3]' : `[${literal(idVal)}]`;
+    const listQs = intId ? '(1,2,3)' : `(${encodeURIComponent(String(idVal))})`;
     out.push({
         id: 'lists-and-null',
         title: 'Lists, NULL and negation',
@@ -221,9 +247,9 @@ export function tableExamples(t: Table, ctx: DocContext): Example[] {
         js: `const { data, error } = await tp
   .from('${name}')
   .select('*')
-  .in('${idName}', [1, 2, 3])
+  .in('${idName}', ${listJs})
   .not('${nullable?.name ?? idName}', 'is', null)`,
-        curl: `curl '${rest(ctx, name, `${idName}=in.(1,2,3)&${nullable?.name ?? idName}=not.is.null`)}' \\
+        curl: `curl '${rest(ctx, name, `${idName}=in.${listQs}&${nullable?.name ?? idName}=not.is.null`)}' \\
   ${auth(ctx)}`,
         scope: 'data:read',
     });

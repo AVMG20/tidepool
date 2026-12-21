@@ -29,7 +29,7 @@ import (
 
 const (
 	Attempts     = 3
-	timeout      = 10 * time.Second
+	Timeout      = 10 * time.Second
 	keepResponse = 2 << 10
 	keep         = 200
 )
@@ -76,11 +76,12 @@ type outcome struct {
 	duration time.Duration
 }
 
-func NewDispatcher(bus *tursodb.Bus) *Dispatcher {
+// NewDispatcher delivers the bus's changes with client.
+func NewDispatcher(bus *tursodb.Bus, client *http.Client) *Dispatcher {
 	changes, _ := bus.Subscribe("")
 	return &Dispatcher{
 		changes: changes,
-		client:  &http.Client{Timeout: timeout},
+		client:  client,
 		Backoff: []time.Duration{5 * time.Second, 30 * time.Second},
 	}
 }

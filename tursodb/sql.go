@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -46,6 +47,9 @@ func (d *DB) Run(ctx context.Context, text string, args []any, source string) ([
 	stmts := Split(text)
 	if len(stmts) == 0 {
 		return nil, fmt.Errorf("%w: no SQL to run", ErrInvalid)
+	}
+	if err := CheckSQL(text); err != nil {
+		return nil, err
 	}
 	if len(args) > 0 && len(stmts) > 1 {
 		return nil, fmt.Errorf("%w: parameters can only be used with a single statement", ErrInvalid)
@@ -122,6 +126,84 @@ func (d *DB) publishStatement(stmt string, affected int64, source string) {
 		typ = "INSERT"
 	}
 	d.manager.Bus.Publish(Change{Project: d.Ref, Table: m[2], Type: typ, Count: affected, Source: source})
+}
+
+// CheckSQL refuses statements that reach files outside the project's
+// database: ATTACH, DETACH and VACUUM INTO.
+func CheckSQL(text string) error {
+	for _, stmt := range Split(text) {
+		words := keywords(stmt)
+		for len(words) > 0 && (words[0] == "EXPLAIN" || words[0] == "QUERY" || words[0] == "PLAN") {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		switch {
+		case words[0] == "ATTACH" || words[0] == "DETACH":
+			return fmt.Errorf("%w: %s is not allowed: a project can only use its own database", ErrInvalid, words[0])
+		case words[0] == "VACUUM" && slices.Contains(words, "INTO"):
+			return fmt.Errorf("%w: VACUUM INTO is not allowed: it writes a file outside the project's database", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// AddsData reports whether the SQL may store more data (INSERT, REPLACE,
+// UPDATE, CREATE or ALTER), so a storage quota applies to it.
+func AddsData(text string) bool {
+	for _, stmt := range Split(text) {
+		for _, w := range keywords(stmt) {
+			switch w {
+			case "INSERT", "REPLACE", "UPDATE", "CREATE", "ALTER":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// keywords returns the bare words of a statement in upper case, skipping
+// strings, quoted identifiers and comments.
+func keywords(stmt string) []string {
+	var words []string
+	for i := 0; i < len(stmt); {
+		c := stmt[i]
+		switch {
+		case c == '\'' || c == '"' || c == '`' || c == '[':
+			end := c
+			if c == '[' {
+				end = ']'
+			}
+			j := strings.IndexByte(stmt[i+1:], end)
+			if j < 0 {
+				return words
+			}
+			i += j + 2
+		case strings.HasPrefix(stmt[i:], "--"):
+			j := strings.IndexByte(stmt[i:], '\n')
+			if j < 0 {
+				return words
+			}
+			i += j
+		case strings.HasPrefix(stmt[i:], "/*"):
+			j := strings.Index(stmt[i+2:], "*/")
+			if j < 0 {
+				return words
+			}
+			i += j + 4
+		case isWordChar(c):
+			j := i
+			for j < len(stmt) && isWordChar(stmt[j]) {
+				j++
+			}
+			words = append(words, strings.ToUpper(stmt[i:j]))
+			i = j
+		default:
+			i++
+		}
+	}
+	return words
 }
 
 func display(v any) any {

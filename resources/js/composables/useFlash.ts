@@ -10,7 +10,7 @@ export function useFlash() {
     const flash = computed<NonNullable<Flash>>(() => {
         const fromPage = (page as unknown as { flash?: Flash }).flash;
         const fromProps = (page.props as { flash?: Flash }).flash;
-        return { ...(fromProps ?? {}), ...(fromPage ?? {}) };
+        return { ...fromProps, ...fromPage };
     });
     const status = computed(() => {
         const s = flash.value.status ?? (page.props as { status?: unknown }).status;

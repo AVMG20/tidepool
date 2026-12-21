@@ -145,8 +145,19 @@ func encode(col Column, v any) (string, any, error) {
 				return "?", int64(0), nil
 			}
 		case float64:
-			return "?", int64(b), nil
+			if b == 0 || b == 1 {
+				return "?", int64(b), nil
+			}
+		case int64:
+			if b == 0 || b == 1 {
+				return "?", b, nil
+			}
+		case int:
+			if b == 0 || b == 1 {
+				return "?", int64(b), nil
+			}
 		}
+		return "", nil, fmt.Errorf("%w: column %s is a boolean: send true or false", ErrInvalid, col.Name)
 	case KindInteger:
 		if f, ok := v.(float64); ok && f == math.Trunc(f) {
 			return "?", int64(f), nil

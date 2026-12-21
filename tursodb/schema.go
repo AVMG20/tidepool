@@ -20,6 +20,9 @@ type Column struct {
 	PrimaryKey bool       `json:"primary_key"`
 	Unique     bool       `json:"unique"`
 	References *Reference `json:"references"`
+	Hidden     bool       `json:"hidden"`    // never shown to clients
+	ReadOnly   bool       `json:"read_only"` // clients can't set it; hooks and the service role can
+	Rules      []string   `json:"rules"`     // validation rules for every data-plane write, see Rules
 }
 
 type Reference struct {
@@ -96,6 +99,27 @@ func (d *DB) Tables(ctx context.Context) ([]Table, error) {
 	return tables, nil
 }
 
+// TableNames lists the names of user tables and views, without describing
+// them.
+func (d *DB) TableNames(ctx context.Context) ([]string, error) {
+	rows, err := d.SQL.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type IN ('table', 'view') ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if !IsInternal(name) {
+			names = append(names, name)
+		}
+	}
+	return names, rows.Err()
+}
+
 // Table describes one table or view, or returns ErrNotFound.
 func (d *DB) Table(ctx context.Context, name string) (*Table, error) {
 	t := Table{Name: name}
@@ -132,6 +156,7 @@ func (d *DB) describe(ctx context.Context, t *Table) error {
 		}
 		c.NotNull = notNull != 0
 		c.PrimaryKey = pk != 0
+		c.Rules = []string{}
 		if dflt.Valid {
 			v := dflt.String
 			c.Default = &v
@@ -139,6 +164,9 @@ func (d *DB) describe(ctx context.Context, t *Table) error {
 		t.Columns = append(t.Columns, c)
 	}
 	cols.Close()
+	if err := d.loadMeta(ctx, t); err != nil {
+		return err
+	}
 
 	if t.Type == "view" {
 		return d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(t.Name)).Scan(&t.RowCount)
@@ -213,6 +241,9 @@ type ColumnDef struct {
 	PrimaryKey bool       `json:"primary_key,omitempty"`
 	Unique     bool       `json:"unique,omitempty"`
 	References *Reference `json:"references,omitempty"`
+	Hidden     bool       `json:"hidden,omitempty"`
+	ReadOnly   bool       `json:"read_only,omitempty"`
+	Rules      []string   `json:"rules,omitempty"`
 }
 
 // TableDef describes a table to create. Without a primary key column, an
@@ -248,6 +279,9 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 	if _, err := d.SQL.ExecContext(ctx, ddl); err != nil {
 		return nil, err
 	}
+	if err := d.applyMeta(ctx, def.Name, cols...); err != nil {
+		return nil, err
+	}
 
 	d.schemaChanged(def.Name)
 	return d.Table(ctx, def.Name)
@@ -265,6 +299,9 @@ func (d *DB) DropTable(ctx context.Context, name string) error {
 	if _, err := d.SQL.ExecContext(ctx, "DROP "+kind+" "+quote(name)); err != nil {
 		return err
 	}
+	if err := d.forgetMeta(ctx, name, ""); err != nil {
+		return err
+	}
 	d.schemaChanged(name)
 	return nil
 }
@@ -279,6 +316,9 @@ func (d *DB) RenameTable(ctx context.Context, from, to string) error {
 	if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(from)+" RENAME TO "+quote(to)); err != nil {
 		return err
 	}
+	if err := d.renameMeta(ctx, from, "", to, ""); err != nil {
+		return err
+	}
 	d.schemaChanged(to)
 	return nil
 }
@@ -288,15 +328,21 @@ func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table
 		return nil, err
 	}
 	if col.PrimaryKey || col.Unique {
-		return d.rebuild(ctx, table, func(defs []ColumnDef) ([]ColumnDef, map[string]string, error) {
-			return append(defs, col), nil, nil
-		})
+		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
+			return append(defs, col)
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		sqlDef, err := columnSQL(col)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(table)+" ADD COLUMN "+sqlDef); err != nil {
+			return nil, err
+		}
 	}
-	sqlDef, err := columnSQL(col)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(table)+" ADD COLUMN "+sqlDef); err != nil {
+	if err := d.applyMeta(ctx, table, col); err != nil {
 		return nil, err
 	}
 	d.schemaChanged(table)
@@ -317,6 +363,9 @@ func (d *DB) RenameColumn(ctx context.Context, table, from, to string) (*Table, 
 	if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(table)+" RENAME COLUMN "+quote(from)+" TO "+quote(to)); err != nil {
 		return nil, err
 	}
+	if err := d.renameMeta(ctx, table, from, table, to); err != nil {
+		return nil, err
+	}
 	d.schemaChanged(table)
 	return d.Table(ctx, table)
 }
@@ -331,17 +380,21 @@ func (d *DB) DropColumn(ctx context.Context, table, name string) (*Table, error)
 		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, name, table)
 	}
 	if c.PrimaryKey || c.Unique || inIndex(t, name) {
-		return d.rebuild(ctx, table, func(defs []ColumnDef) ([]ColumnDef, map[string]string, error) {
+		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
 			var out []ColumnDef
 			for _, def := range defs {
 				if def.Name != name {
 					out = append(out, def)
 				}
 			}
-			return out, nil, nil
-		})
+			return out
+		}); err != nil {
+			return nil, err
+		}
+	} else if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(table)+" DROP COLUMN "+quote(name)); err != nil {
+		return nil, err
 	}
-	if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(table)+" DROP COLUMN "+quote(name)); err != nil {
+	if err := d.forgetMeta(ctx, table, name); err != nil {
 		return nil, err
 	}
 	d.schemaChanged(table)
@@ -351,19 +404,41 @@ func (d *DB) DropColumn(ctx context.Context, table, name string) (*Table, error)
 // AlterColumn changes a column's name, type, nullability, default, uniqueness
 // or reference by rebuilding the table and copying its rows.
 func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef) (*Table, error) {
-	return d.rebuild(ctx, table, func(defs []ColumnDef) ([]ColumnDef, map[string]string, error) {
-		found := false
+	t, err := d.Table(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+	if t.Column(name) == nil {
+		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, name, table)
+	}
+	if col.Name == "" {
+		col.Name = name
+	}
+	// Renaming first lets SQLite rewrite the indexes and foreign keys that
+	// mention the column, which the rebuild then recreates as they are.
+	if col.Name != name {
+		if _, err := d.RenameColumn(ctx, table, name, col.Name); err != nil {
+			return nil, err
+		}
+	}
+	_, err = d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
 		for i := range defs {
-			if defs[i].Name == name {
+			if defs[i].Name == col.Name {
 				defs[i] = col
-				found = true
 			}
 		}
-		if !found {
-			return nil, nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, name, table)
-		}
-		return defs, map[string]string{col.Name: name}, nil
+		return defs
 	})
+	if err != nil {
+		if col.Name != name {
+			d.RenameColumn(ctx, table, col.Name, name)
+		}
+		return nil, err
+	}
+	if err := d.applyMeta(ctx, table, col); err != nil {
+		return nil, err
+	}
+	return d.Table(ctx, table)
 }
 
 func (d *DB) CreateIndex(ctx context.Context, table, name string, columns []string, unique bool) (*Table, error) {
@@ -398,7 +473,16 @@ func (d *DB) CreateIndex(ctx context.Context, table, name string, columns []stri
 	return d.Table(ctx, table)
 }
 
+// DropIndex drops an index of a user table.
 func (d *DB) DropIndex(ctx context.Context, name string) error {
+	var table string
+	err := d.SQL.QueryRowContext(ctx, "SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND name = ?", name).Scan(&table)
+	if err == sql.ErrNoRows || (err == nil && (IsInternal(name) || IsInternal(table))) {
+		return fmt.Errorf("%w: index %q does not exist", ErrNotFound, name)
+	}
+	if err != nil {
+		return err
+	}
 	if _, err := d.SQL.ExecContext(ctx, "DROP INDEX "+quote(name)); err != nil {
 		return err
 	}
@@ -410,9 +494,9 @@ func (d *DB) schemaChanged(table string) {
 	d.manager.Bus.Publish(Change{Project: d.Ref, Table: table, Type: "SCHEMA", Source: "ddl"})
 }
 
-// rebuild recreates a table from changed column definitions. rename maps new
-// column names to the old names whose data they take.
-func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef) ([]ColumnDef, map[string]string, error)) (*Table, error) {
+// rebuild recreates a table from changed column definitions, copying the
+// rows of the columns that remain.
+func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef) []ColumnDef) (*Table, error) {
 	t, err := d.Table(ctx, table)
 	if err != nil {
 		return nil, err
@@ -423,12 +507,9 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 
 	defs := make([]ColumnDef, len(t.Columns))
 	for i, c := range t.Columns {
-		defs[i] = defOf(c)
+		defs[i] = c.Def()
 	}
-	newDefs, rename, err := change(defs)
-	if err != nil {
-		return nil, err
-	}
+	newDefs := change(defs)
 
 	tmp := "_tp_rebuild_" + table
 	ddl, err := createSQL(tmp, newDefs)
@@ -438,13 +519,9 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 
 	var into, from []string
 	for _, nd := range newDefs {
-		src := nd.Name
-		if old, ok := rename[nd.Name]; ok {
-			src = old
-		}
-		if t.Column(src) != nil {
+		if t.Column(nd.Name) != nil {
 			into = append(into, quote(nd.Name))
-			from = append(from, quote(src))
+			from = append(from, quote(nd.Name))
 		}
 	}
 
@@ -477,10 +554,8 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 		}
 	}
 	for _, s := range indexes {
-		if _, err := tx.ExecContext(ctx, s); err != nil {
-			// An index on a dropped column can't come back...
-			continue
-		}
+		// An index on a dropped column can't come back; the others do.
+		tx.ExecContext(ctx, s)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -502,8 +577,10 @@ func vectorDims(createSQL, column string) int {
 	return n
 }
 
-func defOf(c Column) ColumnDef {
-	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References}
+// Def is the column's definition as it stands, to change some of its fields
+// with AlterColumn.
+func (c Column) Def() ColumnDef {
+	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References, Hidden: c.Hidden, ReadOnly: c.ReadOnly, Rules: c.Rules}
 	if c.Default != nil {
 		raw := "(" + *c.Default + ")"
 		def.Default = &raw
@@ -550,6 +627,9 @@ func columnSQL(c ColumnDef) (string, error) {
 	if err := checkIdent("column", c.Name); err != nil {
 		return "", err
 	}
+	if err := CheckRules(c.Rules); err != nil {
+		return "", err
+	}
 	typ, err := DeclaredType(c.Type, c.Dimensions)
 	if err != nil {
 		return "", err
@@ -566,6 +646,9 @@ func columnSQL(c ColumnDef) (string, error) {
 		s += " UNIQUE"
 	}
 	if c.Default != nil {
+		if d := strings.TrimSpace(*c.Default); strings.HasPrefix(d, "(") && !oneExpression(d) {
+			return "", fmt.Errorf("%w: default %s of column %s must be one parenthesized SQL expression", ErrInvalid, d, c.Name)
+		}
 		s += " DEFAULT " + DefaultSQL(c.Type, *c.Default)
 	} else if c.PrimaryKey && c.Type == KindUUID {
 		s += " DEFAULT (uuid4_str())"
@@ -607,16 +690,45 @@ func DefaultSQL(kind Kind, v string) string {
 	case "null":
 		return "NULL"
 	}
-	if strings.HasPrefix(t, "(") && strings.HasSuffix(t, ")") {
+	if oneExpression(t) {
 		return t
 	}
 	if _, err := fmt.Sscanf(t, "%g", new(float64)); err == nil && isNumber(t) {
 		return t
 	}
-	if strings.HasPrefix(t, "'") && strings.HasSuffix(t, "'") && len(t) >= 2 {
+	if len(t) >= 2 && strings.HasPrefix(t, "'") && strings.HasSuffix(t, "'") && !strings.Contains(strings.ReplaceAll(t[1:len(t)-1], "''", ""), "'") {
 		return t
 	}
 	return "'" + strings.ReplaceAll(t, "'", "''") + "'"
+}
+
+// oneExpression reports whether s is a single parenthesized expression, so
+// a default can't close the column definition and smuggle in more SQL.
+func oneExpression(s string) bool {
+	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\'' || c == '"':
+			j := strings.IndexByte(s[i+1:], c)
+			if j < 0 {
+				return false
+			}
+			i += j + 1
+		case c == ';' || strings.HasPrefix(s[i:], "--") || strings.HasPrefix(s[i:], "/*"):
+			return false
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 && i != len(s)-1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
 }
 
 func isNumber(s string) bool {

@@ -6,16 +6,18 @@ import ThemeToggle from '@/components/ThemeToggle.vue';
 import UserMenu from '@/components/UserMenu.vue';
 import { useStatusToast } from '@/composables/useFlash';
 import { cn } from '@/lib/utils';
+import type { SharedProps } from '@/types';
 
 defineProps<{ title: string }>();
 
-const page = usePage();
+const page = usePage<SharedProps>();
 const path = computed(() => page.url.split('?')[0]);
-const links = [
+const links = computed(() => [
     { href: '/projects', label: 'Projects' },
     { href: '/account/tokens', label: 'Account tokens' },
+    ...(page.props.auth?.user?.is_admin ? [{ href: '/admin', label: 'Admin' }] : []),
     { href: '/docs', label: 'Docs' },
-];
+]);
 
 useStatusToast();
 </script>

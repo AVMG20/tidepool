@@ -1,11 +1,13 @@
 package functions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -31,6 +33,9 @@ type Input struct {
 	Public      *bool                  `json:"public"`
 	Enabled     *bool                  `json:"enabled"`
 	Hooks       *[]models.FunctionHook `json:"hooks"`
+	// Template starts a new function from one of Templates (its source and
+	// triggers) when no source is given.
+	Template *string `json:"template"`
 }
 
 // Find returns the function slug of a project.
@@ -50,16 +55,22 @@ func List(ctx context.Context, project *models.Project) ([]models.Function, erro
 // Create stores a new function, using the default template when no source
 // is given. A source that does not build is saved with its build_error.
 func (rt *Runtime) Create(ctx context.Context, project *models.Project, in Input) (models.Function, error) {
-	fn := models.Function{ProjectID: project.ID, Source: Template, HTTP: true, Enabled: true, Version: 1}
+	fn := models.Function{ProjectID: project.ID, Source: Templates[0].Source, HTTP: true, Enabled: true, Version: 1}
 	fn.Hooks.V = []models.FunctionHook{}
 	if in.Slug == nil {
 		return fn, fmt.Errorf("%w: slug is required", tursodb.ErrInvalid)
 	}
+	if in.Template != nil {
+		t, ok := FindTemplate(*in.Template)
+		if !ok {
+			return fn, fmt.Errorf("%w: unknown template %q (use one of %s)", tursodb.ErrInvalid, *in.Template, templateNames())
+		}
+		fn.Source, fn.HTTP, fn.Hooks.V = t.Source, t.HTTP, t.Hooks
+	} else if in.Source == nil && in.HTTP != nil && !*in.HTTP {
+		fn.Source = hookTemplate
+	}
 	if err := apply(&fn, in); err != nil {
 		return fn, err
-	}
-	if in.Source == nil && len(fn.Hooks.V) > 0 && !fn.HTTP {
-		fn.Source = HookTemplate
 	}
 
 	taken, err := model.Query[models.Function]().WhereEq("project_id", project.ID).WhereEq("slug", fn.Slug).Exists(ctx)
@@ -199,10 +210,54 @@ func apply(fn *models.Function, in Input) error {
 	return nil
 }
 
+func templateNames() string {
+	names := make([]string, len(Templates))
+	for i, t := range Templates {
+		names[i] = t.Name
+	}
+	return strings.Join(names, ", ")
+}
+
 func buildErrorOf(fn models.Function) *string {
 	if err := Check(fn.Source, fn.HTTP, len(fn.Hooks.V) > 0); err != nil {
 		msg := err.Error()
 		return &msg
 	}
 	return nil
+}
+
+// Trigger is one {table, event} a function runs for, for listing which
+// tables have which hooks.
+type Trigger struct {
+	Table      string  `json:"table"`
+	Event      string  `json:"event"`
+	Phase      string  `json:"phase"`
+	Op         string  `json:"op"`
+	Function   string  `json:"function"`
+	Enabled    bool    `json:"enabled"`
+	BuildError *string `json:"build_error"`
+}
+
+// Triggers lists every hook of a project's functions by table, then in the
+// order they run (before, after, on) and by operation.
+func Triggers(ctx context.Context, project *models.Project) ([]Trigger, error) {
+	fns, err := List(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	out := []Trigger{}
+	for _, fn := range fns {
+		for _, h := range fn.Hooks.V {
+			phase, op, _ := strings.Cut(h.Event, "_")
+			out = append(out, Trigger{Table: h.Table, Event: h.Event, Phase: phase, Op: op, Function: fn.Slug, Enabled: fn.Enabled, BuildError: fn.BuildError})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Trigger) int {
+		return cmp.Or(
+			strings.Compare(a.Table, b.Table),
+			slices.Index(Events, a.Event)-slices.Index(Events, b.Event),
+			strings.Compare(a.Function, b.Function),
+		)
+	})
+	return out, nil
 }

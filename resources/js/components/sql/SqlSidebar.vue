@@ -7,7 +7,6 @@ import {
     Pencil,
     Plus,
     Search,
-    Sparkles,
     Table2,
     Trash2,
     XCircle,
@@ -26,7 +25,6 @@ import { formatDuration, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { SavedQuery, Table } from '@/types';
 import type { HistoryEntry } from './history';
-import { sqlTemplates, type SqlTemplate } from './templates';
 
 const props = defineProps<{
     queries: SavedQuery[];
@@ -40,22 +38,19 @@ const emit = defineEmits<{
     open: [query: SavedQuery];
     rename: [query: SavedQuery, name: string];
     delete: [query: SavedQuery];
-    template: [template: SqlTemplate];
+    table: [name: string];
     history: [entry: HistoryEntry];
     'clear-history': [];
     insert: [text: string];
 }>();
 
 const search = ref('');
-const open = ref<Record<string, boolean>>({ saved: true, templates: true, history: false, tables: false });
+const open = ref<Record<string, boolean>>({ saved: true, history: true, tables: true });
 const expandedTable = ref<string | null>(null);
 
 const q = computed(() => search.value.trim().toLowerCase());
 const savedFiltered = computed(() =>
     props.queries.filter((x) => !q.value || x.name.toLowerCase().includes(q.value) || x.sql.toLowerCase().includes(q.value)),
-);
-const templatesFiltered = computed(() =>
-    sqlTemplates.filter((t) => !q.value || t.name.toLowerCase().includes(q.value)),
 );
 const historyFiltered = computed(() => props.history.filter((h) => !q.value || h.sql.toLowerCase().includes(q.value)));
 const tablesFiltered = computed(() => props.tables.filter((t) => !q.value || t.name.toLowerCase().includes(q.value)));
@@ -164,34 +159,6 @@ function firstLine(sql: string) {
                 </ul>
             </section>
 
-            <!-- Templates -->
-            <section>
-                <button
-                    type="button"
-                    class="flex w-full items-center gap-1 px-3 py-1.5 label-xs hover:text-foreground"
-                    :aria-expanded="open.templates"
-                    @click="open.templates = !open.templates"
-                >
-                    <ChevronRight :class="cn('size-3 transition-transform', open.templates && 'rotate-90')" />
-                    Templates
-                </button>
-                <ul v-if="open.templates" class="flex flex-col px-1.5 pb-2">
-                    <li v-for="t in templatesFiltered" :key="t.name">
-                        <button
-                            type="button"
-                            class="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-                            @click="emit('template', t)"
-                        >
-                            <Sparkles class="mt-0.5 size-3.5 shrink-0" />
-                            <span class="flex min-w-0 flex-col">
-                                <span class="truncate">{{ t.name }}</span>
-                                <span class="truncate text-[11px] text-subtle-foreground">{{ t.description }}</span>
-                            </span>
-                        </button>
-                    </li>
-                </ul>
-            </section>
-
             <!-- Tables -->
             <section>
                 <button
@@ -220,8 +187,8 @@ function firstLine(sql: string) {
                             <button
                                 type="button"
                                 class="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-2 text-left font-mono text-xs text-muted-foreground hover:text-foreground"
-                                title="Insert the table name"
-                                @click="emit('insert', t.name)"
+                                :title="`Query ${t.name}`"
+                                @click="emit('table', t.name)"
                             >
                                 <Table2 class="size-3.5 shrink-0" />
                                 <span class="truncate">{{ t.name }}</span>

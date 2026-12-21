@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -12,14 +11,16 @@ import (
 	"app/tursodb"
 )
 
-// DB is the project database. Query, First and Exec run raw SQL; inside a
-// hook they run in the write's transaction. Select, Insert, Update and
-// Delete go through the data plane, so they run hooks and publish changes.
+// DB is the project database. Query, First and Exec run raw SQL; Select,
+// Insert, Update and Delete go through the data plane, so they convert
+// column types and run the table's hooks. Inside before and after hooks all
+// of them run in the write's transaction and commit or roll back with it.
 type DB struct {
 	ctx   context.Context
 	db    *tursodb.DB
 	tx    *sql.Tx
 	actor tursodb.Actor
+	quota func() error
 }
 
 // Where matches rows whose columns equal the given values.
@@ -34,9 +35,10 @@ type Query struct {
 	Offset  int      `json:"offset"`
 }
 
-// NewDB is used by the runtime. A non-nil tx binds raw SQL to a hook's write.
-func NewDB(ctx context.Context, db *tursodb.DB, tx *sql.Tx, actor tursodb.Actor) *DB {
-	return &DB{ctx: ctx, db: db, tx: tx, actor: actor}
+// NewDB is used by the runtime. A non-nil tx binds raw SQL to a hook's
+// write. quota, when set, refuses writes once the owner's storage is used up.
+func NewDB(ctx context.Context, db *tursodb.DB, tx *sql.Tx, actor tursodb.Actor, quota func() error) *DB {
+	return &DB{ctx: ctx, db: db, tx: tx, actor: actor, quota: quota}
 }
 
 type querier interface {
@@ -54,6 +56,9 @@ func (d *DB) conn() querier {
 // Query runs SQL and returns every row as a map of column to value.
 // Integers are int64, reals float64, text string, blobs []byte, NULL nil.
 func (d *DB) Query(query string, args ...any) ([]map[string]any, error) {
+	if err := tursodb.CheckSQL(query); err != nil {
+		return nil, err
+	}
 	rows, err := d.conn().QueryContext(d.ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -95,6 +100,9 @@ func (d *DB) First(query string, args ...any) (map[string]any, error) {
 // Exec runs a statement and returns the number of rows it changed.
 func (d *DB) Exec(query string, args ...any) (int64, error) {
 	if d.tx != nil {
+		if err := tursodb.CheckSQL(query); err != nil {
+			return 0, err
+		}
 		res, err := d.tx.ExecContext(d.ctx, query, args...)
 		if err != nil {
 			return 0, err
@@ -102,6 +110,11 @@ func (d *DB) Exec(query string, args ...any) (int64, error) {
 		return res.RowsAffected()
 	}
 
+	if tursodb.AddsData(query) {
+		if err := d.checkQuota(); err != nil {
+			return 0, err
+		}
+	}
 	results, err := d.db.Run(d.ctx, query, args, d.actor.Source)
 	if err != nil {
 		return 0, err
@@ -125,7 +138,7 @@ func (d *DB) Select(table string, q Query) ([]map[string]any, error) {
 
 // Insert adds rows to a table and returns them as stored.
 func (d *DB) Insert(table string, rows ...map[string]any) ([]map[string]any, error) {
-	if err := d.dataPlane("Insert"); err != nil {
+	if err := d.checkQuota(); err != nil {
 		return nil, err
 	}
 	return d.db.Insert(d.ctx, table, rows, d.actor)
@@ -133,7 +146,7 @@ func (d *DB) Insert(table string, rows ...map[string]any) ([]map[string]any, err
 
 // Update sets values on the rows matching where and returns them.
 func (d *DB) Update(table string, where Where, values map[string]any) ([]map[string]any, error) {
-	if err := d.dataPlane("Update"); err != nil {
+	if err := d.checkQuota(); err != nil {
 		return nil, err
 	}
 	return d.db.Update(d.ctx, table, filters(where), values, d.actor)
@@ -141,17 +154,14 @@ func (d *DB) Update(table string, where Where, values map[string]any) ([]map[str
 
 // Delete removes the rows matching where and returns them.
 func (d *DB) Delete(table string, where Where) ([]map[string]any, error) {
-	if err := d.dataPlane("Delete"); err != nil {
-		return nil, err
-	}
 	return d.db.Delete(d.ctx, table, filters(where), d.actor)
 }
 
-func (d *DB) dataPlane(method string) error {
-	if d.tx != nil {
-		return fmt.Errorf("ctx.DB.%s is not available in before hooks: use ctx.DB.Exec, which runs in the write's transaction", method)
+func (d *DB) checkQuota() error {
+	if d.quota == nil {
+		return nil
 	}
-	return nil
+	return d.quota()
 }
 
 func filters(where Where) []tursodb.Filter {

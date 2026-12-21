@@ -2,6 +2,7 @@ package functions
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,43 +14,55 @@ import (
 	"app/tursodb"
 )
 
-// Events a function hook may attach to.
-var Events = []string{"before_insert", "before_update", "before_delete", "after_insert", "after_update", "after_delete"}
+// Events a function hook may attach to, in three phases: before_* runs in
+// the write's transaction before the row is written (validate, Reject,
+// change w.New); after_* runs in the same transaction once the row is
+// stored (write elsewhere, or Reject to roll everything back); on_* runs
+// after commit, off the change bus, for side effects such as emails.
+var Events = []string{
+	"before_insert", "before_update", "before_delete",
+	"after_insert", "after_update", "after_delete",
+	"on_insert", "on_update", "on_delete",
+}
 
-// BeforeWrite is the tursodb write hook. It runs the enabled before_* hooks
-// for the write's table inside its transaction; a hook's error rejects the
-// write and its changes to w.New are written.
-func (rt *Runtime) BeforeWrite(ctx context.Context, w *tursodb.Write) error {
+// Write is the tursodb write hook. It runs the enabled before_* or after_*
+// functions for the write's table inside its transaction. A function's error
+// rejects the write; a before hook's changes to w.New are written.
+func (rt *Runtime) Write(ctx context.Context, w *tursodb.Write) error {
 	state, err := rt.state(ctx, w.Project)
 	if err != nil || state == nil {
 		return err
 	}
 
-	event := "before_" + w.Op
+	phase := w.Phase
+	if phase == "" {
+		phase = "before"
+	}
+	event := phase + "_" + w.Op
 	for _, fn := range state.hooked(w.Table.Name, event) {
-		write := sdkWrite(w.Op, w.Table.Name, w.New, w.Old, w.Actor)
+		write := sdkWrite(phase, w.Op, w.Table.Name, w.New, w.Old, w.Actor)
 		res := rt.invoke(ctx, invocation{state: state, fn: fn, trigger: event, entry: entryHook, timeout: HookTimeout, user: write.User, tx: w.Tx, write: write})
 		rt.record(ctx, fn, event, res, statusOf(res.Err, http.StatusOK))
 		if res.Err != nil {
 			return rejection(fn, res.Err)
 		}
-		if w.Op != "delete" {
+		if phase == "before" && w.Op != "delete" {
 			w.New = write.New
 		}
 	}
 	return nil
 }
 
-// RunAfterHooks runs the after_* hooks for the changes committed since the
+// RunAsyncHooks runs the on_* hooks for the changes committed since the
 // last run. The server calls it from a tick.
-func (rt *Runtime) RunAfterHooks(ctx context.Context) error {
+func (rt *Runtime) RunAsyncHooks(ctx context.Context) error {
 	type job struct {
 		inv invocation
 		res Result
 	}
 	var jobs []*job
 
-	for _, c := range drain(rt.after) {
+	for _, c := range drain(rt.changes) {
 		if c.Record == nil && c.OldRecord == nil {
 			continue
 		}
@@ -61,15 +74,15 @@ func (rt *Runtime) RunAfterHooks(ctx context.Context) error {
 			continue
 		}
 		op := strings.ToLower(c.Type)
-		event := "after_" + op
+		event := "on_" + op
 		for _, fn := range state.hooked(c.Table, event) {
-			write := sdkWrite(op, c.Table, c.Record, c.OldRecord, tursodb.Actor{Role: models.RoleService, Source: c.Source})
+			write := sdkWrite("on", op, c.Table, c.Record, c.OldRecord, tursodb.Actor{Role: models.RoleService, Source: c.Source})
 			jobs = append(jobs, &job{inv: invocation{state: state, fn: fn, trigger: event, entry: entryHook, timeout: HookTimeout, user: write.User, write: write}})
 		}
 	}
 
 	var wg sync.WaitGroup
-	limit := make(chan struct{}, afterWorker)
+	limit := make(chan struct{}, asyncWorkers)
 	for _, j := range jobs {
 		limit <- struct{}{}
 		wg.Go(func() {
@@ -95,8 +108,8 @@ type HookTest struct {
 	DurationMS float64        `json:"duration_ms"`
 }
 
-// TestHook runs fn's Hook for a fake write. SQL it runs happens in a
-// transaction that is rolled back.
+// TestHook runs fn's Hook for a fake write in a transaction that is rolled
+// back, so whatever the hook writes is discarded.
 func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn models.Function, event, table string, newRow, oldRow map[string]any) (HookTest, error) {
 	state, err := rt.state(ctx, project.Ref)
 	if err != nil {
@@ -106,20 +119,22 @@ func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn mod
 	if err != nil {
 		return HookTest{}, err
 	}
-	tx, err := pdb.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return HookTest{}, err
-	}
-	defer tx.Rollback()
-
-	op := strings.TrimPrefix(strings.TrimPrefix(event, "before_"), "after_")
-	if op == "delete" {
+	phase, op, _ := strings.Cut(event, "_")
+	if op == "delete" && phase == "before" {
 		newRow = nil
 	} else if newRow == nil {
 		newRow = map[string]any{}
 	}
-	write := sdkWrite(op, table, newRow, oldRow, tursodb.Actor{Role: models.RoleService, Source: "test"})
-	res := rt.invoke(ctx, invocation{state: state, fn: fn, trigger: "test", entry: entryHook, timeout: HookTimeout, user: write.User, tx: tx, write: write})
+	write := sdkWrite(phase, op, table, newRow, oldRow, tursodb.Actor{Role: models.RoleService, Source: "test"})
+
+	var res Result
+	err = pdb.DryRun(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res = rt.invoke(ctx, invocation{state: state, fn: fn, trigger: "test", entry: entryHook, timeout: HookTimeout, user: write.User, tx: tx, write: write})
+		return nil
+	})
+	if err != nil {
+		return HookTest{}, err
+	}
 	status := statusOf(res.Err, http.StatusOK)
 	rt.record(ctx, fn, "test", res, status)
 
@@ -133,8 +148,9 @@ func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn mod
 	return out, nil
 }
 
-func sdkWrite(op, table string, newRow, oldRow map[string]any, actor tursodb.Actor) *tidepool.Write {
+func sdkWrite(phase, op, table string, newRow, oldRow map[string]any, actor tursodb.Actor) *tidepool.Write {
 	return &tidepool.Write{
+		Phase:  phase,
 		Op:     op,
 		Table:  table,
 		New:    newRow,

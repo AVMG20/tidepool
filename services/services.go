@@ -6,6 +6,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 
+	"app/egress"
 	"app/functions"
 	"app/objects"
 	"app/realtime"
@@ -35,8 +36,9 @@ type Services struct {
 
 func New(env *config.Env, app *laravel.App) Services {
 	turso := tursodb.NewManager(env.String("TIDEPOOL_DATA_DIR", "storage/projects"))
-	runtime := functions.NewRuntime(turso)
-	turso.OnWrite(runtime.BeforeWrite)
+	allowPrivate := env.Bool("TIDEPOOL_ALLOW_PRIVATE_NETWORK", false)
+	runtime := functions.NewRuntime(turso, egress.Client(functions.HTTPTimeout, allowPrivate))
+	turso.OnWrite(runtime.Write)
 
 	return Services{
 		Turso:     turso,
@@ -44,7 +46,7 @@ func New(env *config.Env, app *laravel.App) Services {
 		Admins:    env.List("TIDEPOOL_ADMIN_EMAILS"),
 		Quota:     NewQuota(int64(env.Int("TIDEPOOL_DEFAULT_QUOTA_BYTES", 5<<30)), env.Int("TIDEPOOL_DEFAULT_MAX_PROJECTS", 100)),
 		Functions: runtime,
-		Webhooks:  webhooks.NewDispatcher(turso.Bus),
+		Webhooks:  webhooks.NewDispatcher(turso.Bus, egress.Client(webhooks.Timeout, allowPrivate)),
 		Realtime:  realtime.NewHub(turso.Bus),
 	}
 }

@@ -3,6 +3,7 @@ package openapi
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"app/functions"
@@ -75,6 +76,8 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("- `POST` an object or an array: returns the inserted rows (201). `PATCH` with filters and an object: returns updated rows. `DELETE` with filters: returns deleted rows.")
 	w("- `GET /rest/v1/%s/{table}/nearest?column=embedding&vector=[...]&k=10&metric=cosine`: vector search, rows get `_distance`.", ref)
 	w("- Errors: `{\"error\": {\"code\", \"message\"}}`. A hook that rejects a write returns its own status and message.")
+	w("- Column access: clients (the anon key and end users) never see `hidden` columns and get 400 when they select, filter or order on one; they can't set `read_only` columns (400 `read_only_column`), which before hooks and the service role fill in instead.")
+	w("- Validation: columns may carry Laravel-style rules (`required`, `max:120`, `email`, `in:a,b`, `unique`, `exists:table,column`, ...), checked on every insert and update after before hooks. A failing write answers 422 `{\"error\": {\"code\": \"validation_failed\", \"message\", \"fields\": {\"title\": [\"The title field is required.\"]}, \"row\"?}}` (`row` is the index in a bulk insert).")
 	w("")
 
 	w("## Auth")
@@ -125,6 +128,29 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 		w("- `%s`%s (%s)", fn.Slug, desc, strings.Join(traits, "; "))
 	}
 	w("")
+
+	w("## Hooks by table")
+	w("")
+	w("Writes run hooks in three phases: `before_*` (in the transaction, before the row is written: validate, reject, fill columns), `after_*` (in the same transaction, after it is written: write other tables atomically or reject to roll back), `on_*` (after commit, asynchronously: emails and external calls). A rejected write answers with the hook's status and message and changes nothing.")
+	w("")
+	var hooked []string
+	for _, fn := range fns {
+		for _, h := range fn.Hooks.V {
+			line := fmt.Sprintf("- `%s` %s → `%s`", h.Table, h.Event, fn.Slug)
+			if !fn.Enabled {
+				line += " (disabled)"
+			}
+			hooked = append(hooked, line)
+		}
+	}
+	slices.Sort(hooked)
+	if len(hooked) == 0 {
+		w("No hooks yet.")
+	}
+	for _, line := range hooked {
+		w("%s", line)
+	}
+	w("")
 	w("Webhooks POST `{type, table, record, old_record, project, commit_timestamp}` with `X-Tidepool-Signature: sha256=<hex HMAC-SHA256 of the body with the webhook secret>`, `X-Tidepool-Event` and `X-Tidepool-Delivery`, retrying up to 3 times.")
 	w("")
 
@@ -164,13 +190,22 @@ func notes(c tursodb.Column) string {
 	if c.References != nil {
 		n = append(n, "→ "+c.References.Table+"."+c.References.Column)
 	}
+	if c.Hidden {
+		n = append(n, "hidden from clients")
+	}
+	if c.ReadOnly {
+		n = append(n, "read-only for clients (set by hooks)")
+	}
+	if len(c.Rules) > 0 {
+		n = append(n, "rules `"+strings.Join(c.Rules, "|")+"`")
+	}
 	return strings.Join(n, ", ")
 }
 
 func example(t tursodb.Table) string {
 	var parts []string
 	for _, c := range t.Columns {
-		if c.PrimaryKey || c.Default != nil {
+		if c.PrimaryKey || c.Default != nil || c.Hidden || c.ReadOnly {
 			continue
 		}
 		var v string

@@ -87,11 +87,11 @@ func TestRealtimeChannelsBroadcastAndTrackPresence(t *testing.T) {
 }
 
 // realtimeSocket connects to the project's realtime hub through a test server.
-func realtimeSocket(t *testing.T, client interface{ Context() context.Context }, f fixture) *websocket.Conn {
+func realtimeSocket(t *testing.T, client interface{ Context() context.Context }, f fixture, asClient ...bool) *websocket.Conn {
 	t.Helper()
 	hub := services.From(client.Context()).Realtime
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hub.Serve(w, r, f.project.Ref)
+		hub.Serve(w, r, f.project.Ref, len(asClient) > 0 && asClient[0])
 	}))
 	t.Cleanup(srv.Close)
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { ChevronRight, Eye, Fingerprint, KeyRound, Link2, ListTree, MoreHorizontal, Plus, Table2, Trash2 } from '@lucide/vue';
+import { ChevronRight, Eye, EyeOff, Zap, Fingerprint, Lock, KeyRound, Link2, ListTree, MoreHorizontal, Plus, ShieldCheck, Table2, Trash2 } from '@lucide/vue';
 import { ref } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import TypeBadge from '@/components/TypeBadge.vue';
@@ -12,7 +12,7 @@ import { pluralize } from '@/lib/format';
 import type { Index, ProjectProps, Table } from '@/types';
 import { droppable, originLabel } from './schema';
 
-defineProps<{ table: Table; highlight?: string }>();
+defineProps<{ table: Table; highlight?: string; hookCount?: number | null }>();
 const emit = defineEmits<{ createIndex: [table: string]; dropIndex: [index: Index]; focusTable: [name: string] }>();
 
 const page = usePage<ProjectProps>();
@@ -26,6 +26,21 @@ const showSql = ref(false);
             <h3 class="truncate font-mono text-sm font-medium">{{ table.name }}</h3>
             <span v-if="table.type === 'view'" class="rounded border px-1 text-[10px] text-muted-foreground">view</span>
             <span class="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">{{ pluralize(table.row_count, 'row') }}</span>
+            <Tooltip v-if="table.type !== 'view' && hookCount !== null && hookCount !== undefined">
+                <TooltipTrigger as-child>
+                    <Link
+                        :href="`/project/${page.props.project.ref}/editor/${encodeURIComponent(table.name)}?view=hooks`"
+                        :class="[
+                            'inline-flex h-5 shrink-0 items-center gap-0.5 rounded border px-1 text-[10px] tabular-nums hover:border-border-strong',
+                            hookCount ? 'border-brand/30 bg-brand/10 text-brand-text' : 'text-subtle-foreground',
+                        ]"
+                        :aria-label="`${hookCount} hooks on ${table.name}`"
+                    >
+                        <Zap class="size-3" /> {{ hookCount }}
+                    </Link>
+                </TooltipTrigger>
+                <TooltipContent>{{ hookCount ? `${hookCount} hook${hookCount === 1 ? '' : 's'} on ${table.name}` : `Add hooks to ${table.name}` }}</TooltipContent>
+            </Tooltip>
             <DropdownMenu>
                 <DropdownMenuTrigger as-child>
                     <Button variant="ghost" size="icon-xs" :aria-label="`${table.name} options`"><MoreHorizontal /></Button>
@@ -33,6 +48,9 @@ const showSql = ref(false);
                 <DropdownMenuContent align="end" class="w-48">
                     <DropdownMenuItem as-child>
                         <Link :href="`/project/${page.props.project.ref}/editor/${encodeURIComponent(table.name)}`"><Table2 /> Open in table editor</Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem v-if="table.type !== 'view'" as-child>
+                        <Link :href="`/project/${page.props.project.ref}/editor/${encodeURIComponent(table.name)}?view=hooks`"><Zap /> Hooks</Link>
                     </DropdownMenuItem>
                     <DropdownMenuItem v-if="table.type !== 'view'" @select="emit('createIndex', table.name)"><Plus /> Create index</DropdownMenuItem>
                     <DropdownMenuItem @select="showSql = !showSql"><ListTree /> {{ showSql ? 'Hide' : 'Show' }} definition</DropdownMenuItem>
@@ -62,6 +80,26 @@ const showSql = ref(false);
                     </button>
                     <span v-if="c.unique && !c.primary_key" class="rounded border px-1 text-[10px] text-muted-foreground">unique</span>
                     <span v-if="c.not_null && !c.primary_key" class="rounded border px-1 text-[10px] text-muted-foreground">not null</span>
+                    <span
+                        v-if="c.hidden"
+                        class="inline-flex items-center gap-0.5 rounded border px-1 text-[10px] text-muted-foreground"
+                        title="Hidden from clients: only the service role, the dashboard and hooks can read it"
+                        ><EyeOff class="size-2.5" /> hidden</span
+                    >
+                    <span
+                        v-if="c.read_only"
+                        class="inline-flex items-center gap-0.5 rounded border px-1 text-[10px] text-muted-foreground"
+                        title="Read-only for clients: only hooks and the service role can set it"
+                        ><Lock class="size-2.5" /> read-only</span
+                    >
+                    <Tooltip v-if="c.rules?.length">
+                        <TooltipTrigger as-child>
+                            <span class="inline-flex items-center gap-0.5 rounded border border-brand/30 bg-brand/10 px-1 text-[10px] text-brand-text"
+                                ><ShieldCheck class="size-2.5" /> {{ c.rules.length }} {{ c.rules.length === 1 ? 'rule' : 'rules' }}</span
+                            >
+                        </TooltipTrigger>
+                        <TooltipContent class="max-w-xs font-mono">{{ c.rules.join(' · ') }}</TooltipContent>
+                    </Tooltip>
                     <Tooltip v-if="c.default !== null">
                         <TooltipTrigger as-child>
                             <span class="max-w-28 truncate rounded border px-1 font-mono text-[10px] text-muted-foreground">= {{ friendlyDefault(c.default) }}</span>

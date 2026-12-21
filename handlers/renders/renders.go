@@ -28,8 +28,8 @@ func Show(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
-	return web.File(img.Path).
+	return storageobjects.Isolate(web.File(img.Path).
 		WithHeader("Content-Type", img.ContentType).
 		WithHeader("ETag", img.ETag).
-		WithHeader("Cache-Control", storageobjects.CacheControl(bucket))
+		WithHeader("Cache-Control", storageobjects.CacheControl(bucket)))
 }

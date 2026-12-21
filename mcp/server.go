@@ -154,12 +154,16 @@ func (s session) dispatch(req request) (any, *rpcError) {
 func (s session) instructions() string {
 	text := `Tidepool is a backend-as-a-service on Turso (SQLite with vectors). Each project has its own database with an auto-generated REST API, end-user auth (email/password, JWTs), file storage with image transforms, realtime over WebSocket, webhooks, and Go functions.
 
-There is no row-level security. Keys grant coarse scopes (an anon key can read, a service key can do anything) and business rules live in code: Go functions attached as before_* hooks on a table (validate, reject with tidepool.Reject, or change the row) or after_* hooks (side effects), or served over HTTP at /functions/v1/{ref}/{slug}.
+There is no row-level security. Keys grant coarse scopes (an anon key can read, a service key can do anything) and business rules live in code: Go functions served over HTTP at /functions/v1/{ref}/{slug}, or attached to table writes as hooks in three phases:
+- before_insert/update/delete: in the write's transaction, before the row is written. Validate, reject with tidepool.Reject (nothing is written), or change w.New (e.g. fill read-only columns like prices and totals).
+- after_insert/update/delete: in the same transaction, after the row is written (w.New has its id). Write to other tables with ctx.DB (stock, audit rows): it all commits or rolls back together, and tidepool.Reject rolls back everything.
+- on_insert/update/delete: after commit, asynchronously, for side effects outside the database (emails, ctx.Fetch). Cannot reject.
+Writes a hook makes run that table's hooks too, up to 8 levels deep.
 
 Typical workflow:
-1. get_project and list_tables to see what exists.
-2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions).
-3. get_sdk_reference, then create_function with source and hooks (e.g. [{"table":"comments","event":"before_insert"}]).
+1. get_project and list_tables to see what exists; list_hooks to see which tables have which hooks.
+2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions; read_only columns can only be set by hooks).
+3. get_sdk_reference, then create_function with source (or a template) and hooks, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}].
 4. invoke_function to test it (an HTTP request or a fake write), get_function_logs to debug, update_function to fix.
 5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else.
 6. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.

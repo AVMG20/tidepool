@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { router, usePage } from '@inertiajs/vue3';
 import { ArrowRight, Database, GitFork, ListTree, Plus, Search, Table2, Terminal, Trash2 } from '@lucide/vue';
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { toast } from 'vue-sonner';
 import EmptyState from '@/components/EmptyState.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import StatCard from '@/components/StatCard.vue';
 import CreateIndexDialog from '@/components/database/CreateIndexDialog.vue';
 import TableSchemaCard from '@/components/database/TableSchemaCard.vue';
+import HooksByTable from '@/components/hooks/HooksByTable.vue';
+import { useHooks } from '@/components/hooks/useHooks';
 import { droppable, originLabel, relations } from '@/components/database/schema';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -23,6 +25,10 @@ const page = usePage<ProjectProps>();
 const projectRef = computed(() => page.props.project.ref);
 const api = useApi();
 const confirm = useConfirm();
+
+const hooks = useHooks();
+onMounted(() => void hooks.refresh());
+const hookTotal = computed(() => [...hooks.byTable.value.values()].reduce((n, list) => n + list.length, 0));
 
 const query = ref('');
 const tab = ref('tables');
@@ -118,6 +124,7 @@ async function focusTable(name: string) {
                         <TabsTrigger value="tables">Tables ({{ tables.length }})</TabsTrigger>
                         <TabsTrigger value="relations">Relations ({{ rels.length }})</TabsTrigger>
                         <TabsTrigger value="indexes">Indexes ({{ allIndexes.length }})</TabsTrigger>
+                        <TabsTrigger value="hooks">Hooks ({{ hookTotal }})</TabsTrigger>
                     </TabsList>
                     <div v-if="tab === 'tables'" class="relative w-full sm:w-64">
                         <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
@@ -137,6 +144,7 @@ async function focusTable(name: string) {
                             v-for="t in filtered"
                             :key="t.name"
                             :table="t"
+                            :hook-count="hooks.loaded.value ? hooks.countFor(t.name) : null"
                             @create-index="createIndex"
                             @drop-index="dropIndex"
                             @focus-table="focusTable"
@@ -236,6 +244,15 @@ async function focusTable(name: string) {
                     <p class="mt-2 text-xs text-muted-foreground">
                         Primary key and unique-constraint indexes are part of the table definition; change them by editing the column.
                     </p>
+                </TabsContent>
+
+                <TabsContent value="hooks" class="mt-0 flex flex-col gap-2">
+                    <p class="text-xs text-muted-foreground">
+                        Which tables run which Go hooks: <span class="text-foreground">before</span> the row is written,
+                        <span class="text-foreground">after</span> it in the same transaction, and
+                        <span class="text-foreground">on</span> commit, asynchronously. Click a table to manage its hooks.
+                    </p>
+                    <HooksByTable :tables="tables.map((t) => t.name)" />
                 </TabsContent>
             </Tabs>
         </template>

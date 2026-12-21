@@ -28,20 +28,24 @@ const (
 	HTTPTimeout = 10 * time.Second
 	HookTimeout = 2 * time.Second
 
-	cacheTTL    = 5 * time.Second
-	maxUses     = 1000
-	maxIdle     = 4
-	idleExpiry  = 10 * time.Minute
-	keepLogs    = 500
-	afterWorker = 8
+	cacheTTL     = 5 * time.Second
+	maxUses      = 1000
+	maxIdle      = 4
+	idleExpiry   = 10 * time.Minute
+	keepLogs     = 500
+	asyncWorkers = 8
 )
 
 // Runtime compiles and runs functions. It keeps compiled interpreters per
 // source and a short-lived cache of each project's functions and secrets.
 type Runtime struct {
-	turso *tursodb.Manager
-	fetch *http.Client
-	after <-chan tursodb.Change
+	turso   *tursodb.Manager
+	fetch   *http.Client
+	changes <-chan tursodb.Change
+
+	// CheckStorage, when set, refuses function writes once the project's
+	// owner has used up their storage quota.
+	CheckStorage func(ctx context.Context, project *models.Project) error
 
 	mu       sync.Mutex
 	pools    map[string]*pool
@@ -61,12 +65,14 @@ type projectState struct {
 	loaded    time.Time
 }
 
-func NewRuntime(turso *tursodb.Manager) *Runtime {
-	after, _ := turso.Bus.Subscribe("")
+// NewRuntime runs functions against turso's databases; fetch is the client
+// behind ctx.Fetch.
+func NewRuntime(turso *tursodb.Manager, fetch *http.Client) *Runtime {
+	changes, _ := turso.Bus.Subscribe("")
 	return &Runtime{
 		turso:    turso,
-		fetch:    &http.Client{Timeout: HTTPTimeout},
-		after:    after,
+		fetch:    fetch,
+		changes:  changes,
 		pools:    map[string]*pool{},
 		projects: map[string]*projectState{},
 	}
@@ -121,9 +127,13 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 	}
 
 	actor := tursodb.Actor{Role: models.RoleService, UserID: inv.user.ID, Claims: inv.user.Claims, Source: "function"}
+	var quota func() error
+	if rt.CheckStorage != nil {
+		quota = func() error { return rt.CheckStorage(ctx, &inv.state.project) }
+	}
 	c := tidepool.NewContext(tidepool.Options{
 		Ctx:      ctx,
-		DB:       tidepool.NewDB(ctx, pdb, inv.tx, actor),
+		DB:       tidepool.NewDB(ctx, pdb, inv.tx, actor, quota),
 		User:     inv.user,
 		Project:  inv.state.project.Ref,
 		Function: inv.fn.Slug,
