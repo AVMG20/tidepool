@@ -69,7 +69,7 @@ async function submit() {
                     project{{ user.projects === 1 ? '' : 's' }}.
                 </DialogDescription>
             </DialogHeader>
-            <form class="flex flex-col gap-4" @submit.prevent="submit">
+            <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
                 <Field label="Storage quota (GB)" for="limit-quota" hint="Database files plus stored objects." :error="errors.quota_bytes">
                     <Input id="limit-quota" v-model="form.quotaGB" type="number" min="0" step="0.5" :disabled="form.quotaDefault" />
                     <label class="flex items-center gap-2 text-xs text-muted-foreground">

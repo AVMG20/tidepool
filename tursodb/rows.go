@@ -41,6 +41,9 @@ type Hook func(ctx context.Context, w *Write) error
 type RejectedError struct {
 	Message string
 	Status  int
+	// Function and Event name the hook that rejected the write, when one did.
+	Function string
+	Event    string
 }
 
 func (e *RejectedError) Error() string { return e.Message }
@@ -124,7 +127,13 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	if n := q.Nearest; n != nil {
 		c := t.Column(n.Column)
 		if c == nil || c.Kind != KindVector || visible(t, q.Actor, n.Column) != nil {
-			return nil, 0, fmt.Errorf("%w: %q is not a vector column on %s", ErrInvalid, n.Column, table)
+			var vectors []string
+			for _, c := range t.Columns {
+				if c.Kind == KindVector && visible(t, q.Actor, c.Name) == nil {
+					vectors = append(vectors, c.Name)
+				}
+			}
+			return nil, 0, fmt.Errorf("%w: %q is not a vector column on %s%s", ErrInvalid, n.Column, table, suggest(n.Column, vectors, "vector columns"))
 		}
 		fn := map[string]string{"": "vector_distance_cos", "cosine": "vector_distance_cos", "l2": "vector_distance_l2", "dot": "vector_distance_dot"}[strings.ToLower(n.Metric)]
 		if fn == "" {
@@ -140,7 +149,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	}
 	for _, o := range q.Order {
 		if t.Column(o.Column) == nil || visible(t, q.Actor, o.Column) != nil {
-			return nil, 0, fmt.Errorf("%w: cannot order by unknown column %q", ErrInvalid, o.Column)
+			return nil, 0, fmt.Errorf("%w: cannot order by unknown column %q%s", ErrInvalid, o.Column, suggest(o.Column, t.columnNames(q.Actor), "columns"))
 		}
 		dir := "ASC"
 		if o.Desc {
@@ -464,7 +473,7 @@ func runHooks(ctx context.Context, hooks []Hook, w *Write) error {
 func unknownColumns(t *Table, rec map[string]any) error {
 	for k := range rec {
 		if t.Column(k) == nil {
-			return fmt.Errorf("%w: column %q does not exist on %s", ErrInvalid, k, t.Name)
+			return fmt.Errorf("%w: column %q does not exist on %s%s", ErrInvalid, k, t.Name, suggest(k, t.columnNames(Actor{Role: "anon"}), "columns"))
 		}
 	}
 	return nil
@@ -480,7 +489,7 @@ func whereSQL(t *Table, actor Actor, filters []Filter) (string, []any, error) {
 	for _, f := range filters {
 		c := t.Column(f.Column)
 		if c == nil || visible(t, actor, f.Column) != nil {
-			return "", nil, fmt.Errorf("%w: cannot filter on unknown column %q", ErrInvalid, f.Column)
+			return "", nil, fmt.Errorf("%w: cannot filter on unknown column %q%s", ErrInvalid, f.Column, suggest(f.Column, t.columnNames(actor), "columns"))
 		}
 		op, negate := strings.CutPrefix(strings.ToLower(f.Op), "not.")
 		col := quote(c.Name)
@@ -535,7 +544,7 @@ func whereSQL(t *Table, actor Actor, filters []Filter) (string, []any, error) {
 			}
 			expr = col + " IN (" + strings.Join(marks, ", ") + ")"
 		default:
-			return "", nil, fmt.Errorf("%w: unknown filter operator %q", ErrInvalid, f.Op)
+			return "", nil, fmt.Errorf("%w: unknown filter operator %q (use eq, neq, gt, gte, lt, lte, like, ilike, is or in, optionally prefixed with not.)", ErrInvalid, f.Op)
 		}
 
 		if negate {

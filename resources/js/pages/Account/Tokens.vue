@@ -55,6 +55,11 @@ function openCreate() {
 }
 
 function submit() {
+    form.clearErrors();
+    if (!form.name.trim()) {
+        form.setError('name', 'Give the token a name, such as "Claude Code on my laptop".');
+        return;
+    }
     form.transform((data) => ({
         name: data.name,
         scopes: data.scopes,
@@ -180,7 +185,7 @@ function expired(t: Token) {
 
         <Dialog v-model:open="creating">
             <DialogContent class="sm:max-w-lg">
-                <form class="flex flex-col gap-5" @submit.prevent="submit">
+                <form novalidate class="flex flex-col gap-5" @submit.prevent="submit">
                     <DialogHeader>
                         <DialogTitle>New account token</DialogTitle>
                         <DialogDescription>Name it after where it will live, like “Claude Code laptop”.</DialogDescription>
@@ -200,7 +205,7 @@ function expired(t: Token) {
                     </Field>
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="creating = false">Cancel</Button>
-                        <Button type="submit" :disabled="form.processing || !form.name.trim()">
+                        <Button type="submit" :disabled="form.processing">
                             <Loader2 v-if="form.processing" class="animate-spin" />
                             Create token
                         </Button>

@@ -26,6 +26,10 @@ type TestInput struct {
 	Table string         `json:"table"`
 	New   map[string]any `json:"new"`
 	Old   map[string]any `json:"old"`
+
+	// User runs the test as someone else than the caller, such as an anon
+	// client or a signed-in end user: {role, id, email, claims}.
+	User *tidepool.User `json:"user"`
 }
 
 // TestReply is the outcome of an HTTP test run. Body is JSON when the
@@ -42,6 +46,18 @@ type TestReply struct {
 // Test runs fn once without publishing it, as the given caller. It returns a
 // TestReply for HTTP runs and a HookTest for hook runs.
 func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.Function, in TestInput, user tidepool.User) (any, error) {
+	if in.User != nil {
+		user = *in.User
+		if user.Role == "" {
+			user.Role = "authenticated"
+			if user.ID == "" {
+				user.Role = models.RoleAnon
+			}
+		}
+		if !slices.Contains([]string{models.RoleAnon, "authenticated", models.RoleService}, user.Role) {
+			return nil, fmt.Errorf("%w: user.role must be anon, authenticated or service", tursodb.ErrInvalid)
+		}
+	}
 	if in.Event != "" {
 		if !slices.Contains(Events, in.Event) {
 			return nil, fmt.Errorf("%w: event %q must be one of %v", tursodb.ErrInvalid, in.Event, Events)
@@ -55,7 +71,7 @@ func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.
 		if table == "" {
 			return nil, fmt.Errorf("%w: table is required to test a hook", tursodb.ErrInvalid)
 		}
-		return rt.TestHook(ctx, project, fn, in.Event, table, in.New, in.Old)
+		return rt.TestHook(ctx, project, fn, in.Event, table, in.New, in.Old, user)
 	}
 
 	body := []byte(in.Body)

@@ -85,16 +85,16 @@ useStatusToast();
                     <Link href="/projects" class="hidden truncate px-1 hover:text-foreground sm:inline">Projects</Link>
                     <span class="hidden text-subtle-foreground sm:inline" aria-hidden="true">/</span>
                     <ProjectSwitcher :project="project" :projects="projects" />
-                    <span class="text-subtle-foreground" aria-hidden="true">/</span>
-                    <span class="truncate px-1 text-foreground">{{ title }}</span>
+                    <span class="hidden text-subtle-foreground sm:inline" aria-hidden="true">/</span>
+                    <span class="hidden truncate px-1 text-foreground sm:inline">{{ title }}</span>
                 </nav>
-                <div class="ml-auto flex items-center gap-1.5">
+                <div class="ml-auto flex shrink-0 items-center gap-1">
                     <slot name="actions" />
                     <ConnectDialog :project="project" />
                     <Button variant="ghost" size="icon-sm" as-child class="hidden sm:inline-flex">
                         <Link href="/docs" aria-label="Documentation"><BookOpen /></Link>
                     </Button>
-                    <ThemeToggle />
+                    <div class="hidden sm:flex"><ThemeToggle /></div>
                     <UserMenu />
                 </div>
             </header>

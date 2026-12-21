@@ -5,8 +5,8 @@ import JsonView from '@/components/JsonView.vue';
 import { cn } from '@/lib/utils';
 import { changedKeys, TYPE_TONE, type StreamEntry } from './stream';
 
-const props = defineProps<{ entry: StreamEntry }>();
-const open = ref(false);
+const props = defineProps<{ entry: StreamEntry; defaultOpen?: boolean }>();
+const open = ref(!!props.defaultOpen && props.entry.kind !== 'system');
 
 const label = computed(() => {
     const e = props.entry;
@@ -26,7 +26,10 @@ const summary = computed(() => {
             return keys.length ? `changed ${keys.join(', ')}` : 'no column changed';
         }
         if (e.change.type === 'SCHEMA') return 'schema changed';
-        return id !== undefined ? `id ${String(id)}` : '';
+        if (!rec) return `${e.change.count} row${e.change.count === 1 ? '' : 's'} (raw SQL, no record)`;
+        // A compact one-line preview of the payload; click the row for the full JSON.
+        const json = JSON.stringify(rec);
+        return `${id !== undefined ? `id ${String(id)} · ` : ''}${json.length > 160 ? json.slice(0, 160) + '…' : json}`;
     }
     if (e.kind === 'broadcast') return `${e.direction === 'out' ? 'sent' : 'received'} “${e.message.event}” on ${e.message.channel}`;
     if (e.kind === 'presence') return `${e.members.length} present on ${e.channel}`;
@@ -58,7 +61,7 @@ const changed = computed(() => (props.entry.kind === 'change' && props.entry.cha
                 {{ label }}
             </span>
             <span v-if="entry.kind === 'change'" class="shrink-0 text-foreground">{{ entry.change.table }}</span>
-            <span class="min-w-0 flex-1 truncate font-sans text-muted-foreground">{{ summary }}</span>
+            <span :class="cn('min-w-0 flex-1 truncate text-muted-foreground', entry.kind !== 'change' && 'font-sans')">{{ summary }}</span>
             <span v-if="entry.kind === 'change'" class="hidden shrink-0 text-subtle-foreground sm:inline">{{ entry.change.source }}</span>
         </button>
         <div v-if="open && expandable" class="flex flex-col gap-3 border-t bg-surface px-3 py-3 pl-9">

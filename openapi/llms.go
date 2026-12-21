@@ -1,10 +1,13 @@
 package openapi
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
 	"strings"
+
+	"go.laravel.com/model"
 
 	"app/functions"
 	"app/models"
@@ -41,6 +44,10 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("")
 	w("Send `Authorization: Bearer <key>` (or an `apikey` header). The anon key (`tp_anon_...`) is publishable and can read data and use realtime. Service keys (`tp_sk_...`) hold all scopes and must stay on servers. An end user's JWT (from `/auth/v1/%s/token`) can read, write and use realtime; hooks decide what they may do. Scopes: data:read, data:write, schema:write, sql, functions:write, webhooks:write, realtime, auth:admin.", ref)
 	w("")
+	if anon, err := model.Query[models.Token]().WhereEq("project_id", project.ID).WhereEq("role", models.RoleAnon).WhereNotNull("plaintext").OrderBy("id").First(ctx); err == nil && anon.Plaintext != nil {
+		w("Anon key (safe to ship in a browser or app): `%s`", *anon.Plaintext)
+		w("")
+	}
 
 	w("## Tables")
 	w("")
@@ -76,6 +83,7 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("- `POST` an object or an array: returns the inserted rows (201). `PATCH` with filters and an object: returns updated rows. `DELETE` with filters: returns deleted rows.")
 	w("- `GET /rest/v1/%s/{table}/nearest?column=embedding&vector=[...]&k=10&metric=cosine`: vector search, rows get `_distance`.", ref)
 	w("- Errors: `{\"error\": {\"code\", \"message\"}}`. A hook that rejects a write returns its own status and message.")
+	w("- Foreign keys (the → columns above) are enforced: a write that points at a missing row, or a delete of a row that others still reference (unless they cascade or set null), answers 400 `foreign_key_violation`.")
 	w("- Column access: clients (the anon key and end users) never see `hidden` columns and get 400 when they select, filter or order on one; they can't set `read_only` columns (400 `read_only_column`), which before hooks and the service role fill in instead.")
 	w("- Timestamps: a datetime column with default `created()` is set on insert; one with `updated()` is set on insert and refreshed on every REST, MCP or function update (not by raw SQL). Clients can't set either. `timestamps: true` on a new table adds `created_at` and `updated_at`.")
 	w("- Validation: columns may carry Laravel-style rules (`required`, `max:120`, `email`, `in:a,b`, `unique`, `exists:table,column`, ...), checked on every insert and update after before hooks. A failing write answers 422 `{\"error\": {\"code\": \"validation_failed\", \"message\", \"fields\": {\"title\": [\"The title field is required.\"]}, \"row\"?}}` (`row` is the index in a bulk insert).")
@@ -83,7 +91,7 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 
 	w("## Auth")
 	w("")
-	w("`POST /auth/v1/%s/signup {email, password, data?}` and `POST /auth/v1/%s/token {email, password}` return `{access_token, token_type, expires_in, user}`; `GET /auth/v1/%s/user` with the JWT returns the user.", ref, ref, ref)
+	w("`POST /auth/v1/%s/signup {email, password, data?}` and `POST /auth/v1/%s/token {email, password}` return `{access_token, token_type, expires_in, user}`; `GET /auth/v1/%s/user` with the JWT returns the user. Send the anon key (`apikey` header) with signup and token. Then call REST, storage and functions with `Authorization: Bearer <access_token>`.", ref, ref, ref)
 	w("")
 
 	w("## Storage")
@@ -134,22 +142,28 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("")
 	w("Writes run hooks in three phases: `before_*` (in the transaction, before the row is written: validate, reject, fill columns), `after_*` (in the same transaction, after it is written: write other tables atomically or reject to roll back), `on_*` (after commit, asynchronously: emails and external calls). A rejected write answers with the hook's status and message and changes nothing.")
 	w("")
-	var hooked []string
+	type hook struct {
+		table, event, line string
+	}
+	var hooked []hook
 	for _, fn := range fns {
 		for _, h := range fn.Hooks.V {
 			line := fmt.Sprintf("- `%s` %s → `%s`", h.Table, h.Event, fn.Slug)
 			if !fn.Enabled {
 				line += " (disabled)"
 			}
-			hooked = append(hooked, line)
+			hooked = append(hooked, hook{h.Table, h.Event, line})
 		}
 	}
-	slices.Sort(hooked)
+	// By table, then in the order the hooks run.
+	slices.SortStableFunc(hooked, func(a, b hook) int {
+		return cmp.Or(strings.Compare(a.table, b.table), slices.Index(functions.Events, a.event)-slices.Index(functions.Events, b.event), strings.Compare(a.line, b.line))
+	})
 	if len(hooked) == 0 {
 		w("No hooks yet.")
 	}
-	for _, line := range hooked {
-		w("%s", line)
+	for _, h := range hooked {
+		w("%s", h.line)
 	}
 	w("")
 	w("Webhooks POST `{type, table, record, old_record, project, commit_timestamp}` with `X-Tidepool-Signature: sha256=<hex HMAC-SHA256 of the body with the webhook secret>`, `X-Tidepool-Event` and `X-Tidepool-Delivery`, retrying up to 3 times.")
@@ -199,8 +213,11 @@ func notes(c tursodb.Column) string {
 	if c.Hidden {
 		n = append(n, "hidden from clients")
 	}
-	if c.ReadOnly {
-		n = append(n, "read-only for clients (set by hooks)")
+	switch {
+	case c.ReadOnly && c.Auto != "":
+		n = append(n, "read-only for clients")
+	case c.ReadOnly:
+		n = append(n, "read-only for clients (set by hooks or the service role)")
 	}
 	if len(c.Rules) > 0 {
 		n = append(n, "rules `"+strings.Join(c.Rules, "|")+"`")

@@ -55,6 +55,10 @@ function setRole(role: unknown) {
 }
 
 async function submit() {
+    if (!form.name.trim()) {
+        error.value = 'Give the key a name, such as "Production server".';
+        return;
+    }
     if (!form.scopes.length) {
         error.value = 'Pick at least one scope.';
         return;
@@ -195,7 +199,7 @@ function expired(t: Token) {
 
         <Dialog v-model:open="creating">
             <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-xl">
-                <form class="flex flex-col gap-5" @submit.prevent="submit">
+                <form novalidate class="flex flex-col gap-5" @submit.prevent="submit">
                     <DialogHeader>
                         <DialogTitle>New project key</DialogTitle>
                         <DialogDescription>Give each server or agent its own key so you can revoke it on its own.</DialogDescription>
@@ -234,7 +238,7 @@ function expired(t: Token) {
                     <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="creating = false">Cancel</Button>
-                        <Button type="submit" :disabled="saving || !form.name.trim()">
+                        <Button type="submit" :disabled="saving">
                             <Loader2 v-if="saving" class="animate-spin" />
                             Create key
                         </Button>

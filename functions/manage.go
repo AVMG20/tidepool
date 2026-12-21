@@ -18,6 +18,8 @@ import (
 
 var (
 	slugPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	handlePattern = regexp.MustCompile(`(?m)^func\s+Handle\s*\(`)
+	hookPattern   = regexp.MustCompile(`(?m)^func\s+Hook\s*\(`)
 	secretPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 	// ErrConflict is returned when a slug is already taken.
@@ -68,6 +70,9 @@ func (rt *Runtime) Create(ctx context.Context, project *models.Project, in Input
 		fn.Source, fn.HTTP, fn.Hooks.V = t.Source, t.HTTP, t.Hooks
 	} else if in.Source == nil && in.HTTP != nil && !*in.HTTP {
 		fn.Source = hookTemplate
+	} else if in.Source != nil && in.HTTP == nil && hookPattern.MatchString(*in.Source) && !handlePattern.MatchString(*in.Source) {
+		// Source with only a Hook is a hook function: don't serve HTTP.
+		fn.HTTP = false
 	}
 	if err := apply(&fn, in); err != nil {
 		return fn, err

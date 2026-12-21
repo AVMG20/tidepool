@@ -123,7 +123,7 @@ function statusVariant(s: number) {
             You have unsaved changes. Test runs use the last saved version.
         </div>
 
-        <form class="flex flex-col gap-3" @submit.prevent="invoke">
+        <form novalidate class="flex flex-col gap-3" @submit.prevent="invoke">
             <div class="flex gap-2">
                 <Select v-model="method">
                     <SelectTrigger class="w-28 font-mono text-xs" aria-label="Method"><SelectValue /></SelectTrigger>

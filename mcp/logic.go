@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 
 	"app/functions"
 	"app/models"
@@ -31,7 +33,7 @@ func functionParams(slugDescription string) object {
 		"slug":        str(slugDescription),
 		"source":      str("Go source: package main, import \"tidepool\", with func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) for HTTP and/or func Hook(ctx *tidepool.Context, w *tidepool.Write) error for hooks. Call get_sdk_reference first."),
 		"description": str("What the function does."),
-		"http":        boolean("Serve Handle at /functions/v1/{ref}/{slug} (default true)."),
+		"http":        boolean("Serve Handle at /functions/v1/{ref}/{slug}. Defaults to true, except for a source that only has func Hook: pass false for a hook-only function."),
 		"public":      boolean("Allow calls without a key (default false)."),
 		"enabled":     boolean("Run the function (default true)."),
 		"hooks":       hooksParam,
@@ -152,7 +154,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "invoke_function",
-		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. To test the whole chain for real, use insert_rows.",
+		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. It runs as you (the service role) unless user says otherwise, e.g. {\"role\":\"anon\"} or {\"role\":\"authenticated\",\"id\":\"<user id>\"}. To test the whole chain for real, use insert_rows.",
 		params: object{
 			"slug":    str("The function's slug."),
 			"method":  str("HTTP method (default GET, or POST with a body)."),
@@ -164,6 +166,16 @@ var functionTools = []tool{
 			"table":   str("Table of the fake write (default: the table of the function's hook for event)."),
 			"new":     anyObject("w.New of the fake write."),
 			"old":     anyObject("w.Old of the fake write."),
+			"user": object{
+				"type":        "object",
+				"description": "Who calls, as ctx.User (default: you, with role service).",
+				"properties": object{
+					"role":   object{"type": "string", "enum": []string{"anon", "authenticated", "service"}, "description": "Default authenticated with an id, else anon."},
+					"id":     str("End user id (see list_users)."),
+					"email":  str("End user email."),
+					"claims": anyObject("JWT claims."),
+				},
+			},
 		},
 		required: []string{"slug"},
 		scope:    models.ScopeFunctions,
@@ -171,6 +183,15 @@ var functionTools = []tool{
 			fn, err := c.function()
 			if err != nil {
 				return nil, err
+			}
+			for _, name := range []string{"query", "headers"} {
+				if m, ok := c.args[name].(map[string]any); ok {
+					for k, v := range m {
+						if _, isString := v.(string); !isString && v != nil {
+							m[k] = fmt.Sprint(v)
+						}
+					}
+				}
 			}
 			var in functions.TestInput
 			if err := c.decode(&in); err != nil {
@@ -308,7 +329,8 @@ var webhookTools = []tool{
 			if err := c.decode(&in); err != nil {
 				return nil, err
 			}
-			return webhooks.Create(c.ctx, c.project, in)
+			created, err := webhooks.Create(c.ctx, c.project, in)
+			return watched(c, created, err)
 		},
 	},
 	{
@@ -332,7 +354,8 @@ var webhookTools = []tool{
 			if err := c.decode(&in); err != nil {
 				return nil, err
 			}
-			return webhooks.Update(c.ctx, wh, in)
+			updated, err := webhooks.Update(c.ctx, wh, in)
+			return watched(c, updated, err)
 		},
 	},
 	{
@@ -434,10 +457,53 @@ func summary(c *call, fn models.Function) object {
 }
 
 // built reports a saved function, as an error when it does not build so the
-// agent sees it must fix the code.
+// agent sees it must fix the code, with warnings for hooks on tables that
+// don't exist (yet).
 func built(c *call, fn models.Function) (any, error) {
 	if fn.BuildError != nil {
 		return nil, fmt.Errorf("function %s was saved (version %d) but does not build, fix the source with update_function:\n%s", fn.Slug, fn.Version, *fn.BuildError)
 	}
-	return summary(c, fn), nil
+	out := summary(c, fn)
+	var warnings []string
+	for _, h := range fn.Hooks.V {
+		if c.missingTable(h.Table) {
+			warnings = append(warnings, fmt.Sprintf("hook %s on %s: there is no table %s yet, so it won't run until one is created", h.Event, h.Table, h.Table))
+		}
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	return out, nil
+}
+
+// missingTable reports whether table names no table (yet); "*" matches all.
+func (c *call) missingTable(table string) bool {
+	if table == "" || table == "*" {
+		return false
+	}
+	db, err := c.db()
+	if err != nil {
+		return false
+	}
+	names, err := db.TableNames(c.ctx)
+	return err == nil && !slices.Contains(names, table)
+}
+
+// watched adds a warning to a saved webhook that watches a missing table.
+func watched(c *call, wh any, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(wh)
+	if err != nil {
+		return nil, err
+	}
+	var out object
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	if table, _ := out["table"].(string); c.missingTable(table) {
+		out["warnings"] = []string{fmt.Sprintf("there is no table %s yet, so this webhook gets no events until one is created", table)}
+	}
+	return out, nil
 }

@@ -28,7 +28,10 @@ const nameError = ref<string | null>(null);
 const dirty = computed(() => name.value.trim() !== props.project.name && name.value.trim() !== '');
 
 async function rename() {
-    if (!dirty.value) return;
+    if (!dirty.value) {
+        nameError.value = name.value.trim() ? 'That is already the name.' : 'Enter a name.';
+        return;
+    }
     saving.value = true;
     nameError.value = null;
     const res = await apiRequest('PATCH', url.value, props.token, { name: name.value.trim() });
@@ -70,7 +73,7 @@ async function destroy() {
 
         <section aria-labelledby="general-heading" class="flex flex-col gap-3">
             <h2 id="general-heading" class="text-sm font-medium">General</h2>
-            <form class="flex flex-col gap-4 rounded-lg border bg-card p-4" @submit.prevent="rename">
+            <form novalidate class="flex flex-col gap-4 rounded-lg border bg-card p-4" @submit.prevent="rename">
                 <Field label="Project name" for="project-name" :error="nameError">
                     <div class="flex max-w-md gap-2">
                         <Input id="project-name" v-model="name" maxlength="64" required />

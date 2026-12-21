@@ -204,7 +204,7 @@ func (t *Table) HiddenColumns() []string {
 // exist.
 func visible(t *Table, actor Actor, column string) error {
 	if c := t.Column(column); c == nil || (c.Hidden && actor.IsClient()) {
-		return fmt.Errorf("%w: column %q does not exist on %s", ErrInvalid, column, t.Name)
+		return fmt.Errorf("%w: column %q does not exist on %s%s", ErrInvalid, column, t.Name, suggest(column, t.columnNames(actor), "columns"))
 	}
 	return nil
 }

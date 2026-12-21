@@ -75,6 +75,8 @@ func Response(err error) *web.Response {
 		return access.Deny(http.StatusNotFound, err.Error())
 	case errors.Is(err, tursodb.ErrInvalid):
 		return access.Deny(http.StatusBadRequest, err.Error())
+	case strings.Contains(err.Error(), "FOREIGN KEY constraint failed"):
+		return New(http.StatusBadRequest, "foreign_key_violation", "FOREIGN KEY constraint failed: a referenced row doesn't exist, or other rows still reference the row being deleted")
 	case strings.Contains(err.Error(), "UNIQUE constraint failed"):
 		return access.Deny(http.StatusConflict, err.Error())
 	}

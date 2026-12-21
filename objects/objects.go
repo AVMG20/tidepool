@@ -188,7 +188,7 @@ func (s *Store) Put(ctx context.Context, project *models.Project, b models.Bucke
 
 	typ := detectType(name, contentType, head)
 	if !allowed(b.AllowedMimeTypes.V, typ) {
-		return Object{}, fmt.Errorf("%w (%s)", ErrMimeType, typ)
+		return Object{}, fmt.Errorf("%w (%s; it allows %s)", ErrMimeType, typ, strings.Join(b.AllowedMimeTypes.V, ", "))
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return Object{}, err

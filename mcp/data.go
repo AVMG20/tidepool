@@ -16,8 +16,8 @@ var columnDef = object{
 		"name":        str("Column name: letters, digits and underscores."),
 		"type":        object{"type": "string", "enum": tursodb.Kinds, "description": "Column type. vector needs dimensions; json stores any JSON value; boolean is stored as 0/1."},
 		"dimensions":  integer("Number of dimensions, for vector columns (e.g. 1536)."),
-		"not_null":    boolean("Reject NULL values."),
-		"default":     str("Default value: a number, true/false, null, now() (datetime/date), uuid(), a plain string such as draft, or a parenthesized SQL expression such as (lower(hex(randomblob(4))))). For datetime/date columns, created() sets the time on insert and updated() sets it on insert and refreshes it on every update (not on raw SQL updates); both make the column read-only for clients."),
+		"not_null":    boolean("Reject NULL values. Adding a not_null column to a table that has rows needs a default."),
+		"default":     object{"type": []string{"string", "number", "boolean"}, "description": "Default value: a number, true/false, null, now() (datetime/date), uuid(), a plain string such as draft, or a parenthesized SQL expression such as (lower(hex(randomblob(4)))). For datetime/date columns, created() sets the time on insert and updated() sets it on insert and refreshes it on every update (not on raw SQL updates); both make the column read-only for clients."},
 		"primary_key": boolean("Make this the primary key. Without one, an integer id primary key is added."),
 		"unique":      boolean("Add a UNIQUE constraint."),
 		"hidden":      boolean("Never show this column to clients (anon key, end users): for internal fields. The service role, hooks and webhooks still see it."),
@@ -27,9 +27,9 @@ var columnDef = object{
 			"type":        "object",
 			"description": "A foreign key.",
 			"properties": object{
-				"table":     str("Referenced table."),
+				"table":     str("Referenced table. The foreign key is enforced: a value must match a row there (add the rule exists:<table>,id for a per-field 422 message instead of a 400 foreign_key_violation)."),
 				"column":    str("Referenced column (default id)."),
-				"on_delete": object{"type": "string", "enum": []string{"cascade", "set null", "restrict", "set default", "no action"}, "description": "What happens to this row when the referenced row is deleted (default no action)."},
+				"on_delete": object{"type": "string", "enum": []string{"cascade", "set null", "restrict", "set default", "no action"}, "description": "What happens to this row when the referenced row is deleted: cascade deletes it, set null clears the column, restrict and no action (the default) refuse the delete."},
 			},
 			"required": []string{"table"},
 		},
@@ -116,7 +116,7 @@ var schemaTools = []tool{
 	},
 	{
 		name:        "drop_table",
-		description: "Drop a table and all its rows. This cannot be undone.",
+		description: "Drop a table and all its rows. This cannot be undone. A table that other tables reference with a foreign key can't be dropped until those columns are dropped or changed.",
 		params:      object{"table": str("Table name.")},
 		required:    []string{"table"},
 		scope:       models.ScopeSchemaWrite,
@@ -349,7 +349,7 @@ var schemaTools = []tool{
 var rowTools = []tool{
 	{
 		name:        "select_rows",
-		description: "Read rows from a table with optional columns, filters, order, limit (default 100, max 1000) and offset. Set count to get the total number of matching rows.",
+		description: `Read rows from a table with optional columns, filters, order, limit (default 100, max 1000) and offset. Returns {"rows": [...]}, plus "total" (all matching rows) when count is set. Example: {"table":"orders","filters":[{"column":"status","op":"eq","value":"paid"}],"order":[{"column":"created_at","desc":true}],"limit":20}.`,
 		params: object{
 			"table":   str("Table name."),
 			"columns": stringList("Columns to return (default all)."),
@@ -377,7 +377,7 @@ var rowTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			out := object{"rows": rows}
+			out := object{"rows": orEmpty(rows)}
 			if q.Count {
 				out["total"] = total
 			}
@@ -386,8 +386,8 @@ var rowTools = []tool{
 	},
 	{
 		name:        "insert_rows",
-		description: "Insert rows into a table and return them as stored. Before-insert hooks run and may reject or change rows.",
-		params:      object{"table": str("Table name."), "rows": object{"type": "array", "items": anyObject("A row: column → value."), "description": "Rows to insert."}},
+		description: `Insert rows into a table. Returns {"rows": [...], "count": n} as stored, with ids and defaults. The write runs like any data write, in one transaction: before_insert hooks (may change or reject a row), validation rules, the insert, after_insert hooks; any failure rolls back every row. on_insert hooks, webhooks and realtime follow after commit. ` + trustedWrites,
+		params:      object{"table": str("Table name."), "rows": object{"type": "array", "items": anyObject("A row: column → value."), "description": `Rows to insert, e.g. [{"title":"Hello","done":false}]. Vectors are arrays of numbers, json columns take any JSON value.`}},
 		required:    []string{"table", "rows"},
 		scope:       models.ScopeDataWrite,
 		run: func(c *call) (any, error) {
@@ -402,12 +402,12 @@ var rowTools = []tool{
 			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
 				return nil, err
 			}
-			return db.Insert(c.ctx, table, rows, c.actor())
+			return written(db.Insert(c.ctx, table, rows, c.actor()))
 		},
 	},
 	{
 		name:        "update_rows",
-		description: "Set values on every row matching the filters (at least one filter is required) and return the updated rows.",
+		description: `Set values on every row matching the filters (at least one filter is required). Returns {"rows": [...], "count": n} with the updated rows (count 0 when nothing matched). before_update hooks, validation rules and after_update hooks run in one transaction; updated() timestamp columns are refreshed. ` + trustedWrites,
 		params:      object{"table": str("Table name."), "filters": filtersParam, "values": anyObject("Column → new value.")},
 		required:    []string{"table", "filters", "values"},
 		scope:       models.ScopeDataWrite,
@@ -427,12 +427,12 @@ var rowTools = []tool{
 			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
 				return nil, err
 			}
-			return db.Update(c.ctx, table, filters, values, c.actor())
+			return written(db.Update(c.ctx, table, filters, values, c.actor()))
 		},
 	},
 	{
 		name:        "delete_rows",
-		description: "Delete every row matching the filters (at least one filter is required) and return the deleted rows.",
+		description: `Delete every row matching the filters (at least one filter is required). Returns {"rows": [...], "count": n} with the deleted rows. before_delete and after_delete hooks run in the same transaction and may reject the delete.`,
 		params:      object{"table": str("Table name."), "filters": filtersParam},
 		required:    []string{"table", "filters"},
 		scope:       models.ScopeDataWrite,
@@ -445,12 +445,12 @@ var rowTools = []tool{
 			if err := c.arg("filters", &filters); err != nil {
 				return nil, err
 			}
-			return db.Delete(c.ctx, table, filters, c.actor())
+			return written(db.Delete(c.ctx, table, filters, c.actor()))
 		},
 	},
 	{
 		name:        "vector_search",
-		description: "Find the rows whose vector column is nearest to a vector. Rows come back nearest first with a _distance.",
+		description: `Find the rows whose vector column is nearest to a vector. Returns {"rows": [...]}, nearest first, each with a _distance (smaller is closer). Filters narrow the candidates first.`,
 		params: object{
 			"table":   str("Table name."),
 			"column":  str("The vector column."),
@@ -480,12 +480,15 @@ var rowTools = []tool{
 			}
 			q.Order, q.Offset, q.Nearest, q.Actor = nil, 0, &n, c.actor()
 			rows, _, err := db.Select(c.ctx, table, q)
-			return rows, err
+			if err != nil {
+				return nil, err
+			}
+			return object{"rows": orEmpty(rows)}, nil
 		},
 	},
 	{
 		name:        "execute_sql",
-		description: "Run SQL (SQLite dialect, Turso). Several statements separated by semicolons run in order on one connection and return one result each. params binds ? placeholders (single statement only). Raw SQL does not run hooks.",
+		description: `Run SQL (SQLite dialect, Turso). Several statements separated by semicolons run in order on one connection and return {"results": [{statement, columns, rows (arrays in column order), rows_affected, last_insert_id}]}, one per statement. params binds ? placeholders (single statement only). Raw SQL skips hooks, validation rules and read-only checks, and doesn't refresh updated() columns: use insert_rows/update_rows to go through them.`,
 		params:      object{"query": str("The SQL."), "params": object{"type": "array", "items": object{}, "description": "Values for ? placeholders."}},
 		required:    []string{"query"},
 		scope:       models.ScopeSQL,
@@ -520,6 +523,23 @@ var rowTools = []tool{
 			return object{"results": results}, nil
 		},
 	},
+}
+
+const trustedWrites = "MCP acts with the key's role: with an account token or a service key the write is trusted, so read_only columns may be set and hidden columns come back. To check what an app's users can do, call REST with the anon key or an end user's token from issue_user_token."
+
+// written is the result of a write: its rows and how many there are.
+func written(rows []map[string]any, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	return object{"rows": orEmpty(rows), "count": len(rows)}, nil
+}
+
+func orEmpty(rows []map[string]any) []map[string]any {
+	if rows == nil {
+		return []map[string]any{}
+	}
+	return rows
 }
 
 func (c *call) table() (*tursodb.DB, string, error) {

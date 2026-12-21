@@ -424,7 +424,7 @@ ${JSON.stringify({ type: 'ping' })}
                 </div>
                 <div class="min-h-0 flex-1 overflow-y-auto" aria-live="off">
                     <ul v-if="stream.length">
-                        <StreamRow v-for="e in stream" :key="e.id" :entry="e" />
+                        <StreamRow v-for="(e, i) in stream" :key="e.id" :entry="e" :default-open="i === 0 && stats.INSERT + stats.UPDATE + stats.DELETE <= 1" />
                     </ul>
                     <div v-else class="p-6">
                         <EmptyState

@@ -116,6 +116,10 @@ watch(createOpen, async (open) => {
 });
 
 async function create() {
+    if (!kind.value) {
+        createError.value = 'Choose an HTTP endpoint or a table hook first.';
+        return;
+    }
     if (!slugValid.value) {
         createError.value = 'Use 1-63 lowercase letters, digits, dashes or underscores, starting with a letter or digit.';
         return;
@@ -179,7 +183,14 @@ const savingSecret = ref(false);
 const secretNameValid = computed(() => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(secretName.value));
 
 async function saveSecret() {
-    if (!secretNameValid.value || !secretValue.value) return;
+    if (!secretNameValid.value) {
+        toast.error('Secret names use letters, digits and underscores', { description: 'For example STRIPE_KEY.' });
+        return;
+    }
+    if (!secretValue.value) {
+        toast.error('Enter a value for the secret');
+        return;
+    }
     savingSecret.value = true;
     const name = secretName.value;
     const res = await api.put<Secret>(`/secrets/${encodeURIComponent(name)}`, { value: secretValue.value });
@@ -333,7 +344,7 @@ async function deleteSecret(s: Secret) {
                         </div>
                     </div>
 
-                    <form class="flex flex-col gap-2" @submit.prevent="saveSecret">
+                    <form novalidate class="flex flex-col gap-2" @submit.prevent="saveSecret">
                         <div class="grid grid-cols-2 gap-2">
                             <Field label="Name" for="secret-name">
                                 <Input
@@ -365,7 +376,7 @@ async function deleteSecret(s: Secret) {
                             variant="outline"
                             size="sm"
                             class="self-end"
-                            :disabled="!secretNameValid || !secretValue || savingSecret"
+                            :disabled="savingSecret"
                         >
                             <Loader2 v-if="savingSecret" class="animate-spin" />
                             {{ secrets.some((s) => s.name === secretName) ? 'Update secret' : 'Add secret' }}
@@ -404,7 +415,7 @@ async function deleteSecret(s: Secret) {
         <!-- New function -->
         <Dialog v-model:open="createOpen">
             <DialogContent class="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
-                <form class="flex flex-col gap-4" @submit.prevent="create">
+                <form novalidate class="flex flex-col gap-4" @submit.prevent="create">
                     <DialogHeader>
                         <DialogTitle>New function</DialogTitle>
                         <DialogDescription>
@@ -537,7 +548,7 @@ async function deleteSecret(s: Secret) {
 
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="createOpen = false">Cancel</Button>
-                        <Button type="submit" :disabled="creating || !kind || !slug">
+                        <Button type="submit" :disabled="creating">
                             <Loader2 v-if="creating" class="animate-spin" /> Create and open editor
                         </Button>
                     </DialogFooter>

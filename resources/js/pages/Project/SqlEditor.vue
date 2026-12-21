@@ -126,7 +126,9 @@ const lastRun = ref<{ tabId: string; text: string; offset: number } | null>(null
 
 async function execute() {
     if (running.value) return;
-    const sel = editor.value?.selectionOrAll() ?? { text: active.value.sql, offset: 0, isSelection: false };
+    // Only the visible tab runs: a selection in its editor, else that tab's whole script.
+    const picked = editor.value?.selectionOrAll();
+    const sel = picked?.isSelection ? picked : { text: active.value.sql, offset: 0, isSelection: false };
     const text = sel.text;
     if (!text.trim()) {
         toast.info('Write a query first', { description: `Then press ${modKey}↵ to run it.` });
@@ -231,7 +233,10 @@ async function save(asNew = false) {
 
 async function submitSave() {
     const name = saveName.value.trim();
-    if (!name) return;
+    if (!name) {
+        toast.error('Give the query a name');
+        return;
+    }
     const tab = active.value;
     saving.value = true;
     const res = await api.post<SavedQuery>('/queries', { name, sql: tab.sql });
@@ -459,7 +464,7 @@ watch(activeId, () => nextTick(() => editor.value?.focus()));
 
         <Dialog v-model:open="saveOpen">
             <DialogContent class="sm:max-w-md">
-                <form class="flex flex-col gap-4" @submit.prevent="submitSave">
+                <form novalidate class="flex flex-col gap-4" @submit.prevent="submitSave">
                     <DialogHeader>
                         <DialogTitle>{{ saveAsNew ? 'Save as a new query' : 'Save query' }}</DialogTitle>
                         <DialogDescription>
@@ -471,7 +476,7 @@ watch(activeId, () => nextTick(() => editor.value?.focus()));
                     </Field>
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="saveOpen = false">Cancel</Button>
-                        <Button type="submit" :disabled="!saveName.trim() || saving">
+                        <Button type="submit" :disabled="saving">
                             <Loader2 v-if="saving" class="animate-spin" /> Save
                         </Button>
                     </DialogFooter>

@@ -10,14 +10,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/web"
 
 	"app/access"
+	"app/models"
 	"app/projects"
+	"app/tursodb"
 )
 
 const serverVersion = "0.1.0"
@@ -166,15 +170,21 @@ For plain validation, give columns Laravel-style rules instead of writing a hook
 
 Typical workflow:
 1. get_project and list_tables to see what exists; list_hooks to see which tables have which hooks.
-2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions; read_only columns can only be set by hooks).
+2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions; read_only columns can only be set by hooks). timestamps: true adds created_at and updated_at, kept up to date for you. references adds an enforced foreign key (on_delete cascade, set null or restrict).
 3. get_sdk_reference, then create_function with source (or a template) and hooks, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}].
 4. invoke_function to test it (an HTTP request or a fake write), get_function_logs to debug, update_function to fix.
-5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else.
-6. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.
+5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else (raw SQL skips hooks and rules).
+6. MCP calls with an account token or a service key are trusted (they may set read_only columns and see hidden ones). To check what an app's users get, create_user + issue_user_token and call the REST API (get_llms_txt has the URLs) with that token, or with the anon key from list_tokens.
+7. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.
 
-Tools return JSON. A failed call returns isError with a message that says what to fix.`
+Tools return JSON: row tools return {"rows": [...]} (writes add "count"). A failed call returns isError with a message that says what to fix; unknown arguments are refused, not ignored.`
 	if s.account() {
 		text += " This endpoint is account-wide: call list_projects (or create_project) and pass the project's ref as the project argument of every project tool."
+	} else {
+		text += fmt.Sprintf(" This endpoint works on project %s (no project argument needed).", s.principal.Project.Ref)
+		if s.principal.Token != nil && s.principal.Token.Kind == models.TokenProject {
+			text += fmt.Sprintf(" This key is a %s key with the scopes %s; tools that need another scope fail with a message naming it.", s.principal.Token.Role, scopeList(s.principal))
+		}
 	}
 	return text
 }
@@ -229,7 +239,21 @@ func (s session) list() []map[string]any {
 		if len(required) > 0 {
 			schema["required"] = required
 		}
-		out = append(out, map[string]any{"name": t.name, "description": t.description, "inputSchema": schema})
+		out = append(out, map[string]any{"name": t.name, "description": t.description, "inputSchema": schema, "annotations": annotations(t)})
+	}
+	return out
+}
+
+// annotations are MCP's hints on what a tool does to the project.
+func annotations(t tool) map[string]any {
+	readOnly := false
+	for _, prefix := range []string{"list_", "get_", "describe_", "select_", "read_", "vector_"} {
+		readOnly = readOnly || strings.HasPrefix(t.name, prefix)
+	}
+	out := map[string]any{"readOnlyHint": readOnly, "openWorldHint": t.name == "test_webhook" || t.name == "invoke_function"}
+	if !readOnly {
+		destructive := strings.HasPrefix(t.name, "drop_") || strings.HasPrefix(t.name, "delete_") || t.name == "execute_sql" || t.name == "alter_column" || t.name == "rotate_webhook_secret"
+		out["destructiveHint"] = destructive
 	}
 	return out
 }
@@ -246,6 +270,9 @@ func (s session) find(name string) (tool, bool) {
 func (s session) call(t tool, args map[string]any) map[string]any {
 	if args == nil {
 		args = map[string]any{}
+	}
+	if err := s.checkArgs(t, args); err != nil {
+		return failure(err)
 	}
 	c := &call{ctx: s.ctx, principal: s.principal, args: args}
 
@@ -274,20 +301,74 @@ func (s session) call(t tool, args map[string]any) map[string]any {
 	return success(value)
 }
 
+// checkArgs refuses arguments the tool doesn't take, so a misspelled filter
+// can't silently widen a query. On /mcp/{ref} a project argument is allowed
+// when it names the endpoint's own project.
+func (s session) checkArgs(t tool, args map[string]any) error {
+	var unknown []string
+	for name, v := range args {
+		if _, ok := t.params[name]; ok {
+			continue
+		}
+		if name == "project" && !t.account {
+			if s.account() {
+				continue
+			}
+			if ref, _ := v.(string); ref == s.principal.Project.Ref || v == nil {
+				delete(args, name)
+				continue
+			}
+			return fmt.Errorf("this endpoint works on project %s only; to use another project, connect to /mcp/<ref> with its key or to /mcp with an account token", s.principal.Project.Ref)
+		}
+		unknown = append(unknown, name)
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	valid := slices.Sorted(maps.Keys(t.params))
+	if s.account() && !t.account {
+		valid = append([]string{"project"}, valid...)
+	}
+	noun, takes := "argument", "no arguments"
+	if len(unknown) > 1 {
+		noun = "arguments"
+	}
+	if len(valid) > 0 {
+		takes = strings.Join(valid, ", ")
+	}
+	return fmt.Errorf("%s does not take the %s %s (it takes %s)", t.name, noun, strings.Join(quoteAll(unknown), ", "), takes)
+}
+
+func quoteAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = strconv.Quote(n)
+	}
+	return out
+}
+
 func allowed(p *access.Principal, scope string) error {
 	switch scope {
 	case "":
 		return nil
 	case scopeManage:
 		if !projects.CanManage(p) {
-			return errors.New("managing keys needs an account token or the dashboard; project tokens cannot")
+			return errors.New("this tool manages the project or its keys, which needs an account token (tp_pat_...) or the dashboard; project keys can't do it")
 		}
 		return nil
 	}
 	if !p.Can(scope) {
-		return fmt.Errorf("this token lacks the %s scope", scope)
+		return fmt.Errorf("this key lacks the %s scope (it has %s); use the project's service key, an account token, or a key created with create_token that includes %s", scope, scopeList(p), scope)
 	}
 	return nil
+}
+
+func scopeList(p *access.Principal) string {
+	if p.Token == nil || len(p.Token.Scopes.V) == 0 {
+		return "no scopes"
+	}
+	return strings.Join(p.Token.Scopes.V, ", ")
 }
 
 // scopeManage marks tools for keys, which only account tokens may manage.
@@ -306,5 +387,35 @@ func success(v any) map[string]any {
 }
 
 func failure(err error) map[string]any {
-	return map[string]any{"content": []map[string]any{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": "Error: " + explain(err)}}, "isError": true}
+}
+
+// explain adds what an agent needs to fix a failed call: the fields of a
+// validation error, and which hook rejected a write.
+func explain(err error) string {
+	msg := err.Error()
+	var invalid *tursodb.ValidationError
+	if errors.As(err, &invalid) {
+		fields, _ := json.Marshal(invalid.Fields)
+		msg = "validation_failed: " + msg + "\nfields: " + string(fields)
+		if invalid.Row >= 0 {
+			msg += fmt.Sprintf("\nrow: %d (the index of the failing row; nothing was inserted)", invalid.Row)
+		}
+		return msg
+	}
+	if rejected, ok := tursodb.IsRejected(err); ok && rejected.Function != "" {
+		status := rejected.Status
+		if status == 0 {
+			status = 422
+		}
+		return fmt.Sprintf("%s (rejected with status %d by the %s hook of function %s; nothing was written. get_function_logs shows its logs)", msg, status, rejected.Event, rejected.Function)
+	}
+	var readOnly *tursodb.ReadOnlyError
+	if errors.As(err, &readOnly) {
+		return msg + " (this key acts as a client; use the service key or an account token to set it, or fill it in a before hook)"
+	}
+	if strings.Contains(msg, "FOREIGN KEY constraint failed") {
+		return msg + " (a referenced row doesn't exist, or other rows still reference the row you delete; describe_table shows the references)"
+	}
+	return msg
 }

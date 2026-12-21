@@ -114,7 +114,7 @@ async function submit() {
 <template>
     <Dialog v-model:open="open">
         <DialogContent class="max-h-[92vh] overflow-x-hidden overflow-y-auto grid-cols-[minmax(0,1fr)] sm:max-w-4xl [&>*]:min-w-0">
-            <form class="flex flex-col gap-4" @submit.prevent="submit">
+            <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
                 <DialogHeader>
                     <DialogTitle>Add a hook to {{ tableLabel }}</DialogTitle>
                     <DialogDescription>
@@ -226,7 +226,7 @@ async function submit() {
 
                 <DialogFooter>
                     <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-                    <Button type="submit" :disabled="busy || (mode === 'new' ? !slug : !existing)">
+                    <Button type="submit" :disabled="busy">
                         <Loader2 v-if="busy" class="animate-spin" />
                         <Code2 v-else-if="mode === 'new'" />
                         {{ mode === 'new' ? 'Create and open editor' : 'Attach hook' }}

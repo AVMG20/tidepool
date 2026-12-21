@@ -38,7 +38,7 @@ function accept() {
 <template>
     <AlertDialog v-model:open="confirmState.open">
         <AlertDialogContent class="bg-surface sm:max-w-md">
-            <form class="contents" @submit.prevent="accept">
+            <form novalidate class="contents" @submit.prevent="accept">
                 <AlertDialogHeader>
                     <AlertDialogTitle>{{ confirmState.options.title }}</AlertDialogTitle>
                     <AlertDialogDescription v-if="confirmState.options.description">

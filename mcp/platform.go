@@ -159,7 +159,7 @@ var platformTools = []tool{
 	},
 	{
 		name:        "create_user",
-		description: "Create an end user with an email and password (6-72 characters) and optional data. They can then sign in at POST /auth/v1/{ref}/token.",
+		description: "Create an end user with an email and password (6-72 characters) and optional data. They can then sign in at POST /auth/v1/{ref}/token; issue_user_token gives you a session for them right away.",
 		params:      object{"email": str("Email address."), "password": str("Password."), "data": anyObject("Extra user data.")},
 		required:    []string{"email", "password"},
 		scope:       models.ScopeAuthAdmin,
@@ -173,6 +173,31 @@ var platformTools = []tool{
 				return nil, err
 			}
 			return endusers.Create(c.ctx, db, in)
+		},
+	},
+	{
+		name:        "issue_user_token",
+		description: `Sign in as an end user without their password and return their session {access_token, token_type, expires_in, user}, the same as POST /auth/v1/{ref}/token. Use the access_token as "Authorization: Bearer <token>" on REST, storage and functions to test what a signed-in user can do (role authenticated: hidden and read_only columns apply, hooks see ctx.User.ID). Pass id or email.`,
+		params:      object{"id": str("The user's id."), "email": str("Or the user's email address.")},
+		scope:       models.ScopeAuthAdmin,
+		run: func(c *call) (any, error) {
+			db, err := c.db()
+			if err != nil {
+				return nil, err
+			}
+			var user endusers.User
+			switch {
+			case c.optStr("id") != "":
+				user, err = endusers.Find(c.ctx, db, c.optStr("id"))
+			case c.optStr("email") != "":
+				user, err = endusers.FindByEmail(c.ctx, db, c.optStr("email"))
+			default:
+				return nil, fmt.Errorf("pass the user's id or email (see list_users, or create_user first)")
+			}
+			if err != nil {
+				return nil, err
+			}
+			return endusers.Issue(c.project, user)
 		},
 	},
 	{
@@ -317,7 +342,7 @@ var platformTools = []tool{
 			store := services.From(c.ctx).Objects
 			b, err := store.Bucket(c.ctx, c.project, bucket)
 			if err != nil {
-				return nil, fmt.Errorf("bucket %q: %w (see list_buckets or create_bucket)", bucket, err)
+				return nil, fmt.Errorf("%w (see list_buckets or create_bucket)", err)
 			}
 			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
 				return nil, err
@@ -442,7 +467,7 @@ var platformTools = []tool{
 func (c *call) readableBucket(name string) (models.Bucket, error) {
 	b, err := services.From(c.ctx).Objects.Bucket(c.ctx, c.project, name)
 	if err != nil {
-		return b, fmt.Errorf("bucket %q: %w (see list_buckets or create_bucket)", name, err)
+		return b, fmt.Errorf("%w (see list_buckets or create_bucket)", err)
 	}
 	if !objects.CanRead(c.principal, b) {
 		return b, fmt.Errorf("bucket %q is private: the anon key can only read public buckets", name)

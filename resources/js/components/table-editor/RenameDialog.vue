@@ -47,7 +47,7 @@ async function onSubmit() {
 <template>
     <Dialog v-model:open="open">
         <DialogContent class="sm:max-w-md">
-            <form class="flex flex-col gap-4" @submit.prevent="onSubmit">
+            <form novalidate class="flex flex-col gap-4" @submit.prevent="onSubmit">
                 <DialogHeader>
                     <DialogTitle>{{ title }}</DialogTitle>
                     <DialogDescription v-if="description">{{ description }}</DialogDescription>

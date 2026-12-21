@@ -3,8 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"regexp"
+	"strings"
 
 	"app/access"
 	"app/models"
@@ -96,10 +100,7 @@ func (c *call) decode(v any) error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("invalid arguments: %v", err)
-	}
-	return nil
+	return argError("", json.Unmarshal(b, v))
 }
 
 // arg decodes one argument into v.
@@ -112,10 +113,69 @@ func (c *call) arg(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("argument %q: %v", name, err)
+	return argError(name, json.Unmarshal(b, v))
+}
+
+// argError turns a JSON decoding error into one that names the argument
+// and the type it needs, e.g. `columns[2].unique must be a boolean, not a
+// string`.
+func argError(name string, err error) error {
+	if err == nil || errors.Is(err, tursodb.ErrInvalid) {
+		return err
 	}
-	return nil
+	var typ *json.UnmarshalTypeError
+	if !errors.As(err, &typ) {
+		return fmt.Errorf("invalid arguments: %v", err)
+	}
+	path := typ.Field
+	if name != "" {
+		path = strings.TrimSuffix(name+"."+path, ".")
+	}
+	path = indexPath.ReplaceAllString(path, "[$1]")
+	if path == "" {
+		path = "the arguments"
+	}
+	return fmt.Errorf("%s must be %s, not %s", path, jsonType(typ.Type), article(typ.Value))
+}
+
+var indexPath = regexp.MustCompile(`\.(\d+)`)
+
+func jsonType(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Pointer:
+		return jsonType(t.Elem())
+	case reflect.String:
+		return "a string"
+	case reflect.Bool:
+		return "a boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "an integer"
+	case reflect.Float32, reflect.Float64:
+		return "a number"
+	case reflect.Slice, reflect.Array:
+		return "an array"
+	case reflect.Map, reflect.Struct:
+		return "an object"
+	}
+	return "a " + t.String()
+}
+
+// article names the JSON value decoding got ("string", "bool", "number 1.5").
+func article(value string) string {
+	kind, literal, _ := strings.Cut(value, " ")
+	switch kind {
+	case "":
+		return "that"
+	case "bool":
+		return "a boolean"
+	case "array", "object":
+		return "an " + kind
+	case "number":
+		if literal != "" {
+			return "the number " + literal
+		}
+	}
+	return "a " + kind
 }
 
 func str(description string) object {

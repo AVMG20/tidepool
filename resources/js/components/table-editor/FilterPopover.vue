@@ -45,7 +45,7 @@ const placeholderFor = (f: FilterRule) =>
             </Button>
         </PopoverTrigger>
         <PopoverContent align="start" class="w-[34rem] max-w-[95vw] p-0">
-            <form @submit.prevent="apply">
+            <form novalidate @submit.prevent="apply">
                 <div class="flex flex-col gap-2 p-3">
                     <p v-if="!draft.length" class="text-xs text-muted-foreground">No filters. Every row is shown.</p>
                     <div v-for="(f, i) in draft" :key="f.id" class="flex items-center gap-1.5">

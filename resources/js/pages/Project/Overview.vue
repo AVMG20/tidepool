@@ -115,7 +115,7 @@ const steps = computed(() => [
             </ol>
         </section>
 
-        <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
             <section aria-labelledby="tables-heading" class="flex flex-col gap-3">
                 <div class="flex items-center justify-between">
                     <h2 id="tables-heading" class="text-sm font-medium">Tables</h2>

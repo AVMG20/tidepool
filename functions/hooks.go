@@ -44,7 +44,7 @@ func (rt *Runtime) Write(ctx context.Context, w *tursodb.Write) error {
 		res := rt.invoke(ctx, invocation{state: state, fn: fn, trigger: event, entry: entryHook, timeout: HookTimeout, user: write.User, tx: w.Tx, write: write})
 		rt.record(ctx, fn, event, res, statusOf(res.Err, http.StatusOK))
 		if res.Err != nil {
-			return rejection(fn, res.Err)
+			return rejection(fn, event, res.Err)
 		}
 		if phase == "before" && w.Op != "delete" {
 			w.New = write.New
@@ -110,7 +110,7 @@ type HookTest struct {
 
 // TestHook runs fn's Hook for a fake write in a transaction that is rolled
 // back, so whatever the hook writes is discarded.
-func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn models.Function, event, table string, newRow, oldRow map[string]any) (HookTest, error) {
+func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn models.Function, event, table string, newRow, oldRow map[string]any, user tidepool.User) (HookTest, error) {
 	state, err := rt.state(ctx, project.Ref)
 	if err != nil {
 		return HookTest{}, err
@@ -125,7 +125,8 @@ func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn mod
 	} else if newRow == nil {
 		newRow = map[string]any{}
 	}
-	write := sdkWrite(phase, op, table, newRow, oldRow, tursodb.Actor{Role: models.RoleService, Source: "test"})
+	write := sdkWrite(phase, op, table, newRow, oldRow, tursodb.Actor{Role: user.Role, UserID: user.ID, Claims: user.Claims, Source: "test"})
+	write.User = user
 
 	var res Result
 	err = pdb.DryRun(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -160,12 +161,12 @@ func sdkWrite(phase, op, table string, newRow, oldRow map[string]any, actor turs
 	}
 }
 
-func rejection(fn models.Function, err error) error {
+func rejection(fn models.Function, event string, err error) error {
 	var e *tidepool.Error
 	if errors.As(err, &e) {
-		return &tursodb.RejectedError{Status: e.Status, Message: e.Message}
+		return &tursodb.RejectedError{Status: e.Status, Message: e.Message, Function: fn.Slug, Event: event}
 	}
-	return &tursodb.RejectedError{Status: http.StatusUnprocessableEntity, Message: fmt.Sprintf("hook %s: %v", fn.Slug, err)}
+	return &tursodb.RejectedError{Status: http.StatusUnprocessableEntity, Message: fmt.Sprintf("hook %s: %v", fn.Slug, err), Function: fn.Slug, Event: event}
 }
 
 func statusOf(err error, ok int) int {

@@ -478,7 +478,7 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
         <Popover v-model:open="popoverOpen">
             <PopoverAnchor :reference="popoverAnchor ?? undefined" />
             <PopoverContent v-if="editing && popoverColumn" align="start" class="w-[30rem] max-w-[92vw] p-0" @escape-key-down="cancelEdit">
-                <form class="flex flex-col" @submit.prevent="commit()">
+                <form novalidate class="flex flex-col" @submit.prevent="commit()">
                     <div class="flex items-center gap-2 border-b px-3 py-2">
                         <span class="font-mono text-xs">{{ popoverColumn.name }}</span>
                         <TypeBadge :column="popoverColumn" />

@@ -62,7 +62,7 @@ function restoreFocus(e: Event) {
 <template>
     <Dialog v-model:open="open">
         <DialogTrigger as-child>
-            <Button ref="trigger" variant="outline" size="sm"><Plug /> Connect</Button>
+            <Button ref="trigger" variant="outline" size="sm" aria-label="Connect" class="max-sm:size-7 max-sm:px-0"><Plug /> <span class="hidden sm:inline">Connect</span></Button>
         </DialogTrigger>
         <DialogContent class="sm:max-w-2xl" @close-auto-focus="restoreFocus">
             <DialogHeader>

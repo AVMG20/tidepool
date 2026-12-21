@@ -120,7 +120,7 @@ const restFilter = computed(() =>
 <template>
     <Sheet v-model:open="open">
         <SheetContent class="w-full gap-0 sm:max-w-xl">
-            <form class="flex h-full min-h-0 flex-col" @submit.prevent="submit">
+            <form novalidate class="flex h-full min-h-0 flex-col" @submit.prevent="submit">
                 <SheetHeader class="border-b">
                     <SheetTitle>
                         {{ isInsert ? `Insert row into ${table.name}` : `${table.name} row` }}

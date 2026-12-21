@@ -92,10 +92,10 @@ func Check(source string, http, hooks bool) error {
 		return err
 	}
 	if http && !p.handle {
-		return errors.New("an HTTP function needs func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error)")
+		return errors.New("an HTTP function needs func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error); set http to false for a function that only runs hooks")
 	}
 	if hooks && !p.hook {
-		return errors.New("a function with hooks needs func Hook(ctx *tidepool.Context, w *tidepool.Write) error")
+		return errors.New("a function with hooks needs func Hook(ctx *tidepool.Context, w *tidepool.Write) error; remove its hooks for an HTTP-only function")
 	}
 	return nil
 }

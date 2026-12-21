@@ -18,6 +18,11 @@ const open = defineModel<boolean>('open', { default: false });
 const form = useForm({ name: '' });
 
 function submit() {
+    form.clearErrors();
+    if (!form.name.trim()) {
+        form.setError('name', 'Give the project a name.');
+        return;
+    }
     form.post('/projects', {
         onSuccess: () => {
             open.value = false;
@@ -33,7 +38,7 @@ function submit() {
 <template>
     <Dialog v-model:open="open">
         <DialogContent class="sm:max-w-md">
-            <form class="flex flex-col gap-5" @submit.prevent="submit">
+            <form novalidate class="flex flex-col gap-5" @submit.prevent="submit">
                 <DialogHeader>
                     <DialogTitle>Create a new project</DialogTitle>
                     <DialogDescription>
@@ -54,7 +59,7 @@ function submit() {
                 </Field>
                 <DialogFooter>
                     <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-                    <Button type="submit" :disabled="form.processing || !form.name.trim()">
+                    <Button type="submit" :disabled="form.processing">
                         <Loader2 v-if="form.processing" class="animate-spin" />
                         Create project
                     </Button>

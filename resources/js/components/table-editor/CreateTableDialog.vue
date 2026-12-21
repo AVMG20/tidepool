@@ -102,7 +102,7 @@ async function submit() {
 <template>
     <Dialog v-model:open="open">
         <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
-            <form class="flex flex-col gap-5" @submit.prevent="submit">
+            <form novalidate class="flex flex-col gap-5" @submit.prevent="submit">
                 <DialogHeader>
                     <DialogTitle>Create a new table</DialogTitle>
                     <DialogDescription>
@@ -234,7 +234,7 @@ async function submit() {
 
                 <DialogFooter>
                     <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-                    <Button type="submit" :disabled="saving || !form.name">
+                    <Button type="submit" :disabled="saving">
                         <Loader2 v-if="saving" class="animate-spin" /> Create table
                     </Button>
                 </DialogFooter>

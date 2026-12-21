@@ -38,7 +38,7 @@ function apply() {
             </Button>
         </PopoverTrigger>
         <PopoverContent align="start" class="w-[24rem] max-w-[95vw] p-0">
-            <form @submit.prevent="apply">
+            <form novalidate @submit.prevent="apply">
                 <div class="flex flex-col gap-2 p-3">
                     <p v-if="!draft.length" class="text-xs text-muted-foreground">No sorting. Rows come back in storage order.</p>
                     <div v-for="(s, i) in draft" :key="i" class="flex items-center gap-1.5">

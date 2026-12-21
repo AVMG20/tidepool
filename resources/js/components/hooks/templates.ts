@@ -112,51 +112,65 @@ export function hookTemplate(table: string, event: HookEvent): string {
         case 'before_insert':
             return `package main
 
-import "tidepool"
+import (
+	"strings"
+
+	"tidepool"
+)
 
 // Hook runs before each insert into ${t}, inside the write's transaction.
 // Changes to w.New are saved; returning an error rejects the insert.
-//
-// Example for an orders table: check the quantity and snapshot the product's
-// current price onto the order. Adapt the column names to ${t}.
+// It only touches columns that are present, so it is safe on any table.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
-	qty, _ := w.New["quantity"].(float64) // JSON numbers arrive as float64
-	if qty < 1 {
-		return tidepool.Reject(422, "quantity must be at least 1")
+	// Trim a title and refuse an empty one (skipped when there is no title).
+	if title, ok := w.New["title"].(string); ok {
+		title = strings.TrimSpace(title)
+		if title == "" {
+			return tidepool.Reject(422, "title cannot be empty")
+		}
+		w.New["title"] = title
 	}
 
-	product, err := ctx.DB.First("SELECT price, active FROM products WHERE id = ?", w.New["product_id"])
-	if err != nil {
-		return err
-	}
-	if product == nil || product["active"] != int64(1) {
-		return tidepool.Reject(422, "this product is not for sale")
-	}
-
-	// Clients can't be trusted with prices: copy it from products.
-	// Make unit_price read-only for clients in the column settings.
-	w.New["unit_price"] = product["price"]
-	if ctx.User.ID != "" {
-		w.New["customer_id"] = ctx.User.ID
-	}
+	// Example for a webshop orders table: copy the product's current price
+	// onto the order, so clients can't choose their own price. Make
+	// unit_price read-only for clients in the column settings.
+	//
+	//	product, err := ctx.DB.First("SELECT price, active FROM products WHERE id = ?", w.New["product_id"])
+	//	if err != nil {
+	//		return err
+	//	}
+	//	if product == nil || product["active"] != int64(1) {
+	//		return tidepool.Reject(422, "this product is not for sale")
+	//	}
+	//	w.New["unit_price"] = product["price"]
 	return nil
 }
 `;
         case 'before_update':
             return `package main
 
-import "tidepool"
+import (
+	"fmt"
+
+	"tidepool"
+)
 
 // Hook runs before each update of ${t}, inside the write's transaction.
 // w.Old is the current row; w.New holds only the columns being changed.
+// It only checks columns that are present, so it is safe on any table.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
-	if customer, changing := w.New["customer_id"]; changing && customer != w.Old["customer_id"] {
-		return tidepool.Reject(403, "an order cannot move to another customer")
+	// A row keeps its owner (skipped when there is no user_id column).
+	// Values are compared as text: JSON numbers arrive as float64, stored ones as int64.
+	if owner, changing := w.New["user_id"]; changing && w.Old["user_id"] != nil &&
+		fmt.Sprint(owner) != fmt.Sprint(w.Old["user_id"]) {
+		return tidepool.Reject(403, "user_id cannot be changed")
 	}
-	// Only allow forward status changes, e.g. pending -> paid -> shipped.
-	if w.Old["status"] == "shipped" && w.New["status"] != nil && w.New["status"] != "shipped" {
-		return tidepool.Reject(409, "shipped orders cannot change status")
-	}
+
+	// Example for orders: shipped orders keep their status.
+	//
+	//	if w.Old["status"] == "shipped" && w.New["status"] != nil && w.New["status"] != "shipped" {
+	//		return tidepool.Reject(409, "shipped orders cannot change status")
+	//	}
 	return nil
 }
 `;
@@ -171,8 +185,9 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	if ctx.User.Role == "service" {
 		return nil // the dashboard and service keys may delete anything
 	}
-	if w.Old["status"] == "paid" || w.Old["status"] == "shipped" {
-		return tidepool.Reject(409, "paid orders cannot be deleted; refund them instead")
+	// Keep published rows (skipped when there is no status column).
+	if status, _ := w.Old["status"].(string); status == "published" {
+		return tidepool.Reject(409, "unpublish this row before deleting it")
 	}
 	return nil
 }
@@ -183,46 +198,51 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 import "tidepool"
 
 // Hook runs after each insert into ${t}, in the SAME transaction: the row is
-// written (w.New has its id) but not committed yet. Writes here commit or
-// roll back together with the insert; Reject rolls everything back.
-//
-// Example for an orders table: take the ordered quantity out of stock.
+// written (w.New has its id and defaults) but not committed yet. Writes made
+// here commit or roll back together with the insert; Reject undoes both.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
-	n, err := ctx.DB.Exec(
-		"UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
-		w.New["quantity"], w.New["product_id"], w.New["quantity"],
-	)
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return tidepool.Reject(409, "not enough stock")
-	}
-	ctx.Log("order", w.New["id"], "reserved", w.New["quantity"], "of product", w.New["product_id"])
+	ctx.Log("inserted into", w.Table, "id", w.New["id"])
+
+	// Example for a webshop orders table: take the quantity out of stock.
+	//
+	//	n, err := ctx.DB.Exec(
+	//		"UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
+	//		w.New["quantity"], w.New["product_id"], w.New["quantity"],
+	//	)
+	//	if err != nil {
+	//		return err
+	//	}
+	//	if n == 0 {
+	//		return tidepool.Reject(409, "not enough stock")
+	//	}
 	return nil
 }
 `;
         case 'after_update':
             return `package main
 
-import (
-	"encoding/json"
-
-	"tidepool"
-)
+import "tidepool"
 
 // Hook runs after each update of ${t}, in the SAME transaction. Use it to
-// keep other tables in step; a failure rolls the update back too.
-//
-// Example: record every change in an audit_log table
-// (table_name text, row_id text, changes json, actor text).
+// keep other tables in step; an error rolls the update back too.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
-	changes, _ := json.Marshal(w.New)
-	_, err := ctx.DB.Exec(
-		"INSERT INTO audit_log (table_name, row_id, changes, actor) VALUES (?, ?, ?, ?)",
-		w.Table, w.Old["id"], string(changes), ctx.User.ID,
-	)
-	return err
+	changed := []string{}
+	for column := range w.New {
+		changed = append(changed, column)
+	}
+	ctx.Log("updated", w.Table, "id", w.Old["id"], "columns", changed)
+
+	// Example: record every change in an audit_log table
+	// (table_name text, row_id text, changes json, actor text).
+	// Add "encoding/json" to the imports first.
+	//
+	//	changes, _ := json.Marshal(w.New)
+	//	_, err := ctx.DB.Exec(
+	//		"INSERT INTO audit_log (table_name, row_id, changes, actor) VALUES (?, ?, ?, ?)",
+	//		w.Table, w.Old["id"], string(changes), ctx.User.ID,
+	//	)
+	//	return err
+	return nil
 }
 `;
         case 'after_delete':
@@ -232,17 +252,17 @@ import "tidepool"
 
 // Hook runs after each delete from ${t}, in the SAME transaction. w.Old is
 // the deleted row.
-//
-// Example for an orders table: put the reserved stock back.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
-	if w.Old["status"] == "shipped" {
-		return nil
-	}
-	_, err := ctx.DB.Exec(
-		"UPDATE products SET stock = stock + ? WHERE id = ?",
-		w.Old["quantity"], w.Old["product_id"],
-	)
-	return err
+	ctx.Log("deleted from", w.Table, "id", w.Old["id"])
+
+	// Example for orders: put the reserved stock back.
+	//
+	//	_, err := ctx.DB.Exec(
+	//		"UPDATE products SET stock = stock + ? WHERE id = ?",
+	//		w.Old["quantity"], w.Old["product_id"],
+	//	)
+	//	return err
+	return nil
 }
 `;
         case 'on_insert':

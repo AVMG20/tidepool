@@ -44,6 +44,10 @@ function toggle(col: string, on: boolean | 'indeterminate') {
 }
 
 async function submit() {
+    if (!tableName.value) {
+        error.value = 'Pick a table.';
+        return;
+    }
     if (!columns.value.length) {
         error.value = 'Pick at least one column.';
         return;
@@ -69,7 +73,7 @@ async function submit() {
 <template>
     <Dialog v-model:open="open">
         <DialogContent class="sm:max-w-lg">
-            <form class="flex flex-col gap-4" @submit.prevent="submit">
+            <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
                 <DialogHeader>
                     <DialogTitle>Create index</DialogTitle>
                     <DialogDescription>
@@ -109,7 +113,7 @@ async function submit() {
                 <p v-if="error" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{{ error }}</p>
                 <DialogFooter>
                     <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-                    <Button type="submit" :disabled="saving || !tableName"><Loader2 v-if="saving" class="animate-spin" /> Create index</Button>
+                    <Button type="submit" :disabled="saving"><Loader2 v-if="saving" class="animate-spin" /> Create index</Button>
                 </DialogFooter>
             </form>
         </DialogContent>

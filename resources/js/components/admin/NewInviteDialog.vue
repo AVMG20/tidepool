@@ -76,7 +76,7 @@ async function submit() {
                 </DialogFooter>
             </div>
 
-            <form v-else class="flex flex-col gap-4" @submit.prevent="submit">
+            <form novalidate v-else class="flex flex-col gap-4" @submit.prevent="submit">
                 <Field label="Email" for="invite-email" optional hint="Lock the invite to one address." :error="errors.email">
                     <Input id="invite-email" v-model="form.email" type="email" placeholder="ada@example.com" autocomplete="off" />
                 </Field>

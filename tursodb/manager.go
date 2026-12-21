@@ -5,6 +5,7 @@ package tursodb
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +13,7 @@ import (
 	"regexp"
 	"sync"
 
-	_ "turso.tech/database/tursogo"
+	turso "turso.tech/database/tursogo"
 )
 
 var (
@@ -79,10 +80,11 @@ func (m *Manager) Open(ctx context.Context, ref string) (*DB, error) {
 		return nil, err
 	}
 
-	pool, err := sql.Open("turso", m.Path(ref))
+	connector, err := turso.NewConnector(m.Path(ref))
 	if err != nil {
 		return nil, err
 	}
+	pool := sql.OpenDB(foreignKeys{connector})
 	pool.SetMaxOpenConns(16)
 	pool.SetMaxIdleConns(4)
 
@@ -156,4 +158,26 @@ func (d *DB) Size() int64 {
 		}
 	}
 	return total
+}
+
+// foreignKeys turns on foreign key enforcement for every new connection,
+// since SQLite (and Turso) leave it off by default and it is a per-connection
+// setting.
+type foreignKeys struct{ driver.Connector }
+
+func (c foreignKeys) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	exec, ok := conn.(driver.ExecerContext)
+	if !ok {
+		conn.Close()
+		return nil, errors.New("tursodb: the driver cannot execute statements on a connection")
+	}
+	if _, err := exec.ExecContext(ctx, "PRAGMA foreign_keys = ON", nil); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("enable foreign keys: %w", err)
+	}
+	return conn, nil
 }

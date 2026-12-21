@@ -71,7 +71,7 @@ async function submit() {
 <template>
     <Dialog v-model:open="open">
         <DialogContent class="sm:max-w-md">
-            <form class="flex flex-col gap-5" @submit.prevent="submit">
+            <form novalidate class="flex flex-col gap-5" @submit.prevent="submit">
                 <DialogHeader>
                     <DialogTitle>New bucket</DialogTitle>
                     <DialogDescription>
@@ -105,7 +105,7 @@ async function submit() {
                 </div>
                 <DialogFooter>
                     <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-                    <Button type="submit" :disabled="busy || !name.trim()">
+                    <Button type="submit" :disabled="busy">
                         <Loader2 v-if="busy" class="animate-spin" /> Create bucket
                     </Button>
                 </DialogFooter>

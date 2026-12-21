@@ -41,7 +41,7 @@ func TestColumnRulesValidateRESTWrites(t *testing.T) {
 
 	m := &mcpClient{t: t, client: client, path: "/mcp/" + f.project.Ref, token: f.service}
 	m.ok("set_column_rules", map[string]any{"table": "products", "column": "title", "rules": []string{"required", "alpha"}})
-	if text, failed := m.call("insert_rows", map[string]any{"table": "products", "rows": []any{map[string]any{"title": "Lamp 2"}}}); !failed || text != "Error: The title field must only contain letters." {
+	if text, failed := m.call("insert_rows", map[string]any{"table": "products", "rows": []any{map[string]any{"title": "Lamp 2"}}}); !failed || text != "Error: validation_failed: The title field must only contain letters.\nfields: {\"title\":[\"The title field must only contain letters.\"]}" {
 		t.Fatalf("want a validation error, got %s", text)
 	}
 }

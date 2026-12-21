@@ -17,7 +17,7 @@ defineProps<{ project: Project; projects: ProjectSummary[] }>();
 <template>
     <DropdownMenu>
         <DropdownMenuTrigger
-            class="flex h-7 max-w-[14rem] items-center gap-1.5 rounded-md px-2 text-sm font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
+            class="flex h-7 max-w-[7.5rem] items-center gap-1.5 sm:max-w-[14rem] rounded-md px-2 text-sm font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
         >
             <span class="truncate">{{ project.name }}</span>
             <ChevronsUpDown class="size-3.5 shrink-0 text-muted-foreground" />

@@ -187,7 +187,7 @@ async function submit() {
 <template>
     <Sheet v-model:open="open">
         <SheetContent class="w-full gap-0 sm:max-w-md">
-            <form class="flex h-full flex-col" @submit.prevent="submit">
+            <form novalidate class="flex h-full flex-col" @submit.prevent="submit">
                 <SheetHeader class="border-b">
                     <SheetTitle>{{ editing ? `Edit column ${column?.name}` : `Add column to ${table.name}` }}</SheetTitle>
                     <SheetDescription>
@@ -337,7 +337,7 @@ async function submit() {
 
                 <SheetFooter class="flex-row justify-end border-t">
                     <Button type="button" variant="outline" @click="open = false">Cancel</Button>
-                    <Button type="submit" :disabled="saving || !form.name"><Loader2 v-if="saving" class="animate-spin" /> {{ editing ? 'Save column' : 'Add column' }}</Button>
+                    <Button type="submit" :disabled="saving"><Loader2 v-if="saving" class="animate-spin" /> {{ editing ? 'Save column' : 'Add column' }}</Button>
                 </SheetFooter>
             </form>
         </SheetContent>

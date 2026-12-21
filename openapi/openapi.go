@@ -33,9 +33,14 @@ func Document(ctx context.Context, project *models.Project) (map[string]any, err
 		"Error": object{
 			"type": "object",
 			"properties": object{"error": object{
-				"type":       "object",
-				"properties": object{"code": object{"type": "string"}, "message": object{"type": "string"}},
-				"required":   []string{"code", "message"},
+				"type": "object",
+				"properties": object{
+					"code":    object{"type": "string", "description": "e.g. validation_failed, read_only_column, rejected (by a hook), foreign_key_violation, not_found, forbidden."},
+					"message": object{"type": "string"},
+					"fields":  object{"type": "object", "description": "validation_failed: the messages per column.", "additionalProperties": object{"type": "array", "items": object{"type": "string"}}},
+					"row":     object{"type": "integer", "description": "validation_failed in a bulk insert: the index of the failing row."},
+				},
+				"required": []string{"code", "message"},
 			}},
 		},
 		"User": object{

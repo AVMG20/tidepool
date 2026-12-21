@@ -51,6 +51,14 @@ function openCreate() {
 
 async function submit() {
     errors.data = errors.form = undefined;
+    if (!/^\S+@\S+\.\S+$/.test(form.email.trim())) {
+        errors.form = 'Enter a valid email address.';
+        return;
+    }
+    if (form.password.length < 6 || form.password.length > 72) {
+        errors.form = 'The password needs 6 to 72 characters.';
+        return;
+    }
     let data: Record<string, unknown> | undefined;
     if (form.data.trim()) {
         try {
@@ -218,7 +226,7 @@ const curlSnippet = computed(
 
         <Dialog v-model:open="creating">
             <DialogContent class="sm:max-w-md">
-                <form class="flex flex-col gap-4" @submit.prevent="submit">
+                <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
                     <DialogHeader>
                         <DialogTitle>Add a user</DialogTitle>
                         <DialogDescription>The user can sign in right away with this email and password.</DialogDescription>
@@ -235,7 +243,7 @@ const curlSnippet = computed(
                     <p v-if="errors.form" class="text-sm text-destructive" role="alert">{{ errors.form }}</p>
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="creating = false">Cancel</Button>
-                        <Button type="submit" :disabled="saving || !form.email || form.password.length < 6">
+                        <Button type="submit" :disabled="saving">
                             <Loader2 v-if="saving" class="animate-spin" />
                             Add user
                         </Button>

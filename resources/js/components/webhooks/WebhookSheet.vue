@@ -113,7 +113,7 @@ async function submit() {
                 <Button class="self-end" @click="open = false">Done</Button>
             </div>
 
-            <form v-else class="flex min-h-0 flex-1 flex-col" @submit.prevent="submit">
+            <form novalidate v-else class="flex min-h-0 flex-1 flex-col" @submit.prevent="submit">
                 <div class="flex flex-1 flex-col gap-5 overflow-y-auto p-5">
                     <Field label="Endpoint URL" for="wh-url">
                         <Input id="wh-url" v-model="form.url" type="url" required placeholder="https://example.com/hooks/tidepool" autofocus />

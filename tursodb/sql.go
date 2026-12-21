@@ -60,6 +60,9 @@ func (d *DB) Run(ctx context.Context, text string, args []any, source string) ([
 		return nil, err
 	}
 	defer conn.Close()
+	// The SQL may turn foreign keys off for its own statements; the pooled
+	// connection goes back with them on.
+	defer conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
 
 	var results []Result
 	for i, stmt := range stmts {

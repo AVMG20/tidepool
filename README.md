@@ -1,34 +1,42 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Tidepool
 
-## About Laravel
+An agent-first backend on [Turso](https://turso.tech). Every project gets its own Turso database with concurrent (MVCC) writes and native vectors, plus a REST API per table, realtime over WebSockets, auth, storage with image transforms, webhooks, and Go functions that run as HTTP endpoints or as hooks on every write. Everything the dashboard can do, an agent can do over MCP.
 
-Laravel for Go is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+Live: https://tidepool.bitploy.nl · Docs: https://tidepool.bitploy.nl/docs
 
-- [Simple, fast routing engine](https://laravel.com/go/docs/routing).
-- Expressive [request validation](https://laravel.com/go/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/go/docs/session) and [cache](https://laravel.com/go/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/go/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/go/docs/migrations).
-- [Robust background job processing](https://laravel.com/go/docs/queues).
-- [Concurrent task management](https://laravel.com/go/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/go/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/go/docs/broadcasting).
-- Modern full-stack frontend integration with [Inertia](https://laravel.com/go/docs/inertia).
+## Quick look
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+```js
+import { createClient } from 'https://tidepool.bitploy.nl/sdk/tidepool.js'
 
-## Learning Laravel
+const tp = createClient(TIDEPOOL_URL, PROJECT_REF, ANON_KEY)
+const { data, error } = await tp.from('todos').select('*').eq('done', false)
+```
 
-Laravel for Go has extensive and thorough [documentation](https://laravel.com/go/docs), making it a breeze to get started with the framework. If you're new to Laravel for Go, start with the [installation guide](https://laravel.com/go/docs/installation).
+```sh
+claude mcp add --transport http tidepool https://tidepool.bitploy.nl/mcp \
+  --header "Authorization: Bearer tp_pat_..."
+```
 
-## Code of Conduct
+## What's inside
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+- **Database:** one Turso file per project, a table editor, a SQL editor, foreign keys, and per-column rules (`required|max:255|email`), hidden and read-only flags, and `created()`/`updated()` timestamps.
+- **Logic in code, not RLS:** Go functions (interpreted, no deploy step) attached to `before_*`, `after_*` (same transaction) and `on_*` (after commit) events.
+- **APIs:** PostgREST-style REST, vector search, auth with JWTs, storage with webp/jpeg resizing and a capped render cache, realtime changes, broadcast and presence, and signed webhooks.
+- **Agents:** an MCP server (`/mcp` for the account, `/mcp/{ref}` per project), OpenAPI per project, and `llms.txt`.
+- **Admin:** invite-only registration, per-user storage and project quotas, and admins set with `TIDEPOOL_ADMIN_EMAILS`.
 
-## Security Vulnerabilities
+## Develop
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+```sh
+cp .env.example .env   # set APP_KEY, TIDEPOOL_ADMIN_EMAILS
+npm install
+go run . migrate
+npm run dev            # Go server on :8000 + Vite
+```
 
-## License
+- Tests: `go test ./...` and `npm run types:check`.
+- JS client: `packages/tidepool-js`. The Vue dashboard is in `resources/js`.
+- Architecture and contracts: `SPEC.md`.
 
-Laravel for Go is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Built with Laravel for Go, Inertia, Vue and shadcn-vue.

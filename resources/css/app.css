@@ -176,6 +176,14 @@
     samp {
         @apply font-mono;
     }
+    /*
+     * A grid without explicit columns gets one shrinkable column, so long
+     * code or URLs inside it scroll instead of widening the page. Any
+     * grid-cols-* utility (a later layer) still overrides this.
+     */
+    .grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
     ::selection {
         background: color-mix(in oklab, var(--brand) 30%, transparent);
     }

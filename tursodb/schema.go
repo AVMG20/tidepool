@@ -1,10 +1,14 @@
 package tursodb
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,7 +130,8 @@ func (d *DB) Table(ctx context.Context, name string) (*Table, error) {
 	t := Table{Name: name}
 	err := d.SQL.QueryRowContext(ctx, "SELECT name, type, COALESCE(sql, '') FROM sqlite_schema WHERE type IN ('table', 'view') AND name = ?", name).Scan(&t.Name, &t.Type, &t.SQL)
 	if err == sql.ErrNoRows || (err == nil && IsInternal(t.Name)) {
-		return nil, fmt.Errorf("%w: table %q does not exist", ErrNotFound, name)
+		names, _ := d.TableNames(ctx)
+		return nil, fmt.Errorf("%w: table %q does not exist%s", ErrNotFound, name, suggest(name, names, "tables"))
 	}
 	if err != nil {
 		return nil, err
@@ -138,6 +143,7 @@ func (d *DB) Table(ctx context.Context, name string) (*Table, error) {
 }
 
 func (d *DB) describe(ctx context.Context, t *Table) error {
+	t.Indexes = []Index{}
 	cols, err := d.SQL.QueryContext(ctx, `SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid`, t.Name)
 	if err != nil {
 		return err
@@ -247,6 +253,36 @@ type ColumnDef struct {
 	Rules      []string   `json:"rules,omitempty"`
 }
 
+// UnmarshalJSON also takes a number or a boolean as the default, the way
+// agents and JSON clients naturally write {"default": 0}.
+func (c *ColumnDef) UnmarshalJSON(b []byte) error {
+	type plain ColumnDef
+	aux := struct {
+		*plain
+		Default json.RawMessage `json:"default"`
+	}{plain: (*plain)(c)}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	raw := strings.TrimSpace(string(aux.Default))
+	switch {
+	case raw == "":
+	case raw == "null":
+		c.Default = nil
+	case raw[0] == '"':
+		var v string
+		if err := json.Unmarshal(aux.Default, &v); err != nil {
+			return err
+		}
+		c.Default = &v
+	case raw == "true" || raw == "false" || isNumber(raw):
+		c.Default = &raw
+	default:
+		return fmt.Errorf("%w: the default of column %s must be a string, a number or a boolean", ErrInvalid, c.Name)
+	}
+	return nil
+}
+
 // TableDef describes a table to create. Without a primary key column, an
 // integer `id` primary key is added. Timestamps adds created_at.
 type TableDef struct {
@@ -279,6 +315,9 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 	for i := range cols {
 		cols[i] = automatic(cols[i], "")
 	}
+	if err := d.checkReferences(ctx, def.Name, cols, cols); err != nil {
+		return nil, err
+	}
 
 	ddl, err := createSQL(def.Name, cols)
 	if err != nil {
@@ -303,6 +342,10 @@ func (d *DB) DropTable(ctx context.Context, name string) error {
 	kind := "TABLE"
 	if t.Type == "view" {
 		kind = "VIEW"
+	} else if refs, err := d.referencing(ctx, name); err != nil {
+		return err
+	} else if len(refs) > 0 {
+		return fmt.Errorf("%w: %s is referenced by %s; drop or change those columns first", ErrInvalid, name, strings.Join(refs, ", "))
 	}
 	if _, err := d.SQL.ExecContext(ctx, "DROP "+kind+" "+quote(name)); err != nil {
 		return err
@@ -312,6 +355,89 @@ func (d *DB) DropTable(ctx context.Context, name string) error {
 	}
 	d.schemaChanged(name)
 	return nil
+}
+
+// checkReferences makes sure each foreign key of cols points at a column
+// that exists and is a primary key or unique, since SQLite would otherwise
+// refuse every write to the table ("foreign key mismatch"). own holds the
+// table's columns, for references to itself.
+func (d *DB) checkReferences(ctx context.Context, table string, cols, own []ColumnDef) error {
+	for _, c := range cols {
+		r := c.References
+		if r == nil {
+			continue
+		}
+		column := cmp.Or(r.Column, "id")
+		if strings.EqualFold(r.Table, table) {
+			if !slices.ContainsFunc(own, func(o ColumnDef) bool { return strings.EqualFold(o.Name, column) && (o.PrimaryKey || o.Unique) }) {
+				return fmt.Errorf("%w: column %s references %s.%s, which must be the primary key or unique", ErrInvalid, c.Name, table, column)
+			}
+			continue
+		}
+		parent, err := d.Table(ctx, r.Table)
+		if errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("%w: column %s references %s, but %v; create it first", ErrInvalid, c.Name, r.Table, strings.TrimPrefix(err.Error(), ErrNotFound.Error()+": "))
+		}
+		if err != nil {
+			return err
+		}
+		target := parent.Column(column)
+		if target == nil {
+			return fmt.Errorf("%w: column %s references %s.%s, which does not exist%s", ErrInvalid, c.Name, r.Table, column, suggest(column, parent.columnNames(Actor{}), "columns"))
+		}
+		if !target.PrimaryKey && !target.Unique && !uniqueIndex(parent, column) {
+			return fmt.Errorf("%w: column %s references %s.%s, which must be the primary key or unique", ErrInvalid, c.Name, r.Table, column)
+		}
+	}
+	return nil
+}
+
+func uniqueIndex(t *Table, column string) bool {
+	for _, ix := range t.Indexes {
+		if ix.Unique && len(ix.Columns) == 1 && ix.Columns[0] == column {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Table) defs() []ColumnDef {
+	defs := make([]ColumnDef, len(t.Columns))
+	for i, c := range t.Columns {
+		defs[i] = c.Def()
+	}
+	return defs
+}
+
+// referencing lists the other tables' columns with a foreign key to table,
+// as "table.column".
+func (d *DB) referencing(ctx context.Context, table string) ([]string, error) {
+	names, err := d.TableNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range names {
+		if name == table {
+			continue
+		}
+		rows, err := d.SQL.QueryContext(ctx, `SELECT "table", "from" FROM pragma_foreign_key_list(?)`, name)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var to, from string
+			if err := rows.Scan(&to, &from); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if strings.EqualFold(to, table) {
+				out = append(out, name+"."+from)
+			}
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 func (d *DB) RenameTable(ctx context.Context, from, to string) error {
@@ -332,10 +458,14 @@ func (d *DB) RenameTable(ctx context.Context, from, to string) error {
 }
 
 func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table, error) {
-	if _, err := d.Table(ctx, table); err != nil {
+	t, err := d.Table(ctx, table)
+	if err != nil {
 		return nil, err
 	}
 	col = automatic(col, "")
+	if err := d.checkReferences(ctx, table, []ColumnDef{col}, append(t.defs(), col)); err != nil {
+		return nil, err
+	}
 	// SQLite can only add a column with a constant default in place.
 	if col.PrimaryKey || col.Unique || (col.Default != nil && strings.HasPrefix(DefaultSQL(col.Type, *col.Default), "(")) {
 		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
@@ -426,6 +556,9 @@ func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef)
 		col.Name = name
 	}
 	col = automatic(col, current.Auto)
+	if err := d.checkReferences(ctx, table, []ColumnDef{col}, append(t.defs(), col)); err != nil {
+		return nil, err
+	}
 	// Renaming first lets SQLite rewrite the indexes and foreign keys that
 	// mention the column, which the rebuild then recreates as they are.
 	if col.Name != name {
@@ -549,7 +682,19 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 	}
 	rows.Close()
 
-	tx, err := d.SQL.BeginTx(ctx, nil)
+	// Rebuild on a connection with foreign keys off, as SQLite prescribes:
+	// dropping the old table must not cascade to (or be refused by) the
+	// rows that reference it.
+	conn, err := d.SQL.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return nil, err
+	}
+	defer conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -560,8 +705,11 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 		steps = append(steps, "INSERT INTO "+quote(tmp)+" ("+strings.Join(into, ", ")+") SELECT "+strings.Join(from, ", ")+" FROM "+quote(table))
 	}
 	steps = append(steps, "DROP TABLE "+quote(table), "ALTER TABLE "+quote(tmp)+" RENAME TO "+quote(table))
-	for _, s := range steps {
+	for i, s := range steps {
 		if _, err := tx.ExecContext(ctx, s); err != nil {
+			if i == 1 && len(into) > 0 {
+				return nil, rowsDontFit(table, tmp, err)
+			}
 			return nil, fmt.Errorf("rebuild %s: %w", table, err)
 		}
 	}
@@ -589,12 +737,32 @@ func vectorDims(createSQL, column string) int {
 	return n
 }
 
+// rowsDontFit explains a rebuild whose existing rows break the new
+// definition, such as a NOT NULL column without a default.
+func rowsDontFit(table, tmp string, err error) error {
+	msg := strings.ReplaceAll(err.Error(), tmp, table)
+	msg = strings.TrimPrefix(msg, "turso: ")
+	hint := "change the existing rows first, or relax the new definition"
+	switch {
+	case strings.Contains(msg, "NOT NULL"):
+		hint = "give the column a default, or add it without not_null, fill it in and then make it not_null"
+	case strings.Contains(msg, "UNIQUE"):
+		hint = "the existing rows have duplicate values; make them unique first"
+	}
+	return fmt.Errorf("%w: the existing rows of %s don't fit the new definition (%s): %s", ErrInvalid, table, msg, hint)
+}
+
 // Def is the column's definition as it stands, to change some of its fields
 // with AlterColumn.
 func (c Column) Def() ColumnDef {
 	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References, Hidden: c.Hidden, ReadOnly: c.ReadOnly, Rules: c.Rules}
 	if c.Default != nil {
-		raw := "(" + *c.Default + ")"
+		// SQLite reports the default as written in the CREATE statement:
+		// literals and parenthesized expressions round-trip as they are.
+		raw := *c.Default
+		if !oneExpression(raw) && !isNumber(raw) && !isQuoted(raw) && !strings.EqualFold(raw, "null") {
+			raw = "(" + raw + ")"
+		}
 		def.Default = &raw
 	}
 	if c.Auto != "" {
@@ -715,7 +883,7 @@ func DefaultSQL(kind Kind, v string) string {
 	if _, err := fmt.Sscanf(t, "%g", new(float64)); err == nil && isNumber(t) {
 		return t
 	}
-	if len(t) >= 2 && strings.HasPrefix(t, "'") && strings.HasSuffix(t, "'") && !strings.Contains(strings.ReplaceAll(t[1:len(t)-1], "''", ""), "'") {
+	if isQuoted(t) {
 		return t
 	}
 	return "'" + strings.ReplaceAll(t, "'", "''") + "'"
@@ -748,6 +916,11 @@ func oneExpression(s string) bool {
 		}
 	}
 	return depth == 0
+}
+
+// isQuoted reports whether s is one single-quoted SQL string literal.
+func isQuoted(s string) bool {
+	return len(s) >= 2 && strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'") && !strings.Contains(strings.ReplaceAll(s[1:len(s)-1], "''", ""), "'")
 }
 
 func isNumber(s string) bool {

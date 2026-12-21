@@ -128,6 +128,18 @@ func Find(ctx context.Context, db *tursodb.DB, id string) (User, error) {
 	return users[0], nil
 }
 
+// FindByEmail returns the user with email.
+func FindByEmail(ctx context.Context, db *tursodb.DB, email string) (User, error) {
+	if err := ensureTable(ctx, db); err != nil {
+		return User{}, err
+	}
+	u, err := byEmail(ctx, db, strings.ToLower(strings.TrimSpace(email)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, fmt.Errorf("%w: no user with email %q", tursodb.ErrNotFound, email)
+	}
+	return u, err
+}
+
 // List returns users, newest first.
 func List(ctx context.Context, db *tursodb.DB, limit, offset int) ([]User, error) {
 	if err := ensureTable(ctx, db); err != nil {
