@@ -2,6 +2,34 @@
 
 Every dashboard feature is also an [MCP](https://modelcontextprotocol.io) tool, so an agent can design a schema, load data, write Go functions and read their logs on its own. Tidepool speaks MCP over Streamable HTTP.
 
+## Pointing an agent at the docs
+
+Every Tidepool install serves its docs as plain text for agents. Tell the agent where to start:
+
+```text
+Use Tidepool as the backend for this app. Read https://your-tidepool.example.com/skill.md first
+and follow its links when you need more.
+
+Project "Shop": ref abcdefghijklmnopqrst, API URL https://your-tidepool.example.com, anon key tp_anon_...
+MCP server: https://your-tidepool.example.com/mcp/abcdefghijklmnopqrst
+```
+
+The project's **Connect** dialog and **MCP** page fill in this prompt for you, along with an `AGENTS.md` section.
+
+| URL | What it is |
+| --- | --- |
+| `/skill.md` | The short guide: connect, model data, hooks, the JS client. Links to everything else. |
+| `/llms.txt` | Every docs page, one line each. |
+| `/llms-full.txt` | Every docs page in one file. |
+| `/docs/<page>.md` | One page as Markdown, such as `/docs/js-client.md` or `/docs/hooks.md`. |
+
+To make Claude Code load the guide by itself whenever you work on a Tidepool app, install it as a skill:
+
+```bash
+mkdir -p ~/.claude/skills/tidepool && \
+  curl -fsSL https://your-tidepool.example.com/skill.md -o ~/.claude/skills/tidepool/SKILL.md
+```
+
 ## Choosing a server
 
 | URL | Token | Reaches |
@@ -95,7 +123,7 @@ Use `"method": "tools/list"` to see every tool with its schema.
 | Webhooks | `list_webhooks`, `create_webhook`, `update_webhook`, `delete_webhook`, `list_webhook_deliveries`, `test_webhook` |
 | Storage | `list_buckets`, `create_bucket`, `update_bucket`, `delete_bucket`, `list_objects`, `upload_object`, `read_object`, `delete_object`, `get_object_url` |
 | Users & keys | `list_users`, `create_user`, `delete_user`, `list_tokens`, `create_token`, `delete_token` |
-| Docs | `get_openapi`, `get_llms_txt`, `get_realtime_info` |
+| Docs | `get_docs`, `get_openapi`, `get_llms_txt`, `get_realtime_info` |
 
 `list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`.
 
@@ -108,7 +136,7 @@ curl https://your-tidepool.example.com/api/v1/projects/<ref>/llms.txt \
   -H "Authorization: Bearer tp_sk_..."
 ```
 
-Over MCP, the agent can call `get_llms_txt` and `get_sdk_reference` itself.
+Over MCP, the agent can call `get_llms_txt`, `get_sdk_reference` and `get_docs` (any docs page, such as `js-client`) itself.
 
 ## Tips for agent workflows
 

@@ -88,3 +88,36 @@ export function genericMcp(url: string, token = 'YOUR_TOKEN'): string {
         2,
     );
 }
+
+export interface AgentInfo {
+    url: string;
+    ref: string;
+    name: string;
+    anonKey?: string | null;
+}
+
+/** A prompt to paste into any agent: where the docs are and which project to use. */
+export function agentPrompt({ url, ref, name, anonKey }: AgentInfo): string {
+    return `Use Tidepool as the backend for this app. Read ${url}/skill.md first and follow its links when you need more.
+
+Project "${name}": ref ${ref}, API URL ${url}, anon key ${anonKey || '<anon key>'}.
+MCP server: ${url}/mcp/${ref} (ask me for a project service key if you aren't connected yet).`;
+}
+
+/** A section for the app repo's AGENTS.md or CLAUDE.md, so every session knows. */
+export function agentsMd({ url, ref, name, anonKey }: AgentInfo): string {
+    return `## Backend: Tidepool
+
+This app's backend is the Tidepool project "${name}" (ref \`${ref}\`) at ${url}.
+
+- Read ${url}/skill.md before changing tables, auth, hooks or code that talks to the backend.
+- MCP server: ${url}/mcp/${ref} for tables, rows, hooks, functions and users.
+- Frontend: \`createClient('${url}', '${ref}', '${anonKey || '<anon key>'}')\` from \`@tidepool/js\`.
+- Business rules and who may read what live in Tidepool hooks (Go), not in the frontend.`;
+}
+
+/** Installs the Tidepool skill for Claude Code. */
+export function skillInstall(url: string): string {
+    return `mkdir -p ~/.claude/skills/tidepool && \\
+  curl -fsSL ${url}/skill.md -o ~/.claude/skills/tidepool/SKILL.md`;
+}

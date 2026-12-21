@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import CopyField from '@/components/CopyField.vue';
 import PageHeader from '@/components/PageHeader.vue';
+import AgentSetup from '@/components/project/AgentSetup.vue';
 import { mcpToolGroups } from '@/components/project/mcpTools';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -85,6 +86,17 @@ const toolCount = mcpToolGroups.reduce((n, g) => n + g.tools.length, 0);
                 <p class="text-xs text-muted-foreground">{{ opt.body }}</p>
                 <span class="truncate font-mono text-xs text-foreground">{{ opt.url }}</span>
             </button>
+        </section>
+
+        <section aria-labelledby="guide-heading" class="flex flex-col gap-3 rounded-lg border bg-card p-4">
+            <div>
+                <h2 id="guide-heading" class="text-sm font-medium">Teach your agent Tidepool</h2>
+                <p class="text-xs text-muted-foreground">
+                    Point it at <a :href="`${project.api_url}/skill.md`" target="_blank" class="font-mono text-brand-text hover:underline">/skill.md</a>:
+                    a short guide that links to every doc it may need.
+                </p>
+            </div>
+            <AgentSetup :project="project" />
         </section>
 
         <section aria-labelledby="setup-heading" class="flex flex-col gap-4 rounded-lg border bg-card p-4">

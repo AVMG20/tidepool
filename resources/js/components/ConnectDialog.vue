@@ -4,6 +4,7 @@ import { Plug } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import CopyField from '@/components/CopyField.vue';
+import AgentSetup from '@/components/project/AgentSetup.vue';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -79,13 +80,17 @@ function restoreFocus(e: Event) {
                 <CopyField class="sm:col-span-2" label="Anon key" :value="project.anon_key || 'No anon key yet'" />
             </div>
 
-            <Tabs default-value="js" class="mt-1 min-w-0">
+            <Tabs default-value="agent" class="mt-1 min-w-0">
                 <TabsList>
+                    <TabsTrigger value="agent">Agent</TabsTrigger>
                     <TabsTrigger value="js">JavaScript</TabsTrigger>
                     <TabsTrigger value="esm">Script tag</TabsTrigger>
                     <TabsTrigger value="curl">REST</TabsTrigger>
                     <TabsTrigger value="mcp">MCP</TabsTrigger>
                 </TabsList>
+                <TabsContent value="agent" class="mt-3 flex min-w-0 flex-col gap-3">
+                    <AgentSetup :project="project" />
+                </TabsContent>
                 <TabsContent value="js" class="mt-3 flex min-w-0 flex-col gap-3">
                     <CodeBlock :code="npmInstall" language="bash" title="Install" />
                     <CodeBlock :code="envFile(info)" language="bash" title=".env" />

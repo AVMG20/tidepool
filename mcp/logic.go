@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
+	"app/agentdocs"
 	"app/functions"
 	"app/models"
 	"app/openapi"
@@ -231,6 +233,23 @@ var functionTools = []tool{
 		description: "The Go functions SDK reference (Markdown): triggers, Context, DB, Request, Write, Reject, allowed imports and examples. Read it before writing a function.",
 		run: func(c *call) (any, error) {
 			return functions.Reference, nil
+		},
+	},
+	{
+		name:        "get_docs",
+		description: "A Tidepool docs page as Markdown. Use js-client when writing frontend code against this project, hooks for business rules and read scoping, auth for end-user sessions, realtime, storage, rest, functions-sdk for the Go SDK.",
+		params:      object{"page": object{"type": "string", "enum": docSlugs(), "description": "The page."}},
+		required:    []string{"page"},
+		run: func(c *call) (any, error) {
+			page, err := c.str("page")
+			if err != nil {
+				return nil, err
+			}
+			md, ok := agentdocs.Markdown(page, openapi.BaseURL(c.ctx))
+			if !ok {
+				return nil, fmt.Errorf("unknown page %q: use one of %s", page, strings.Join(docSlugs(), ", "))
+			}
+			return md, nil
 		},
 	},
 	{
@@ -506,4 +525,12 @@ func watched(c *call, wh any, err error) (any, error) {
 		out["warnings"] = []string{fmt.Sprintf("there is no table %s yet, so this webhook gets no events until one is created", table)}
 	}
 	return out, nil
+}
+
+func docSlugs() []string {
+	out := make([]string, len(agentdocs.Pages))
+	for i, p := range agentdocs.Pages {
+		out[i] = p.Slug
+	}
+	return out
 }

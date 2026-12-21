@@ -2,6 +2,8 @@
 
 Tidepool gives every project a Turso database with a REST API, auth, storage, realtime, Go functions and webhooks. This page goes from an empty install to reading and writing rows.
 
+> Building with an agent? Tell it to read `https://your-tidepool.example.com/skill.md`. See [MCP & agents](/docs/mcp).
+
 ## What a project includes
 
 Each project is one Turso database file plus the HTTP surfaces around it. Every URL contains the project's **ref**, a 20-letter id.

@@ -176,6 +176,7 @@ Typical workflow:
 5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else (raw SQL skips hooks and rules).
 6. MCP calls with an account token or a service key are trusted (they may set read_only columns and see hidden ones). To check what an app's users get, create_user + issue_user_token and call the REST API (get_llms_txt has the URLs) with that token, or with the anon key from list_tokens.
 7. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.
+8. Writing the app's frontend? get_docs {"page":"js-client"} has the JavaScript client (createClient, queries, auth, realtime, storage); get_llms_txt has this project's URL, ref and anon key to plug in.
 
 Tools return JSON: row tools return {"rows": [...]} (writes add "count"). A failed call returns isError with a message that says what to fix; unknown arguments are refused, not ignored.`
 	if s.account() {

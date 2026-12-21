@@ -66,6 +66,9 @@ export const mcpToolGroups: { title: string; tools: McpTool[] }[] = [
     },
     {
         title: 'Docs',
-        tools: [{ name: 'get_openapi', description: 'The OpenAPI 3.1 document generated from the live schema.' }],
+        tools: [
+            { name: 'get_openapi', description: 'The OpenAPI 3.1 document generated from the live schema.' },
+            { name: 'get_docs', description: 'Any docs page as Markdown, such as the JS client or hooks.' },
+        ],
     },
 ];

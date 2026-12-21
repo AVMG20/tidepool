@@ -38,16 +38,42 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("- Realtime (WebSocket): %s/realtime/v1/%s?apikey=KEY", WebSocketURL(base), ref)
 	w("- OpenAPI: %s/api/v1/projects/%s/openapi.json", base, ref)
 	w("- MCP: %s/mcp/%s (project or account token) and %s/mcp (account token, all projects)", base, ref, base)
+	w("- Docs for agents: %s/skill.md (start here), %s/llms.txt (every page)", base, base)
 	w("")
 
 	w("## Keys")
 	w("")
 	w("Send `Authorization: Bearer <key>` (or an `apikey` header). The anon key (`tp_anon_...`) is publishable and can read data and use realtime. Service keys (`tp_sk_...`) hold all scopes and must stay on servers. An end user's JWT (from `/auth/v1/%s/token`) can read, write and use realtime; hooks decide what they may do. Scopes: data:read, data:write, schema:write, sql, functions:write, webhooks:write, realtime, auth:admin.", ref)
 	w("")
+	anonKey := "<anon key>"
 	if anon, err := model.Query[models.Token]().WhereEq("project_id", project.ID).WhereEq("role", models.RoleAnon).WhereNotNull("plaintext").OrderBy("id").First(ctx); err == nil && anon.Plaintext != nil {
-		w("Anon key (safe to ship in a browser or app): `%s`", *anon.Plaintext)
+		anonKey = *anon.Plaintext
+		w("Anon key (safe to ship in a browser or app): `%s`", anonKey)
 		w("")
 	}
+
+	sample := "todos"
+	for _, t := range tables {
+		if t.Type == "table" {
+			sample = t.Name
+			break
+		}
+	}
+	w("## JavaScript client")
+	w("")
+	w("For frontends and Node. Every call returns `{ data, error }`. Full reference: %s/docs/js-client.md", base)
+	w("")
+	w("```ts")
+	w("import { createClient } from '@tidepool/js' // npm install @tidepool/js, or import '%s/sdk/tidepool.js'", base)
+	w("")
+	w("export const tp = createClient('%s', '%s', '%s')", base, ref, anonKey)
+	w("")
+	w("await tp.auth.signInWithPassword({ email, password })")
+	w("const { data, error } = await tp.from('%s').select('*').limit(20)", sample)
+	w("await tp.from('%s').insert({ /* columns */ })", sample)
+	w("tp.channel('%s').on('change', { table: '%s' }, (change) => console.log(change)).subscribe()", sample, sample)
+	w("```")
+	w("")
 
 	w("## Tables")
 	w("")

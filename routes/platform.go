@@ -47,6 +47,9 @@ func platformWeb(route *routing.Router, cfg *config.Config) {
 	route.Inertia("/", "Welcome")
 	route.Get("/docs", docpages.Show)
 	route.Get("/docs/{page...}", docpages.Show)
+	route.Get("/llms.txt", docpages.LLMs)
+	route.Get("/llms-full.txt", docpages.LLMsFull)
+	route.Get("/skill.md", docpages.Skill)
 
 	route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Router) {
 		route.Get("/login", sessions.Create).Name("login")
