@@ -119,3 +119,26 @@ Project pages also get `project` (`{ref, name, created_at, api_url, anon_key}`),
 `Table`, `Column`, `Change`, `Result` and so on are the JSON shapes of the `tursodb` structs. Mutations from pages go through the JSON management API (or REST), not Inertia forms, except login, register, logout, creating a project and account tokens.
 
 Key UX: a **table editor** (a spreadsheet-like grid with inline cell editing, add/delete rows, a filter and sort bar, pagination, a side panel to add/edit columns with type pickers including vector(n) and JSON, a create-table dialog, and a row detail drawer), a **SQL editor** (CodeMirror 6 with SQL highlighting and schema-aware autocomplete, Cmd/Ctrl+Enter runs the selection or everything, multiple statements produce result tabs, a results grid with timing, saved snippets, local history, and export to CSV/JSON), a **Go function editor** (CodeMirror with Go highlighting, save/deploy with build errors shown inline, a test-invoke panel, live logs, a hook picker for table and event, and the SDK reference beside it), a realtime inspector, webhooks with a delivery log, storage with an image preview and a transform URL builder, and per-table API docs with copyable curl/fetch examples.
+
+## JS client `@tidepool/js` (frontend workstream)
+
+A TypeScript client in the spirit of supabase-js, in `packages/tidepool-js/` (its own package.json, tsconfig and README; zero runtime dependencies; built with `tsc` or `vite build --lib`). It is published two ways: as an npm-ready package, and hosted by every Tidepool install at `/sdk/tidepool.js` (an ESM bundle copied into `public/sdk/`, with `tidepool.d.ts` beside it), so people can `import { createClient } from 'https://<host>/sdk/tidepool.js'`.
+
+```ts
+import { createClient } from '@tidepool/js'
+const tp = createClient(TIDEPOOL_URL, PROJECT_REF, TIDEPOOL_ANON_KEY)
+
+const { data, error, count } = await tp.from('todos').select('id,title').eq('done', false).order('created_at', { ascending: false }).limit(20)
+await tp.from('todos').insert({ title: 'Ship it' }).select()
+await tp.from('todos').update({ done: true }).eq('id', 1)
+await tp.from('todos').delete().in('id', [1, 2])
+await tp.from('docs').nearest('embedding', vector, { k: 5, metric: 'cosine' })
+await tp.sql('select count(*) from todos')                       // service key only
+await tp.auth.signUp({ email, password }); await tp.auth.signInWithPassword({ email, password }); tp.auth.getUser(); tp.auth.signOut(); tp.auth.onAuthStateChange(cb)
+await tp.storage.from('avatars').upload('me.png', file); tp.storage.from('avatars').getPublicUrl('me.png', { transform: { width: 256, format: 'webp' } })
+await tp.functions.invoke('hello', { body: { name: 'x' } })
+const ch = tp.channel('room1').on('change', { table: 'todos', event: 'INSERT' }, (c) => {}).on('broadcast', { event: 'cursor' }, (m) => {}).on('presence', (members) => {}).subscribe()
+ch.send({ event: 'cursor', payload: { x: 1 } }); ch.track({ user: 'me' }); tp.removeChannel(ch)
+```
+
+Every call resolves to `{ data, error }` (and never throws for API errors). Query builders are thenable. The dashboard itself uses this client to call the REST, storage and realtime APIs (dogfooding). Docs: a public docs site at `/docs/{page?}` (`Docs/Show` page, props `{page}`; platform registers the route; the frontend writes the content: getting started, JS client reference, REST, auth, storage and images, realtime, functions and hooks, webhooks, MCP and agents, tokens and scopes), with a framework-tabs code sample on the landing page like supabase.com.
