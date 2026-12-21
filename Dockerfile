@@ -53,4 +53,5 @@ ENV APP_ENV=production \
 USER app
 EXPOSE 3000
 
-CMD ["/bin/sh", "-c", "./app migrate --force && exec ./app"]
+# Migrations run as the deploy's before step (./app migrate --force).
+CMD ["./app"]
