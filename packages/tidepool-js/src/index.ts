@@ -173,23 +173,44 @@ interface RequestInitish {
     signal?: AbortSignal;
 }
 
+/** How requests keep the signed-in user's token fresh. */
+interface TokenHooks {
+    /** Refreshes the session first when its access token is (about to be) expired. */
+    prepare(): Promise<void>;
+    /** After a 401: refreshes the session once and reports whether to retry with the new token. */
+    unauthorized(usedAuthorization: string | undefined): Promise<boolean>;
+}
+
 class Http {
     constructor(
         readonly url: string,
         private readonly fetcher: typeof fetch,
         private readonly headers: () => Record<string, string>,
+        private readonly tokens?: TokenHooks,
     ) {}
 
     async raw(path: string, init: RequestInitish = {}): Promise<Response | Failure> {
+        await this.tokens?.prepare();
+        const first = await this.send(path, init);
+        if (!(first.res instanceof Response) || first.res.status !== 401 || !this.tokens || init.headers?.Authorization) {
+            return first.res;
+        }
+        if (!(await this.tokens.unauthorized(first.authorization))) return first.res;
+        return (await this.send(path, init)).res;
+    }
+
+    private async send(path: string, init: RequestInitish): Promise<{ res: Response | Failure; authorization?: string }> {
+        const headers = { ...this.headers(), ...init.headers };
         try {
-            return await this.fetcher(this.url + path, {
+            const res = await this.fetcher(this.url + path, {
                 method: init.method ?? 'GET',
-                headers: { ...this.headers(), ...init.headers },
+                headers,
                 body: init.body ?? null,
                 signal: init.signal,
             });
+            return { res, authorization: headers.Authorization };
         } catch (err) {
-            return networkError(err);
+            return { res: networkError(err) };
         }
     }
 
@@ -521,22 +542,28 @@ export interface User {
 
 export interface Session {
     access_token: string;
+    /** Exchanged for the next access token; each refresh returns a new one. */
+    refresh_token?: string;
     token_type: string;
     expires_in: number;
-    /** Unix time in seconds. */
+    /** Unix time in seconds when `access_token` expires. */
     expires_at: number;
     user: User;
 }
 
-export type AuthEvent = 'INITIAL_SESSION' | 'SIGNED_IN' | 'SIGNED_OUT' | 'USER_UPDATED' | 'TOKEN_EXPIRED';
+export type AuthEvent = 'INITIAL_SESSION' | 'SIGNED_IN' | 'SIGNED_OUT' | 'USER_UPDATED' | 'TOKEN_REFRESHED' | 'TOKEN_EXPIRED';
 export type AuthListener = (event: AuthEvent, session: Session | null) => void;
 
 interface TokenResponse {
     access_token: string;
+    refresh_token?: string;
     token_type?: string;
     expires_in?: number;
     user: User;
 }
+
+/** Refresh this long before the access token expires, in seconds. */
+const REFRESH_MARGIN = 60;
 
 function browserStorage(): StorageLike | undefined {
     try {
@@ -551,39 +578,81 @@ function browserStorage(): StorageLike | undefined {
     }
 }
 
+type LockManagerish = { request<T>(name: string, callback: () => Promise<T>): Promise<T> };
+
+/** Runs fn while holding a lock shared by every tab of this origin, when the browser has Web Locks. */
+async function withTabLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const locks = (globalThis as { navigator?: { locks?: LockManagerish } }).navigator?.locks;
+    if (!locks || typeof locks.request !== 'function') return fn();
+    return locks.request(name, fn);
+}
+
+function now(): number {
+    return Math.floor(Date.now() / 1000);
+}
+
+function unrefTimer(t: ReturnType<typeof setTimeout>): void {
+    // Don't keep Node processes alive for a refresh an hour away.
+    (t as { unref?: () => void }).unref?.();
+}
+
+/**
+ * Signs end users in and keeps them signed in. A session holds a short-lived
+ * access token and a refresh token; the client refreshes shortly before the
+ * access token expires, when it loads an expired one, and once after a 401.
+ * Tabs share the session through storage and take turns refreshing (Web
+ * Locks), so one refresh serves them all.
+ */
 export class AuthClient {
     private session: Session | null = null;
     private listeners = new Set<AuthListener>();
     private readonly storage?: StorageLike;
     private readonly storageKey: string;
+    private readonly shared: boolean;
+    private refreshing: Promise<Result<{ user: User; session: Session }>> | null = null;
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    private failures = 0;
+    private retryAt = 0;
+    private epoch = 0;
+    private initial: Promise<unknown> = Promise.resolve();
 
     constructor(
         private readonly http: Http,
+        private readonly keyHttp: Http,
         ref: string,
         options: ClientOptions['auth'] = {},
-        private readonly onToken: (token: string | null) => void,
+        private readonly onToken: (token: string | null, event: AuthEvent) => void,
     ) {
         this.storageKey = options.storageKey ?? `tidepool.auth.${ref}`;
         const persist = options.persistSession ?? true;
         this.storage = persist ? (options.storage ?? browserStorage()) : undefined;
+        this.shared = !!this.storage && !options.storage;
         this.session = this.load();
+        if (this.session) {
+            if (this.stale()) this.initial = this.refreshSession();
+            else this.schedule();
+        }
 
-        const w = globalThis as { addEventListener?: (type: string, cb: (e: { key: string | null }) => void) => void };
-        if (this.storage && typeof w.addEventListener === 'function' && !options.storage) {
+        const w = globalThis as {
+            addEventListener?: (type: string, cb: (e: { key: string | null }) => void) => void;
+            document?: { visibilityState?: string; addEventListener?: (type: string, cb: () => void) => void };
+        };
+        if (this.shared && typeof w.addEventListener === 'function') {
             w.addEventListener('storage', (e) => {
                 if (e.key !== this.storageKey) return;
-                const next = this.load();
-                const signedIn = !!next && next.access_token !== this.session?.access_token;
-                this.session = next;
-                this.onToken(next?.access_token ?? null);
-                this.emit(next ? (signedIn ? 'SIGNED_IN' : 'USER_UPDATED') : 'SIGNED_OUT');
+                this.adopt(this.load());
             });
         }
+        // Timers stall while a laptop sleeps; catch up when the tab is seen again.
+        w.document?.addEventListener?.('visibilitychange', () => {
+            if (w.document?.visibilityState === 'visible' && this.stale()) void this.refreshSession();
+        });
     }
 
-    /** The current access token, if a user is signed in and the session has not expired. */
+    /** The current access token, if a user is signed in and it has not expired. */
     get accessToken(): string | null {
-        return this.current()?.access_token ?? null;
+        const s = this.current();
+        return s && s.expires_at > now() ? s.access_token : null;
     }
 
     /** Create a user with email and password. Signs the user in when the server returns a session. */
@@ -592,41 +661,40 @@ export class AuthClient {
         password: string;
         options?: { data?: Record<string, unknown> };
     }): Promise<Result<{ user: User; session: Session | null }>> {
-        const res = await this.http.json<TokenResponse | User | { user: User }>('/signup', {
+        const res = await this.keyHttp.json<TokenResponse | User | { user: User }>('/signup', {
             method: 'POST',
             json: { email: credentials.email, password: credentials.password, data: credentials.options?.data },
         });
         if (res.error) return res;
         const body = res.data as Partial<TokenResponse> & Partial<User> & { user?: User };
         if (body.access_token && body.user) {
-            const session = this.store(body as TokenResponse);
+            const session = this.store(body as TokenResponse, 'SIGNED_IN');
             return ok({ user: session.user, session }, res.status);
         }
         const user = (body.user ?? body) as User;
         return ok({ user, session: null }, res.status);
     }
 
-    /** Sign in with email and password. The session is kept and used for every later request. */
+    /** Sign in with email and password. The session is kept, used for every later request and refreshed as needed. */
     async signInWithPassword(credentials: {
         email: string;
         password: string;
     }): Promise<Result<{ user: User; session: Session }>> {
-        const res = await this.http.json<TokenResponse>('/token', {
+        const res = await this.keyHttp.json<TokenResponse>('/token', {
             method: 'POST',
             json: { email: credentials.email, password: credentials.password },
         });
         if (res.error) return res;
-        const session = this.store(res.data);
+        const session = this.store(res.data, 'SIGNED_IN');
         return ok({ user: session.user, session }, res.status);
     }
 
     /** Fetch the signed-in user from the server (validates the access token). */
     async getUser(jwt?: string): Promise<Result<{ user: User }>> {
+        if (!jwt) await this.prepare();
         const token = jwt ?? this.accessToken;
         if (!token) return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
-        const res = await this.http.json<User | { user: User }>('/user', {
-            headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await this.http.json<User | { user: User }>('/user', jwt ? { headers: { Authorization: `Bearer ${jwt}` } } : {});
         if (res.error) return res;
         const user = (res.data && 'user' in res.data ? res.data.user : res.data) as User;
         if (!jwt && this.session) {
@@ -637,69 +705,239 @@ export class AuthClient {
         return ok({ user }, res.status);
     }
 
-    /** The current session from memory or storage. Expired sessions are dropped. */
-    async getSession(): Promise<Success<{ session: Session | null }>> {
-        return ok({ session: this.current() }, 200);
-    }
-
-    /** Use an access token you obtained elsewhere (for example, from a server). */
-    async setSession(accessToken: string): Promise<Result<{ user: User; session: Session }>> {
-        const res = await this.getUser(accessToken);
-        if (res.error) return res;
-        const exp = decodeExp(accessToken);
-        const now = Math.floor(Date.now() / 1000);
-        const session = this.store({
-            access_token: accessToken,
-            token_type: 'bearer',
-            expires_in: exp ? exp - now : 3600,
-            user: res.data.user,
+    /**
+     * Change the signed-in user's password. The server ends all of the user's
+     * sessions, so other devices are signed out; this one gets a new session.
+     */
+    async updateUser(attributes: { password: string; currentPassword: string }): Promise<Result<{ user: User; session: Session }>> {
+        if (!this.current()) return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
+        const res = await this.http.json<TokenResponse>('/user', {
+            method: 'PUT',
+            json: { password: attributes.password, current_password: attributes.currentPassword },
         });
+        if (res.error) return res;
+        const session = this.store(res.data, 'USER_UPDATED');
         return ok({ user: session.user, session }, res.status);
     }
 
-    /** Forget the session. Tokens are stateless JWTs, so this only clears it locally. */
-    async signOut(): Promise<Success<null>> {
-        const had = this.session !== null;
-        this.session = null;
-        this.storage?.removeItem(this.storageKey);
-        this.onToken(null);
-        if (had) this.emit('SIGNED_OUT');
-        return ok(null, 200);
+    /**
+     * The current session from memory or storage. An expired access token is
+     * refreshed first; the session is null when that fails for good.
+     */
+    async getSession(): Promise<Success<{ session: Session | null }>> {
+        await this.prepare();
+        return ok({ session: this.current() }, 200);
     }
 
-    /** Listen for sign in and sign out. The callback fires once right away with `INITIAL_SESSION`. */
+    /** Use tokens you obtained elsewhere (for example, from a server). */
+    async setSession(accessToken: string, refreshToken?: string): Promise<Result<{ user: User; session: Session }>> {
+        const exp = decodeExp(accessToken);
+        if (refreshToken && exp !== null && exp - now() <= REFRESH_MARGIN) {
+            this.session = { access_token: accessToken, refresh_token: refreshToken, token_type: 'bearer', expires_in: 0, expires_at: exp, user: { id: '', email: '' } };
+            return this.refreshSession('SIGNED_IN');
+        }
+        const res = await this.getUser(accessToken);
+        if (res.error) return res;
+        const session = this.store(
+            {
+                access_token: accessToken,
+                refresh_token: refreshToken,
+                token_type: 'bearer',
+                expires_in: exp ? exp - now() : 3600,
+                user: res.data.user,
+            },
+            'SIGNED_IN',
+        );
+        return ok({ user: session.user, session }, res.status);
+    }
+
+    /**
+     * Get a new access token (and refresh token) now. The client does this by
+     * itself; call it to pick up changes made on the server. Fails, and signs
+     * the user out, when the session has ended (signed out elsewhere, revoked,
+     * or unused for 30 days).
+     */
+    refreshSession(event: AuthEvent = 'TOKEN_REFRESHED'): Promise<Result<{ user: User; session: Session }>> {
+        this.refreshing ??= this.refresh(event).finally(() => {
+            this.refreshing = null;
+        });
+        return this.refreshing;
+    }
+
+    /**
+     * Sign out: ends the session on the server and forgets it here. With
+     * `scope: 'global'` every device of the user is signed out; with
+     * `'others'` every device but this one.
+     */
+    async signOut(options: { scope?: 'local' | 'global' | 'others' } = {}): Promise<Result<null>> {
+        const scope = options.scope ?? 'local';
+        const s = this.session;
+        let result: Result<null> = ok(null, 200);
+        if (s) {
+            const q = scope === 'local' ? '' : `?scope=${scope}`;
+            const res = s.refresh_token
+                ? await this.keyHttp.json<null>(`/logout${q}`, { method: 'POST', json: { refresh_token: s.refresh_token } })
+                : s.expires_at > now()
+                  ? await this.keyHttp.json<null>(`/logout${q}`, { method: 'POST', headers: { Authorization: `Bearer ${s.access_token}` } })
+                  : ok(null, 204);
+            // A session the server no longer knows is signed out all the same.
+            if (res.error && res.status !== 400 && res.status !== 401) result = res;
+        }
+        if (scope !== 'others') this.clear('SIGNED_OUT');
+        return result;
+    }
+
+    /** Listen for auth events. The callback fires once right away with `INITIAL_SESSION`. */
     onAuthStateChange(callback: AuthListener): { data: { subscription: { unsubscribe: () => void } } } {
         this.listeners.add(callback);
-        queueMicrotask(() => {
+        void this.initial.then(() => {
             if (this.listeners.has(callback)) callback('INITIAL_SESSION', this.current());
         });
         return { data: { subscription: { unsubscribe: () => this.listeners.delete(callback) } } };
     }
 
+    /** @internal Refreshes before a request when the access token is (about to be) expired. */
+    async prepare(): Promise<void> {
+        await this.pendingRefresh();
+    }
+
+    /**
+     * @internal The refresh in flight, or a new one when the session is stale;
+     * null when there is nothing to wait for (including while backing off
+     * after a failed attempt).
+     */
+    pendingRefresh(): Promise<unknown> | null {
+        if (this.refreshing) return this.refreshing;
+        if (!this.stale() || Date.now() < this.retryAt) return null;
+        return this.refreshSession();
+    }
+
+    /** @internal After a 401 with the user's token: refresh once and say whether to retry. */
+    async unauthorized(used: string | undefined): Promise<boolean> {
+        const s = this.session;
+        if (!s?.refresh_token || !used) return false;
+        if (used !== `Bearer ${s.access_token}`) return true; // refreshed meanwhile
+        const res = await this.refreshSession();
+        return !res.error;
+    }
+
+    /** @internal Whether the session needs a refresh before it is used. */
+    stale(): boolean {
+        const s = this.session;
+        return !!s?.refresh_token && s.expires_at - now() <= REFRESH_MARGIN;
+    }
+
     private current(): Session | null {
-        if (this.session && this.session.expires_at <= Math.floor(Date.now() / 1000)) {
-            this.session = null;
-            this.storage?.removeItem(this.storageKey);
-            this.onToken(null);
-            this.emit('TOKEN_EXPIRED');
-            this.emit('SIGNED_OUT');
-        }
+        const s = this.session;
+        if (s && !s.refresh_token && s.expires_at <= now()) this.clear('TOKEN_EXPIRED');
         return this.session;
     }
 
-    private store(t: TokenResponse): Session {
+    private async refresh(event: AuthEvent): Promise<Result<{ user: User; session: Session }>> {
+        const epoch = this.epoch;
+        const used = this.session?.refresh_token;
+        if (!used) return fail({ code: 'no_session', message: 'No session to refresh' }, 401);
+
+        return withTabLock(`tidepool.auth.refresh:${this.storageKey}`, async () => {
+            // Another tab may have refreshed while this one waited for the lock.
+            if (this.shared) {
+                const stored = this.load();
+                if (stored?.refresh_token && stored.refresh_token !== used && stored.expires_at - now() > REFRESH_MARGIN) {
+                    this.adopt(stored);
+                    return ok({ user: stored.user, session: stored }, 200);
+                }
+            }
+            const res = await this.keyHttp.json<TokenResponse>('/token?grant_type=refresh_token', {
+                method: 'POST',
+                json: { refresh_token: used },
+                signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(15_000) : undefined,
+            });
+            if (epoch !== this.epoch) {
+                return fail({ code: 'session_changed', message: 'The session changed while it was being refreshed' }, 409);
+            }
+            if (res.error) {
+                if (res.status === 400 || res.status === 401) {
+                    this.clear('TOKEN_EXPIRED');
+                } else {
+                    // Offline or a server hiccup: keep the session and try again soon.
+                    this.retryLater();
+                }
+                return res;
+            }
+            this.failures = 0;
+            this.retryAt = 0;
+            const session = this.store(res.data, event);
+            return ok({ user: session.user, session }, res.status);
+        });
+    }
+
+    private store(t: TokenResponse, event: AuthEvent): Session {
         const expiresIn = t.expires_in ?? decodeExpiresIn(t.access_token) ?? 3600;
+        // A new session (not a refresh of this one) outdates refreshes in flight.
+        if (event !== 'TOKEN_REFRESHED') this.epoch++;
         this.session = {
             access_token: t.access_token,
+            refresh_token: t.refresh_token,
             token_type: t.token_type ?? 'bearer',
             expires_in: expiresIn,
-            expires_at: Math.floor(Date.now() / 1000) + expiresIn,
+            expires_at: now() + expiresIn,
             user: t.user,
         };
         this.save();
-        this.onToken(this.session.access_token);
-        this.emit('SIGNED_IN');
+        this.schedule();
+        this.onToken(this.session.access_token, event);
+        this.emit(event);
         return this.session;
+    }
+
+    /** Takes over a session another tab stored (or removed). */
+    private adopt(next: Session | null): void {
+        const prev = this.session;
+        if (next?.access_token === prev?.access_token) return;
+        this.epoch++;
+        this.session = next;
+        this.schedule();
+        if (!next) {
+            this.onToken(null, 'SIGNED_OUT');
+            this.emit('SIGNED_OUT');
+            return;
+        }
+        const event: AuthEvent = prev && prev.user.id === next.user.id ? 'TOKEN_REFRESHED' : 'SIGNED_IN';
+        this.onToken(next.access_token, event);
+        this.emit(event);
+    }
+
+    private clear(reason: 'SIGNED_OUT' | 'TOKEN_EXPIRED'): void {
+        const had = this.session !== null;
+        this.epoch++;
+        this.session = null;
+        this.schedule();
+        this.storage?.removeItem(this.storageKey);
+        this.onToken(null, 'SIGNED_OUT');
+        if (!had) return;
+        if (reason === 'TOKEN_EXPIRED') this.emit('TOKEN_EXPIRED');
+        this.emit('SIGNED_OUT');
+    }
+
+    /** Sets the timer for the next refresh. */
+    private schedule(delaySeconds?: number): void {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = null;
+        const s = this.session;
+        if (!s?.refresh_token) return;
+        const wait = delaySeconds ?? Math.max(0, s.expires_at - REFRESH_MARGIN - now());
+        this.timer = setTimeout(() => {
+            this.timer = null;
+            void this.refreshSession();
+        }, wait * 1000);
+        unrefTimer(this.timer);
+    }
+
+    private retryLater(): void {
+        this.failures++;
+        const delay = Math.min(60, 2 ** this.failures);
+        this.retryAt = Date.now() + delay * 1000;
+        this.schedule(delay);
     }
 
     private save(): void {
@@ -711,7 +949,8 @@ export class AuthClient {
             const raw = this.storage?.getItem(this.storageKey);
             if (!raw) return null;
             const s = JSON.parse(raw) as Session;
-            return s && typeof s.access_token === 'string' && s.expires_at > Date.now() / 1000 ? s : null;
+            if (!s || typeof s.access_token !== 'string') return null;
+            return s.refresh_token || s.expires_at > now() ? s : null;
         } catch {
             return null;
         }
@@ -744,7 +983,7 @@ function decodeExp(jwt: string): number | null {
 
 function decodeExpiresIn(jwt: string): number | null {
     const exp = decodeExp(jwt);
-    return exp ? exp - Math.floor(Date.now() / 1000) : null;
+    return exp ? exp - now() : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,10 +1466,18 @@ export class RealtimeClient {
     private messageListeners = new Set<(message: unknown, direction: 'in' | 'out') => void>();
     state: ConnectionState = 'idle';
 
+    private opening = false;
+
     constructor(
         private readonly endpoint: string,
         private token: () => string,
         private readonly options: NonNullable<ClientOptions['realtime']> = {},
+        private readonly auth: {
+            /** Resolves once the token is fresh enough to connect with, or returns null when it already is. */
+            ready?: () => Promise<unknown> | null;
+            /** Called when the server closes the socket because its token expired. */
+            expired?: () => Promise<unknown>;
+        } = {},
     ) {}
 
     /** Listen for connection state changes. Returns an unsubscribe function. */
@@ -1250,8 +1497,16 @@ export class RealtimeClient {
         return [...this.channels];
     }
 
-    /** Reconnect with a new token (called automatically on sign in and sign out). */
-    setAuth(): void {
+    /**
+     * Without a token: reconnect with the current one (called automatically on
+     * sign in and sign out). With a refreshed token for the same user: hand it
+     * to the open socket, which then stays open past the old token's expiry.
+     */
+    setAuth(token?: string): void {
+        if (token !== undefined) {
+            if (this.ws?.readyState === 1) this.send({ type: 'access_token', access_token: token });
+            return;
+        }
         if (this.ws) {
             this.ws.onclose = null;
             this.ws.close(1000, 'auth changed');
@@ -1288,7 +1543,18 @@ export class RealtimeClient {
 
     /** Open the socket (subscribing a channel does this for you). */
     connect(): void {
-        if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+        if (this.opening || (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1))) return;
+        const ready = this.auth.ready?.();
+        if (ready) {
+            // Refresh an expired session first: the server refuses an expired token.
+            this.opening = true;
+            this.setState('connecting');
+            void ready.finally(() => {
+                this.opening = false;
+                if (this.channels.size) this.connect();
+            });
+            return;
+        }
         const WS = this.options.WebSocket ?? (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
         if (!WS) {
             for (const c of this.channels) c.status('CHANNEL_ERROR', new Error('WebSocket is not available in this runtime'));
@@ -1347,6 +1613,16 @@ export class RealtimeClient {
             this.setState('closed');
             if (this.channels.size === 0) return;
             for (const c of this.channels) c.status('CLOSED', event.reason ? new Error(event.reason) : undefined);
+            if (event.code === 4001 && this.auth.expired) {
+                // The token expired: refresh the session, then reconnect right away.
+                this.attempts = 0;
+                this.opening = true;
+                void this.auth.expired().finally(() => {
+                    this.opening = false;
+                    if (this.channels.size) this.connect();
+                });
+                return;
+            }
             this.scheduleReconnect();
         };
     }
@@ -1359,8 +1635,8 @@ export class RealtimeClient {
             this.ws.send(data);
             return 'ok';
         }
-        // Subscriptions are re-sent on open; only queue the rest.
-        if (message.type !== 'subscribe' && message.type !== 'join' && message.type !== 'unsubscribe' && message.type !== 'leave') {
+        // Subscriptions are re-sent on open and a new socket uses the current token; only queue the rest.
+        if (!['subscribe', 'join', 'unsubscribe', 'leave', 'access_token'].includes(String(message.type))) {
             this.queue.push(data);
         }
         if (this.channels.size) this.connect();
@@ -1433,20 +1709,32 @@ export class TidepoolClient {
             const token = this.bearer();
             return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
         };
+        const keyHeaders = (): Record<string, string> => ({ ...extra, Authorization: `Bearer ${this.key}` });
+        const tokens: TokenHooks = {
+            prepare: () => this.auth.prepare(),
+            unauthorized: (used) => this.auth.unauthorized(used),
+        };
         const r = encodeURIComponent(ref);
-        this.rest = new Http(`${this.url}/rest/v1/${r}`, fetcher, headers);
-        this.api = new Http(`${this.url}/api/v1/projects/${r}`, fetcher, headers);
-        this.storage = new StorageClient(new Http(`${this.url}/storage/v1/${r}`, fetcher, headers), this.api);
-        this.functions = new FunctionsClient(new Http(`${this.url}/functions/v1/${r}`, fetcher, headers));
+        this.rest = new Http(`${this.url}/rest/v1/${r}`, fetcher, headers, tokens);
+        this.api = new Http(`${this.url}/api/v1/projects/${r}`, fetcher, headers, tokens);
+        this.storage = new StorageClient(new Http(`${this.url}/storage/v1/${r}`, fetcher, headers, tokens), this.api);
+        this.functions = new FunctionsClient(new Http(`${this.url}/functions/v1/${r}`, fetcher, headers, tokens));
         this.realtime = new RealtimeClient(
             options.realtime?.url ?? `${this.url.replace(/^http/, 'ws')}/realtime/v1/${r}`,
             () => this.bearer(),
             options.realtime,
+            {
+                ready: () => this.auth.pendingRefresh(),
+                expired: () => this.auth.refreshSession(),
+            },
         );
-        this.auth = new AuthClient(new Http(`${this.url}/auth/v1/${r}`, fetcher, headers), ref, options.auth, (token) => {
+        const authUrl = `${this.url}/auth/v1/${r}`;
+        this.auth = new AuthClient(new Http(authUrl, fetcher, headers, tokens), new Http(authUrl, fetcher, keyHeaders), ref, options.auth, (token, event) => {
             const changed = token !== this.userToken;
             this.userToken = token;
-            if (changed) this.realtime.setAuth();
+            if (!changed) return;
+            if (event === 'TOKEN_REFRESHED' && token) this.realtime.setAuth(token);
+            else this.realtime.setAuth();
         });
         this.userToken = this.auth.accessToken;
     }

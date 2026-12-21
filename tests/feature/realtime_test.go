@@ -12,6 +12,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"app/access"
+	"app/handlers/realtimesockets"
+	"app/realtime"
 	"app/services"
 	"app/tursodb"
 )
@@ -132,4 +135,64 @@ func expect(t *testing.T, ws *websocket.Conn, typ string, check func(map[string]
 			return m
 		}
 	}
+}
+
+// userSocket connects as the end user of jwt, the way the realtime route does.
+func userSocket(t *testing.T, client interface{ Context() context.Context }, f fixture, jwt string) *websocket.Conn {
+	t.Helper()
+	eu, err := access.VerifyJWT(&f.project, jwt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := realtimesockets.AuthOf(&access.Principal{EndUser: eu, Project: &f.project})
+	hub := services.From(client.Context()).Realtime
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hub.Serve(w, r.WithContext(realtime.WithAuth(r.Context(), auth)), f.project.Ref, true)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.CloseNow() })
+	return ws
+}
+
+func TestRealtimeClosesConnectionsWhoseTokenExpires(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	jwt := func(sub string, ttl time.Duration) string {
+		token, err := access.SignJWT(&f.project, map[string]any{"sub": sub, "role": "authenticated"}, ttl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+
+	stale := userSocket(t, client, f, jwt("ada", 2*time.Second))
+	renewed := userSocket(t, client, f, jwt("ada", 2*time.Second))
+
+	send(t, stale, map[string]any{"type": "access_token", "id": "a", "access_token": jwt("bob", time.Hour)})
+	expect(t, stale, "error", func(m map[string]any) bool { return strings.Contains(m["message"].(string), "another user") })
+	send(t, stale, map[string]any{"type": "access_token", "id": "b", "access_token": "nope"})
+	expect(t, stale, "error", func(m map[string]any) bool { return strings.Contains(m["message"].(string), "invalid access token") })
+	send(t, renewed, map[string]any{"type": "access_token", "id": "c", "access_token": jwt("ada", time.Hour)})
+	expect(t, renewed, "ack", func(m map[string]any) bool { return m["id"] == "c" })
+
+	expect(t, stale, "error", func(m map[string]any) bool { return strings.Contains(m["message"].(string), "expired") })
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, _, err := stale.Read(ctx); websocket.CloseStatus(err) != realtime.CloseTokenExpired {
+		t.Fatalf("want close code 4001, got %v", err)
+	}
+
+	send(t, renewed, map[string]any{"type": "ping"})
+	expect(t, renewed, "pong", nil)
+
+	key := realtimeSocket(t, client, f, true)
+	send(t, key, map[string]any{"type": "access_token", "access_token": jwt("ada", time.Hour)})
+	expect(t, key, "error", func(m map[string]any) bool { return strings.Contains(m["message"].(string), "API key") })
 }

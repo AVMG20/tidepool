@@ -43,6 +43,10 @@ var (
 	AccountScopes = []string{ScopeProjectsRead, ScopeProjectsCreate, ScopeProjectsDelete}
 	ProjectScopes = []string{ScopeDataRead, ScopeDataWrite, ScopeSchemaWrite, ScopeSQL, ScopeFunctions, ScopeWebhooks, ScopeRealtime, ScopeAuthAdmin}
 	AnonScopes    = []string{ScopeDataRead, ScopeRealtime}
+	// AnonAllowedScopes are the only scopes an anon key may hold: it ships
+	// to browsers, so anything that bypasses hooks (sql, schema:write, ...)
+	// would hand the project to anyone who opens the app.
+	AnonAllowedScopes = []string{ScopeDataRead, ScopeDataWrite, ScopeRealtime}
 )
 
 // Token is an API key. Only a SHA-256 hash of the secret is stored, except
@@ -68,6 +72,9 @@ type Token struct {
 }
 
 func (t Token) Can(scope string) bool {
+	if t.Role == RoleAnon && !slices.Contains(AnonAllowedScopes, scope) {
+		return false
+	}
 	return slices.Contains(t.Scopes.V, scope)
 }
 

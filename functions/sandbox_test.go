@@ -1,0 +1,144 @@
+package functions
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"app/functions/tidepool"
+)
+
+func handler(body string, imports ...string) string {
+	src := "package main\n\nimport (\n\t\"tidepool\"\n"
+	for _, imp := range imports {
+		src += "\t\"" + imp + "\"\n"
+	}
+	return src + ")\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {\n" + body + "\n}\n"
+}
+
+func run(t *testing.T, source string, timeout time.Duration) (any, error, time.Duration) {
+	t.Helper()
+	p, err := compile(source)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	value, err, _ := p.call(ctx, entryHandle, tidepool.NewContext(tidepool.Options{Ctx: ctx}), &tidepool.Request{}, nil)
+	return value, err, time.Since(start)
+}
+
+// settle waits for the goroutines of stopped functions to finish.
+func settle(t *testing.T, baseline int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > baseline {
+		if time.Now().After(deadline) {
+			buf := make([]byte, 1<<16)
+			t.Fatalf("%d goroutines left over (baseline %d):\n%s", runtime.NumGoroutine(), baseline, buf[:runtime.Stack(buf, true)])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestASleepingFunctionStopsAtItsTimeout(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	cases := map[string]string{
+		"sleep":       `time.Sleep(time.Hour); return "woke", nil`,
+		"sleep loop":  `for { time.Sleep(time.Millisecond) }`,
+		"after":       `<-time.After(time.Hour); return "woke", nil`,
+		"timer":       `t := time.NewTimer(time.Hour); <-t.C; return "woke", nil`,
+		"select":      `select { case <-time.After(time.Hour): }; return "woke", nil`,
+		"recovered":   `defer func() { recover() }(); time.Sleep(time.Hour); return "woke", nil`,
+		"short sleep": `time.Sleep(time.Millisecond); time.Sleep(time.Hour); return nil, nil`,
+	}
+	for name, body := range cases {
+		value, err, took := run(t, handler(body, "time"), 100*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) || value != nil {
+			t.Errorf("%s: want a timeout, got %v, %v", name, value, err)
+		}
+		if took > time.Second {
+			t.Errorf("%s: took %s to stop", name, took)
+		}
+	}
+	settle(t, baseline)
+}
+
+func TestAnInfiniteLoopIsStopped(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	for _, body := range []string{`for {}`, `n := 0; for { n++ }`, `for { _ = strings.Repeat("x", 10) }`} {
+		_, err, took := run(t, handler(body, "strings"), 100*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) || took > time.Second {
+			t.Errorf("%s: got %v after %s", body, err, took)
+		}
+	}
+	settle(t, baseline)
+}
+
+func TestHugeAllocationsFailInsteadOfCrashing(t *testing.T) {
+	cases := map[string]string{
+		"make":          `b := make([]byte, 1<<40); return len(b), nil`,
+		"make cap":      `b := make([]byte, 0, 1<<40); return len(b), nil`,
+		"make int64":    `n := int64(1) << 40; b := make([]int64, n); return len(b), nil`,
+		"make elements": `b := make([]int64, 10<<20); return len(b), nil`,
+		"make map":      `m := make(map[int]string, 1<<40); return len(m), nil`,
+		"repeat":        `return len(strings.Repeat("x", 1<<40)), nil`,
+		"bytes repeat":  `return len(bytes.Repeat([]byte("xy"), 1<<40)), nil`,
+		"replace":       `s := strings.Repeat("x", 1<<20); return len(strings.ReplaceAll(s, "", strings.Repeat("y", 1<<10))), nil`,
+		"in a func":     `return grow(1 << 40), nil }; func grow(n int) int { return len(make([]string, n))`,
+	}
+	for name, body := range cases {
+		_, err, _ := run(t, handler(body, "strings", "bytes"), 5*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "MiB limit") {
+			t.Errorf("%s: want an allocation error, got %v", name, err)
+		}
+	}
+
+	value, err, _ := run(t, handler(`b := make([]byte, 3, 10); m := make(map[string]int, 4); m["a"] = len(b); return len(strings.Repeat("ab", 3)) + m["a"] + cap(make(chan int, 2)), nil`, "strings"), time.Second)
+	if err != nil || value != 11 {
+		t.Fatalf("small allocations should work, got %v, %v", value, err)
+	}
+
+	if err := Check(handler(`var a [1 << 40]byte; return len(a), nil`), true, false); err == nil || !strings.Contains(err.Error(), "arrays may hold") {
+		t.Fatalf("want a build error for a huge array, got %v", err)
+	}
+	if err := Check("package main\n\nimport \"tidepool\"\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {\n\tb := make([]int, 2)\n\treturn b, undefined\n}\n", true, false); err == nil || !strings.HasPrefix(err.Error(), "7:12") {
+		t.Fatalf("guarding make must keep build error positions, got %v", err)
+	}
+}
+
+func TestTheWatchdogStopsFunctionsWhenMemoryRunsLow(t *testing.T) {
+	w := newWatchdog()
+	w.every = time.Millisecond
+	w.threshold = func() uint64 { return 0 }
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	done := w.track(cancel)
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the watchdog did not stop the function")
+	}
+	if !errors.Is(context.Cause(ctx), errMemory) {
+		t.Fatalf("want errMemory, got %v", context.Cause(ctx))
+	}
+	done()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		w.mu.Lock()
+		watching := w.watching
+		w.mu.Unlock()
+		if !watching {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the watchdog should stop once no function runs")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

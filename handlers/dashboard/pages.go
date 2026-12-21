@@ -80,8 +80,12 @@ func Auth(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	sessions, err := endusers.CountSessions(r, db)
+	if err != nil {
+		return web.Fail(err)
+	}
 
-	return Render(r, "Project/Auth", inertia.Props{"users": users})
+	return Render(r, "Project/Auth", inertia.Props{"users": users, "sessions": sessions})
 }
 
 func Storage(r *web.Request) *web.Response {

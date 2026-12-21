@@ -15,6 +15,7 @@ import (
 	"app/access"
 	"app/endusers"
 	"app/objects"
+	"app/projects"
 	"app/quotas"
 	"app/tursodb"
 )
@@ -67,8 +68,12 @@ func Response(err error) *web.Response {
 		return access.Deny(http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, objects.ErrMimeType) || errors.Is(err, objects.ErrNotImage):
 		return access.Deny(http.StatusUnsupportedMediaType, err.Error())
+	case errors.Is(err, projects.ErrAnonScope):
+		return New(http.StatusUnprocessableEntity, "invalid_scope", err.Error())
 	case errors.Is(err, endusers.ErrExists):
 		return access.Deny(http.StatusConflict, err.Error())
+	case errors.Is(err, endusers.ErrInvalidGrant):
+		return New(http.StatusBadRequest, "invalid_grant", err.Error())
 	case errors.Is(err, endusers.ErrCredentials):
 		return New(http.StatusBadRequest, "invalid_credentials", err.Error())
 	case errors.Is(err, tursodb.ErrNotFound) || db.IsNotFound(err):

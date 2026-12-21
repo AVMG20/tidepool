@@ -1,8 +1,11 @@
-// Package authtokens signs end users in with a password at
-// /auth/v1/{ref}/token.
+// Package authtokens issues end-user sessions at /auth/v1/{ref}/token: with
+// a password (the default grant), or with ?grant_type=refresh_token for the
+// next access token of a session.
 package authtokens
 
 import (
+	"net/http"
+
 	"go.laravel.com/web"
 
 	"app/access"
@@ -11,15 +14,20 @@ import (
 	"app/projects"
 )
 
-type credentials struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+type grant struct {
+	GrantType    string `json:"grant_type"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 func Store(r *web.Request) *web.Response {
-	in, res := apierr.Decode[credentials](r)
+	in, res := apierr.Decode[grant](r)
 	if res != nil {
 		return res
+	}
+	if t := r.URL.Query().Get("grant_type"); t != "" {
+		in.GrantType = t
 	}
 	project := access.From(r).Project
 	db, err := projects.DB(r, project)
@@ -27,14 +35,27 @@ func Store(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
-	user, err := endusers.Authenticate(r, db, in.Email, in.Password)
-	if err != nil {
-		return apierr.Response(err)
-	}
-	session, err := endusers.Issue(project, user)
-	if err != nil {
-		return apierr.Response(err)
-	}
+	switch in.GrantType {
+	case "", "password":
+		user, err := endusers.Authenticate(r, db, in.Email, in.Password)
+		if err != nil {
+			return apierr.Response(err)
+		}
+		session, err := endusers.StartSession(r, db, project, user, r.UserAgent())
+		if err != nil {
+			return apierr.Response(err)
+		}
+		return web.JSON(session)
 
-	return web.JSON(session)
+	case "refresh_token":
+		if in.RefreshToken == "" {
+			return apierr.New(http.StatusBadRequest, "invalid_grant", "send the refresh_token from the last session as {\"refresh_token\": \"...\"}")
+		}
+		session, err := endusers.Refresh(r, db, project, in.RefreshToken, r.UserAgent())
+		if err != nil {
+			return apierr.Response(err)
+		}
+		return web.JSON(session)
+	}
+	return apierr.New(http.StatusBadRequest, "unsupported_grant_type", "grant_type must be password (the default) or refresh_token")
 }

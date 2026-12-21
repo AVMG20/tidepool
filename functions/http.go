@@ -82,6 +82,8 @@ func render(res Result) Reply {
 		switch {
 		case reply.Status == http.StatusGatewayTimeout:
 			code = "timeout"
+		case errors.Is(res.Err, errMemory) || reply.Status == http.StatusServiceUnavailable:
+			code = "out_of_memory"
 		case errors.As(res.Err, new(*tidepool.Error)):
 			code = "rejected"
 		}

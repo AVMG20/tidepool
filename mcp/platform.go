@@ -98,7 +98,7 @@ var platformTools = []tool{
 	},
 	{
 		name:        "create_token",
-		description: "Create a project API key. role anon is publishable (default scopes data:read, realtime); service is secret (default all scopes). Returns the secret once.",
+		description: "Create a project API key. role anon is publishable (default scopes data:read, realtime; it may only hold data:read, data:write and realtime); service is secret (default all scopes). Returns the secret once.",
 		params: object{
 			"name":       str("A label."),
 			"role":       object{"type": "string", "enum": []string{models.RoleAnon, models.RoleService}, "description": "Key role (default service)."},
@@ -177,7 +177,7 @@ var platformTools = []tool{
 	},
 	{
 		name:        "issue_user_token",
-		description: `Sign in as an end user without their password and return their session {access_token, token_type, expires_in, user}, the same as POST /auth/v1/{ref}/token. Use the access_token as "Authorization: Bearer <token>" on REST, storage and functions to test what a signed-in user can do (role authenticated: hidden and read_only columns apply, hooks see ctx.User.ID). Pass id or email.`,
+		description: `Sign in as an end user without their password and return their session {access_token, token_type, expires_in, expires_at, refresh_token, user}, the same as POST /auth/v1/{ref}/token. Use the access_token as "Authorization: Bearer <token>" on REST, storage and functions to test what a signed-in user can do (role authenticated: hidden and read_only columns apply, hooks see ctx.User.ID). Pass id or email.`,
 		params:      object{"id": str("The user's id."), "email": str("Or the user's email address.")},
 		scope:       models.ScopeAuthAdmin,
 		run: func(c *call) (any, error) {
@@ -197,12 +197,41 @@ var platformTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			return endusers.Issue(c.project, user)
+			return endusers.StartSession(c.ctx, db, c.project, user, "MCP issue_user_token")
+		},
+	},
+	{
+		name:        "sign_out_user",
+		description: "Sign an end user out everywhere: end all of their sessions, so no device can refresh its access token. Access tokens already issued keep working until they expire (at most an hour). Pass id or email. Returns {revoked: <number of sessions>}.",
+		params:      object{"id": str("The user's id."), "email": str("Or the user's email address.")},
+		scope:       models.ScopeAuthAdmin,
+		run: func(c *call) (any, error) {
+			db, err := c.db()
+			if err != nil {
+				return nil, err
+			}
+			var user endusers.User
+			switch {
+			case c.optStr("id") != "":
+				user, err = endusers.Find(c.ctx, db, c.optStr("id"))
+			case c.optStr("email") != "":
+				user, err = endusers.FindByEmail(c.ctx, db, c.optStr("email"))
+			default:
+				return nil, fmt.Errorf("pass the user's id or email (see list_users)")
+			}
+			if err != nil {
+				return nil, err
+			}
+			n, err := endusers.SignOutEverywhere(c.ctx, db, user.ID, "")
+			if err != nil {
+				return nil, err
+			}
+			return object{"revoked": n}, nil
 		},
 	},
 	{
 		name:        "delete_user",
-		description: "Delete an end user by id.",
+		description: "Delete an end user by id. This also ends their sessions.",
 		params:      object{"id": str("The user's id.")},
 		required:    []string{"id"},
 		scope:       models.ScopeAuthAdmin,

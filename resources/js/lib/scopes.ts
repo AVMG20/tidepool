@@ -15,3 +15,6 @@ export const SCOPE_INFO: Record<string, string> = {
 };
 
 export const ANON_SCOPES = ['data:read', 'realtime'];
+
+/** The only scopes an anon (publishable) key may hold. Keep in sync with models.AnonAllowedScopes. */
+export const ANON_ALLOWED_SCOPES = ['data:read', 'data:write', 'realtime'];

@@ -310,6 +310,200 @@ describe('auth', () => {
     });
 });
 
+/** A JWT-shaped token that expires `seconds` from now. */
+function jwt(seconds: number, sub = 'u1'): string {
+    const payload = btoa(JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + seconds })).replace(/=+$/, '');
+    return `h.${payload}.s${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function memoryStorage() {
+    const store = new Map<string, string>();
+    return {
+        store,
+        storage: {
+            getItem: (k: string) => store.get(k) ?? null,
+            setItem: (k: string, v: string) => void store.set(k, v),
+            removeItem: (k: string) => void store.delete(k),
+        },
+    };
+}
+
+const user = { id: 'u1', email: 'a@b.c' };
+const tokenResponse = (refresh: string, access = jwt(3600)) => ({ access_token: access, refresh_token: refresh, token_type: 'bearer', expires_in: 3600, user });
+const KEY_AUTH = `Bearer ${KEY}`;
+
+describe('sessions', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('refreshes shortly before the access token expires', async () => {
+        const first = tokenResponse('r1');
+        const second = tokenResponse('r2');
+        const { tp, calls } = client(json(first), json(second), json([]));
+        const events: string[] = [];
+        tp.auth.onAuthStateChange((e) => events.push(e));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        expect(calls[0]!.headers.Authorization).toBe(KEY_AUTH);
+
+        await vi.advanceTimersByTimeAsync((3600 - 120) * 1000);
+        expect(calls).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(61 * 1000);
+        expect(calls).toHaveLength(2);
+        expect(calls[1]!.url).toBe(`${URL_}/auth/v1/${REF}/token?grant_type=refresh_token`);
+        expect(calls[1]!.headers.Authorization).toBe(KEY_AUTH);
+        expect(calls[1]!.body).toEqual({ refresh_token: 'r1' });
+        expect(events).toContain('TOKEN_REFRESHED');
+        expect(events).not.toContain('SIGNED_OUT');
+
+        await tp.from('t').select();
+        expect(calls[2]!.headers.Authorization).toBe(`Bearer ${second.access_token}`);
+        expect((await tp.auth.getSession()).data.session?.refresh_token).toBe('r2');
+    });
+
+    it('refreshes an expired session on load before the first request', async () => {
+        const { store, storage } = memoryStorage();
+        store.set(`tidepool.auth.${REF}`, JSON.stringify({ ...tokenResponse('r1', jwt(-10)), expires_at: Math.floor(Date.now() / 1000) - 10 }));
+        const fresh = tokenResponse('r2');
+        const m = mockFetch(json(fresh), json([{ id: 1 }]));
+        const tp = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { storage } });
+
+        const initial: (string | undefined)[] = [];
+        tp.auth.onAuthStateChange((e, s) => e === 'INITIAL_SESSION' && initial.push(s?.refresh_token));
+        const { data } = await tp.auth.getSession();
+        expect(data.session?.access_token).toBe(fresh.access_token);
+        expect(m.calls[0]!.body).toEqual({ refresh_token: 'r1' });
+
+        await tp.from('t').select();
+        expect(m.calls).toHaveLength(2);
+        expect(m.calls[1]!.headers.Authorization).toBe(`Bearer ${fresh.access_token}`);
+        expect(initial).toEqual(['r2']);
+        expect(JSON.parse(store.get(`tidepool.auth.${REF}`)!).refresh_token).toBe('r2');
+    });
+
+    it('refreshes once after a 401 and retries the request', async () => {
+        const fresh = tokenResponse('r2');
+        const { tp, calls } = client(
+            json(tokenResponse('r1')),
+            json({ error: { code: 'unauthorized', message: 'jwt expired' } }, 401),
+            json(fresh),
+            json([{ id: 1 }]),
+            json({ error: { code: 'unauthorized', message: 'nope' } }, 401),
+            json(tokenResponse('r3')),
+            json({ error: { code: 'unauthorized', message: 'still nope' } }, 401),
+        );
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+
+        const { data, error } = await tp.from('t').select();
+        expect(error).toBeNull();
+        expect(data).toEqual([{ id: 1 }]);
+        expect(calls[2]!.url).toContain('grant_type=refresh_token');
+        expect(calls[3]!.headers.Authorization).toBe(`Bearer ${fresh.access_token}`);
+
+        const again = await tp.from('t').select();
+        expect(again.error?.status).toBe(401);
+        expect(calls).toHaveLength(7);
+    });
+
+    it('shares one refresh between concurrent requests', async () => {
+        const { tp, calls } = client(json({ ...tokenResponse('r1'), expires_in: 30 }), json(tokenResponse('r2')), json([]), json([]));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        await Promise.all([tp.from('a').select(), tp.from('b').select()]);
+        expect(calls.filter((c) => c.url.includes('grant_type=refresh_token'))).toHaveLength(1);
+        expect(calls).toHaveLength(4);
+    });
+
+    it('signs out only when the refresh is refused', async () => {
+        const { tp } = client(
+            json(tokenResponse('r1')),
+            new Error('offline'),
+            json({ error: { code: 'invalid_grant', message: 'the session has ended' } }, 400),
+        );
+        const events: string[] = [];
+        tp.auth.onAuthStateChange((e) => events.push(e));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+
+        const offline = await tp.auth.refreshSession();
+        expect(offline.error?.code).toBe('network_error');
+        expect((await tp.auth.getSession()).data.session?.refresh_token).toBe('r1');
+        expect(events).not.toContain('SIGNED_OUT');
+
+        const refused = await tp.auth.refreshSession();
+        expect(refused.error?.code).toBe('invalid_grant');
+        expect((await tp.auth.getSession()).data.session).toBeNull();
+        expect(events.slice(-2)).toEqual(['TOKEN_EXPIRED', 'SIGNED_OUT']);
+    });
+
+    it('signOut ends the session on the server', async () => {
+        const { tp, calls } = client(json(tokenResponse('r1')), json(null, 204), json(tokenResponse('r2')), json({ error: { code: 'invalid_grant', message: 'gone' } }, 400));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        expect((await tp.auth.signOut()).error).toBeNull();
+        expect(calls[1]!.url).toBe(`${URL_}/auth/v1/${REF}/logout`);
+        expect(calls[1]!.headers.Authorization).toBe(KEY_AUTH);
+        expect(calls[1]!.body).toEqual({ refresh_token: 'r1' });
+        expect((await tp.auth.getSession()).data.session).toBeNull();
+
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        expect((await tp.auth.signOut({ scope: 'global' })).error).toBeNull();
+        expect(calls[3]!.url).toBe(`${URL_}/auth/v1/${REF}/logout?scope=global`);
+        expect((await tp.auth.getSession()).data.session).toBeNull();
+    });
+
+    it('updateUser changes the password and keeps this device signed in', async () => {
+        const fresh = tokenResponse('r2');
+        const { tp, calls } = client(json(tokenResponse('r1')), json(fresh));
+        const events: string[] = [];
+        tp.auth.onAuthStateChange((e) => events.push(e));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        const { error } = await tp.auth.updateUser({ password: 'new-secret', currentPassword: 'x' });
+        expect(error).toBeNull();
+        expect(calls[1]!.method).toBe('PUT');
+        expect(calls[1]!.body).toEqual({ password: 'new-secret', current_password: 'x' });
+        expect((await tp.auth.getSession()).data.session?.refresh_token).toBe('r2');
+        expect(events).toContain('USER_UPDATED');
+    });
+
+    it('lets one tab refresh and the others adopt its session', async () => {
+        const { store, storage } = memoryStorage();
+        const listeners: ((e: { key: string | null }) => void)[] = [];
+        const g = globalThis as unknown as Record<string, unknown>;
+        const saved = { localStorage: g.localStorage, addEventListener: g.addEventListener };
+        g.localStorage = storage;
+        g.addEventListener = (type: string, cb: (e: { key: string | null }) => void) => type === 'storage' && listeners.push(cb);
+        try {
+            const key = `tidepool.auth.${REF}`;
+            store.set(key, JSON.stringify({ ...tokenResponse('r1'), expires_at: Math.floor(Date.now() / 1000) + 3600 }));
+            const fresh = tokenResponse('r2');
+            const a = mockFetch(json(fresh));
+            const b = mockFetch();
+            const tabA = createClient(URL_, REF, KEY, { fetch: a.fetch });
+            const tabB = createClient(URL_, REF, KEY, { fetch: b.fetch });
+            const events: string[] = [];
+            tabB.auth.onAuthStateChange((e) => events.push(e));
+
+            await tabA.auth.refreshSession();
+            expect(JSON.parse(store.get(key)!).refresh_token).toBe('r2');
+
+            // Tab B refreshes before it hears about it: it takes the stored session instead of spending r1.
+            const res = await tabB.auth.refreshSession();
+            expect(res.data?.session.refresh_token).toBe('r2');
+            expect(b.calls).toHaveLength(0);
+            expect(events).toContain('TOKEN_REFRESHED');
+
+            for (const l of listeners) l({ key });
+            store.delete(key);
+            for (const l of listeners) l({ key });
+            expect(events.at(-1)).toBe('SIGNED_OUT');
+        } finally {
+            g.localStorage = saved.localStorage;
+            g.addEventListener = saved.addEventListener;
+        }
+    });
+});
+
 describe('storage', () => {
     it('uploads with PUT and the blob type', async () => {
         const { tp, calls } = client(json({ bucket: 'avatars', name: 'me.png', size: 3 }));
@@ -405,9 +599,9 @@ class FakeSocket {
     receive(msg: unknown) {
         this.onmessage?.({ data: JSON.stringify(msg) });
     }
-    drop() {
+    drop(code = 1006, reason = '') {
         this.readyState = 3;
-        this.onclose?.({ code: 1006, reason: '' });
+        this.onclose?.({ code, reason });
     }
 }
 
@@ -521,6 +715,44 @@ describe('realtime', () => {
         expect(ws.sent.at(-1)).toEqual({ type: 'ping' });
         vi.advanceTimersByTime(1000);
         expect(close).toHaveBeenCalled();
+    });
+
+    it('hands a refreshed token to the open socket', async () => {
+        const fresh = tokenResponse('r2');
+        const m = mockFetch(json(tokenResponse('r1')), json(fresh));
+        const tp = createClient('http://localhost:8080', REF, KEY, {
+            fetch: m.fetch,
+            auth: { persistSession: false },
+            realtime: { WebSocket: FakeSocket as unknown as new (url: string) => WebSocket },
+        });
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        tp.channel('c').on('change', { table: 't' }, () => {}).subscribe();
+        const ws = FakeSocket.instances[0]!;
+        ws.open();
+
+        await tp.auth.refreshSession();
+        expect(ws.sent.at(-1)).toEqual({ type: 'access_token', access_token: fresh.access_token });
+        expect(FakeSocket.instances).toHaveLength(1);
+    });
+
+    it('refreshes and reconnects when the server closes for an expired token', async () => {
+        const fresh = tokenResponse('r2');
+        const m = mockFetch(json(tokenResponse('r1')), json(fresh));
+        const tp = createClient('http://localhost:8080', REF, KEY, {
+            fetch: m.fetch,
+            auth: { persistSession: false },
+            realtime: { WebSocket: FakeSocket as unknown as new (url: string) => WebSocket },
+        });
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        tp.channel('c').on('change', { table: 't' }, () => {}).subscribe();
+        const first = FakeSocket.instances[0]!;
+        first.open();
+
+        first.drop(4001, 'token expired');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(m.calls[1]!.url).toContain('grant_type=refresh_token');
+        const second = FakeSocket.instances[1]!;
+        expect(second.url).toContain(`apikey=${encodeURIComponent(fresh.access_token)}`);
     });
 
     it('closes the socket when the last channel is removed', () => {

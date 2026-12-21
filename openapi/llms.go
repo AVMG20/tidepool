@@ -91,7 +91,8 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 
 	w("## Auth")
 	w("")
-	w("`POST /auth/v1/%s/signup {email, password, data?}` and `POST /auth/v1/%s/token {email, password}` return `{access_token, token_type, expires_in, user}`; `GET /auth/v1/%s/user` with the JWT returns the user. Send the anon key (`apikey` header) with signup and token. Then call REST, storage and functions with `Authorization: Bearer <access_token>`.", ref, ref, ref)
+	w("`POST /auth/v1/%s/signup {email, password, data?}` and `POST /auth/v1/%s/token {email, password}` return `{access_token, token_type, expires_in, expires_at, refresh_token, user}`; `GET /auth/v1/%s/user` with the JWT returns the user. Send the anon key (`apikey` header) with signup and token. Then call REST, storage and functions with `Authorization: Bearer <access_token>`.", ref, ref, ref)
+	w("Access tokens last an hour. Before then, `POST /auth/v1/%s/token?grant_type=refresh_token {refresh_token}` (with the anon key) returns a new access token and a new refresh token; the old one stops working (reusing it after 30 seconds ends the session). A session ends after 30 days without a refresh. `POST /auth/v1/%s/logout` with the JWT (or `{refresh_token}`) signs out; `?scope=global` signs out everywhere.", ref, ref)
 	w("")
 
 	w("## Storage")

@@ -26,7 +26,7 @@ import { useApi } from '@/composables/useApi';
 import { confirm } from '@/composables/useConfirm';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatDate, timeAgo } from '@/lib/format';
-import { ANON_SCOPES } from '@/lib/scopes';
+import { ANON_ALLOWED_SCOPES, ANON_SCOPES } from '@/lib/scopes';
 import type { Project, Token } from '@/types';
 
 const props = defineProps<{ project: Project; tokens: Token[]; scopes: string[] }>();
@@ -227,10 +227,15 @@ function expired(t: Token) {
                             </label>
                         </RadioGroup>
                     </fieldset>
-                    <ScopePicker v-model="form.scopes" :scopes="scopes" id-prefix="key-scope" />
-                    <p v-if="form.role === 'anon' && form.scopes.some((s) => !ANON_SCOPES.includes(s))" class="flex items-start gap-2 text-xs text-warning">
+                    <ScopePicker
+                        v-model="form.scopes"
+                        :scopes="scopes"
+                        :allowed="form.role === 'anon' ? ANON_ALLOWED_SCOPES : undefined"
+                        id-prefix="key-scope"
+                    />
+                    <p v-if="form.role === 'anon'" class="flex items-start gap-2 text-xs text-muted-foreground">
                         <ShieldAlert class="mt-px size-3.5 shrink-0" />
-                        Anon keys are meant to be public. Anyone who opens your app can use these extra scopes.
+                        Anon keys are public, so they can only read, write rows and use realtime. Your hooks still decide what each caller may change.
                     </p>
                     <Field label="Expires" for="key-expires" optional hint="Leave empty for a key that never expires.">
                         <Input id="key-expires" v-model="form.expires" type="date" :min="minDate" class="w-48" />

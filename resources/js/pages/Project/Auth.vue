@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { router } from '@inertiajs/vue3';
-import { Loader2, Plus, Search, Trash2, UserRound, Users } from '@lucide/vue';
+import { Loader2, LogOut, Plus, Search, Trash2, UserRound, Users } from '@lucide/vue';
 import { computed, reactive, ref } from 'vue';
 import { toast } from 'vue-sonner';
 import CodeBlock from '@/components/CodeBlock.vue';
@@ -28,7 +28,7 @@ import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatDate, formatNumber, timeAgo } from '@/lib/format';
 import type { EndUser, Project } from '@/types';
 
-const props = defineProps<{ project: Project; users: EndUser[] }>();
+const props = defineProps<{ project: Project; users: EndUser[]; sessions: Record<string, number> }>();
 
 const api = useApi();
 const query = ref('');
@@ -82,10 +82,32 @@ async function submit() {
     router.reload({ only: ['users'] });
 }
 
+function sessionsOf(u: EndUser) {
+    return props.sessions[String(u.id)] ?? 0;
+}
+
+async function signOut(u: EndUser) {
+    const n = sessionsOf(u);
+    const ok = await confirm({
+        title: `Sign ${u.email} out everywhere?`,
+        description: `Ends ${n === 1 ? 'their session' : `all ${n} of their sessions`}, so they have to sign in again on every device. Access tokens already issued keep working until they expire (at most an hour).`,
+        confirmText: 'Sign out everywhere',
+        destructive: true,
+    });
+    if (!ok) return;
+    const res = await api.del<{ revoked: number }>(`/users/${encodeURIComponent(String(u.id))}/sessions`);
+    if (res.error) {
+        toast.error('Could not sign the user out', { description: res.error.message });
+        return;
+    }
+    toast.success(`Signed ${u.email} out of ${formatNumber(res.data?.revoked ?? 0)} ${res.data?.revoked === 1 ? 'session' : 'sessions'}`);
+    router.reload({ only: ['sessions'] });
+}
+
 async function remove(u: EndUser) {
     const ok = await confirm({
         title: `Delete ${u.email}?`,
-        description: 'The user can no longer sign in. Tokens already issued stay valid until they expire (one hour). Rows they own are not touched.',
+        description: 'The user can no longer sign in and their sessions end. Access tokens already issued stay valid until they expire (at most an hour). Rows they own are not touched.',
         confirmText: 'Delete user',
         destructive: true,
     });
@@ -96,7 +118,7 @@ async function remove(u: EndUser) {
         return;
     }
     toast.success(`Deleted ${u.email}`);
-    router.reload({ only: ['users'] });
+    router.reload({ only: ['users', 'sessions'] });
 }
 
 function hasData(u: EndUser) {
@@ -104,7 +126,7 @@ function hasData(u: EndUser) {
 }
 
 const base = computed(() => `${props.project.api_url}/auth/v1/${props.project.ref}`);
-const jsSnippet = `// Sign up and sign in; the session is kept in localStorage
+const jsSnippet = `// Sign up and sign in; the session is kept in localStorage and refreshed automatically
 await tp.auth.signUp({ email, password, options: { data: { name: 'Ada' } } })
 const { data, error } = await tp.auth.signInWithPassword({ email, password })
 
@@ -156,8 +178,9 @@ const curlSnippet = computed(
                                 <TableHead>User</TableHead>
                                 <TableHead>Created</TableHead>
                                 <TableHead>Last sign in</TableHead>
+                                <TableHead>Sessions</TableHead>
                                 <TableHead>Metadata</TableHead>
-                                <TableHead class="w-10"><span class="sr-only">Actions</span></TableHead>
+                                <TableHead class="w-20"><span class="sr-only">Actions</span></TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -175,6 +198,7 @@ const curlSnippet = computed(
                                 </TableCell>
                                 <TableCell class="text-muted-foreground">{{ formatDate(u.created_at) }}</TableCell>
                                 <TableCell class="text-muted-foreground">{{ timeAgo(u.last_sign_in_at ?? null) }}</TableCell>
+                                <TableCell class="text-muted-foreground tabular-nums">{{ formatNumber(sessionsOf(u)) }}</TableCell>
                                 <TableCell>
                                     <Popover v-if="hasData(u)">
                                         <PopoverTrigger as-child>
@@ -189,13 +213,25 @@ const curlSnippet = computed(
                                     <span v-else class="text-xs text-subtle-foreground">—</span>
                                 </TableCell>
                                 <TableCell>
-                                    <Button variant="ghost" size="icon-sm" :aria-label="`Delete ${u.email}`" @click="remove(u)">
-                                        <Trash2 />
-                                    </Button>
+                                    <div class="flex items-center justify-end gap-0.5">
+                                        <Button
+                                            variant="ghost"
+                                            size="icon-sm"
+                                            :disabled="sessionsOf(u) === 0"
+                                            :aria-label="`Sign ${u.email} out everywhere`"
+                                            :title="sessionsOf(u) === 0 ? 'No active sessions' : 'Sign out everywhere'"
+                                            @click="signOut(u)"
+                                        >
+                                            <LogOut />
+                                        </Button>
+                                        <Button variant="ghost" size="icon-sm" :aria-label="`Delete ${u.email}`" title="Delete user" @click="remove(u)">
+                                            <Trash2 />
+                                        </Button>
+                                    </div>
                                 </TableCell>
                             </TableRow>
                             <TableRow v-if="filtered.length === 0">
-                                <TableCell colspan="5" class="py-8 text-center text-muted-foreground">No users match “{{ query }}”.</TableCell>
+                                <TableCell colspan="6" class="py-8 text-center text-muted-foreground">No users match “{{ query }}”.</TableCell>
                             </TableRow>
                         </TableBody>
                     </Table>
@@ -205,11 +241,16 @@ const curlSnippet = computed(
             <aside class="flex flex-col gap-4 self-start rounded-lg border bg-card p-4">
                 <div>
                     <h2 class="text-sm font-medium">Auth endpoints</h2>
-                    <p class="mt-1 text-xs text-muted-foreground">Email and password auth. Tokens are HS256 JWTs valid for an hour.</p>
+                    <p class="mt-1 text-xs text-muted-foreground">
+                        Email and password auth. Access tokens are HS256 JWTs valid for an hour; the refresh token keeps a session going until it goes unused
+                        for 30 days.
+                    </p>
                 </div>
                 <ul class="flex flex-col gap-1.5 font-mono text-xs">
                     <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/signup</span></li>
                     <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/token</span></li>
+                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/token?grant_type=refresh_token</span></li>
+                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/logout</span></li>
                     <li class="flex gap-2"><span class="w-10 text-info">GET</span><span class="truncate">/auth/v1/{{ project.ref }}/user</span></li>
                 </ul>
                 <Tabs default-value="js">

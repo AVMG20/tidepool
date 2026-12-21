@@ -1,6 +1,6 @@
 # Auth
 
-Each project has its own end users, who sign in with email and password and get a JWT. They are stored in the project database (in the hidden `_tp_users` table), separate from Tidepool accounts.
+Each project has its own end users, who sign in with email and password. Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Users and sessions are stored in the project database (in the hidden `_tp_users` and `_tp_sessions` tables), separate from Tidepool accounts.
 
 ## Signing up
 
@@ -43,9 +43,13 @@ curl -X POST https://your-tidepool.example.com/auth/v1/<ref>/token \
   "access_token": "eyJhbGciOiJIUzI1NiIs...",
   "token_type": "bearer",
   "expires_in": 3600,
+  "expires_at": 1798732800,
+  "refresh_token": "q2V0b3Bvb2wtc2Vzc2lvbi1pZC…",
   "user": { "id": "8b0d6c1e-…", "email": "ada@example.com", "data": { "name": "Ada" }, "created_at": "…", "last_sign_in_at": "…" }
 }
 ```
+
+Sign-in, sign-up, refresh, sign-out and password changes share a limit of 30 requests a minute per client.
 
 ## Getting the current user
 
@@ -60,12 +64,56 @@ curl https://your-tidepool.example.com/auth/v1/<ref>/user \
   -H "Authorization: Bearer <access_token>"
 ```
 
+## Staying signed in
+
+The access token lasts an hour. Before it runs out, exchange the refresh token for a new pair. The JS client does this by itself: shortly before expiry, when a page loads with an expired token, and once after a 401.
+
+```bash
+curl -X POST 'https://your-tidepool.example.com/auth/v1/<ref>/token?grant_type=refresh_token' \
+  -H "Authorization: Bearer tp_anon_..." \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "q2V0b3Bvb2wtc2Vzc2lvbi1pZC…"}'
+```
+
+The answer is a new session with a new refresh token; keep that one. Each refresh extends the session to 30 days from now, so a session only ends when it goes unused for 30 days, when the user signs out, or when it is revoked.
+
+Refresh tokens are single use. If two tabs or a retried request use the same token within 30 seconds, both get the session's current tokens. A token reused later than that can only be a copy, so the session is revoked and every device on it has to sign in again. A refused refresh answers `400` with `invalid_grant` and a message that says why.
+
 ## Signing out
 
-Tokens are stateless, so signing out forgets the session on the client.
+`signOut()` ends the session on the server and forgets it on the device. `scope: 'global'` signs the user out on every device, `'others'` everywhere but here.
 
 ```ts
 await tp.auth.signOut()
+await tp.auth.signOut({ scope: 'global' })
+```
+
+```bash
+curl -X POST https://your-tidepool.example.com/auth/v1/<ref>/logout \
+  -H "Authorization: Bearer <access_token>"
+
+# with an expired access token, send the refresh token instead
+curl -X POST https://your-tidepool.example.com/auth/v1/<ref>/logout \
+  -H "Authorization: Bearer tp_anon_..." \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "…"}'
+```
+
+An access token stays valid until it expires (at most an hour) after its session ends. Realtime connections close when it does.
+
+## Changing the password
+
+The user sends their current password with the new one. This ends all of their sessions; the device that made the change gets a new one.
+
+```ts
+const { error } = await tp.auth.updateUser({ password: 'new password', currentPassword: 'correct horse' })
+```
+
+```bash
+curl -X PUT https://your-tidepool.example.com/auth/v1/<ref>/user \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "new password", "current_password": "correct horse"}'
 ```
 
 ## Reacting to sign in and out
@@ -76,7 +124,7 @@ tp.auth.onAuthStateChange((event, session) => {
 })
 ```
 
-Tokens last one hour and there are no refresh tokens. When a session expires the client emits `TOKEN_EXPIRED` and `SIGNED_OUT`.
+Events are `INITIAL_SESSION`, `SIGNED_IN`, `TOKEN_REFRESHED`, `USER_UPDATED`, `SIGNED_OUT` and `TOKEN_EXPIRED`. `TOKEN_EXPIRED` followed by `SIGNED_OUT` means the session ended on the server (expired, revoked, or signed out elsewhere). Being offline does not sign anyone out: the client keeps the session and tries again.
 
 ## What a user may do
 
@@ -125,6 +173,10 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/users \
 
 curl -X DELETE https://your-tidepool.example.com/api/v1/projects/<ref>/users/<user-id> \
   -H "Authorization: Bearer tp_sk_..."
+
+# sign a user out on every device
+curl -X DELETE https://your-tidepool.example.com/api/v1/projects/<ref>/users/<user-id>/sessions \
+  -H "Authorization: Bearer tp_sk_..."
 ```
 
-A deleted user's token keeps working until it expires, unless your hooks check that the user still exists.
+Deleting a user ends their sessions, and so does **Sign out everywhere** on the Authentication page (or the `sign_out_user` MCP tool). Access tokens already issued keep working until they expire, at most an hour later, unless your hooks check that the user still exists.
