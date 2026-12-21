@@ -157,3 +157,32 @@ func TestStoredFilesCannotScriptTheDashboardOrigin(t *testing.T) {
 		t.Fatalf("want a sandboxing CSP, got %q", csp)
 	}
 }
+
+func TestDeletingAProjectRemovesItsFilesAndRenders(t *testing.T) {
+	storage := t.TempDir()
+	client := platform(t, map[string]string{"TIDEPOOL_STORAGE_DIR": storage})
+	f := newProject(t, client)
+	other := newProject(t, client)
+	for _, p := range []fixture{f, other} {
+		api := client.WithToken(p.service)
+		api.PostJSON("/api/v1/projects/"+p.project.Ref+"/buckets", map[string]any{"name": "img"}).AssertCreated()
+		api.PutBody("/storage/v1/"+p.project.Ref+"/object/img/photo.png", "image/png", testPNG(t, 16, 16)).AssertOK()
+		api.Get("/storage/v1/" + p.project.Ref + "/render/img/photo.png?width=8").AssertOK()
+	}
+	if n := cached(t, storage); n != 2 {
+		t.Fatalf("want 2 cached renders, got %d", n)
+	}
+
+	pat := accountToken(t, client, f.user)
+	client.WithToken(pat).DeleteJSON("/api/v1/projects/" + f.project.Ref).AssertNoContent()
+
+	if _, err := os.Stat(filepath.Join(storage, "objects", f.project.Ref)); !os.IsNotExist(err) {
+		t.Fatal("the project's stored files should be gone")
+	}
+	if _, err := os.Stat(filepath.Join(storage, "objects", other.project.Ref, "img", "photo.png")); err != nil {
+		t.Fatal("another project's files must stay")
+	}
+	if n := cached(t, storage); n != 1 {
+		t.Fatalf("only the other project's render should remain, got %d", n)
+	}
+}

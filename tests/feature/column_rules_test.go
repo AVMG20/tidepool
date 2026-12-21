@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -42,5 +43,27 @@ func TestColumnRulesValidateRESTWrites(t *testing.T) {
 	m.ok("set_column_rules", map[string]any{"table": "products", "column": "title", "rules": []string{"required", "alpha"}})
 	if text, failed := m.call("insert_rows", map[string]any{"table": "products", "rows": []any{map[string]any{"title": "Lamp 2"}}}); !failed || text != "Error: The title field must only contain letters." {
 		t.Fatalf("want a validation error, got %s", text)
+	}
+}
+
+func TestMCPExplainsColumnFlagsAndRules(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	m := &mcpClient{t: t, client: client, path: "/mcp/" + f.project.Ref, token: f.service}
+
+	instructions := m.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})["instructions"].(string)
+	for _, want := range []string{"set_column_access", "set_column_rules", "validation_failed"} {
+		if !strings.Contains(instructions, want) {
+			t.Errorf("the MCP instructions should mention %s", want)
+		}
+	}
+	tools := map[string]bool{}
+	for _, tool := range m.rpc("tools/list", nil)["tools"].([]any) {
+		tools[tool.(map[string]any)["name"].(string)] = true
+	}
+	for _, name := range []string{"set_column_access", "set_column_rules", "rotate_webhook_secret"} {
+		if !tools[name] {
+			t.Errorf("missing tool %s", name)
+		}
 	}
 }

@@ -281,7 +281,7 @@ var functionTools = []tool{
 
 var webhookParams = object{
 	"name":    str("A label."),
-	"url":     str("Where to POST changes (http or https)."),
+	"url":     str("Where to POST changes (http or https). Loopback, private and link-local addresses are refused unless the install sets TIDEPOOL_ALLOW_PRIVATE_NETWORK."),
 	"table":   str(`Table to watch, or "*" for every table (default).`),
 	"events":  object{"type": "array", "items": object{"type": "string", "enum": webhooks.Events}, "description": "Events to send (default all)."},
 	"headers": anyObject("Extra request headers (name → value)."),

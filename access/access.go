@@ -179,7 +179,8 @@ func Deny(status int, message string) *web.Response {
 }
 
 func deny(status int, message string) *web.Response {
-	codes := map[int]string{400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 422: "unprocessable", 500: "server_error"}
+	codes := map[int]string{400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 409: "conflict",
+		413: "payload_too_large", 415: "unsupported_media_type", 422: "unprocessable", 429: "too_many_requests", 500: "server_error"}
 	code := codes[status]
 	if code == "" {
 		code = "error"

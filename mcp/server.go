@@ -160,6 +160,10 @@ There is no row-level security. Keys grant coarse scopes (an anon key can read, 
 - on_insert/update/delete: after commit, asynchronously, for side effects outside the database (emails, ctx.Fetch). Cannot reject.
 Writes a hook makes run that table's hooks too, up to 8 levels deep.
 
+Columns carry access flags for clients (the anon key and signed-in end users): use read_only plus a before_insert hook for server-computed fields (slugs, author ids, scores), and hidden for internal fields clients must never see. Set them with set_column_access, or hidden/read_only in create_table, add_column and alter_column.
+
+For plain validation, give columns Laravel-style rules instead of writing a hook: ["required","string","max:120"], ["nullable","numeric","min:0"], ["email","unique"], ["exists:users,id"]. They run on every insert and update after the before hooks (so hooks can fill values first) and answer 422 validation_failed with per-field messages. Set them with set_column_rules, or rules in create_table, add_column and alter_column.
+
 Typical workflow:
 1. get_project and list_tables to see what exists; list_hooks to see which tables have which hooks.
 2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions; read_only columns can only be set by hooks).

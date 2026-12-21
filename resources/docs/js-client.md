@@ -52,6 +52,13 @@ if (error) {
 
 `error.code` is a string such as `not_found`, `forbidden`, `rejected` (a hook said no) or `network_error` (status `0`).
 
+When a write breaks a column's [validation rules](/docs/rest#validation-rules), `error.code` is `validation_failed` and `error.fields` holds the messages per column:
+
+```js
+const { error } = await tp.from('users').insert({ email: 'nope' })
+if (error?.code === 'validation_failed') console.log(error.fields.email)
+```
+
 ## Selecting rows
 
 `select()` takes a comma-separated column list, or nothing for all columns. Queries are sent when you `await` them.

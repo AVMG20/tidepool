@@ -100,6 +100,10 @@ return tidepool.Reject(403, "only the author can edit a post")
 
 `tidepool` plus these standard packages: bytes, cmp, crypto/aes, crypto/cipher, crypto/ed25519, crypto/hmac, crypto/md5, crypto/rand, crypto/sha1, crypto/sha256, crypto/sha512, crypto/subtle, encoding/base32, encoding/base64, encoding/binary, encoding/csv, encoding/hex, encoding/json, encoding/xml, errors, fmt, hash, hash/crc32, hash/fnv, html, io, maps, math, math/big, math/bits, math/rand, math/rand/v2, net/url, regexp, slices, sort, strconv, strings, time, unicode, unicode/utf16, unicode/utf8. No `os`, `net`, `reflect`, `unsafe` and so on, and no `go` statements. Use `ctx.Fetch` for HTTP and `ctx.Log` for output.
 
+## Column flags and rules
+
+Columns may be `read_only` (clients can't set them; hooks can, since the client's payload is checked before the before hooks run), `hidden` (clients never see them; hooks, functions and webhooks do) and carry Laravel-style validation rules such as `required`, `max:120` or `exists:users,id`. Rules are checked on every insert and update after the before hooks, so a hook can fill a `required` read-only field, and `ctx.DB.Insert`/`Update` are validated too (raw SQL is not).
+
 ## Example: a webshop
 
 Tables: `products(id, name, price real, stock integer)` and `orders(id, product_id, quantity, unit_price real read_only, total real read_only, status text read_only)`, plus `audit(action)`. Read-only columns can't be set by clients (anon key, end users); hooks set them. One function attached to `{orders, before_insert}` and `{orders, after_insert}` prices the order and takes the stock atomically:

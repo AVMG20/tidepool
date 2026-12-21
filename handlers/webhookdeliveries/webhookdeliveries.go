@@ -2,6 +2,7 @@
 package webhookdeliveries
 
 import (
+	"net/http"
 	"strconv"
 
 	"go.laravel.com/web"
@@ -15,7 +16,7 @@ func Index(r *web.Request) *web.Response {
 	project := access.From(r).Project
 	id, err := r.PathInt("id")
 	if err != nil {
-		return web.Fail(err)
+		return access.Deny(http.StatusNotFound, "webhook not found")
 	}
 	if _, err := webhooks.Find(r, project, id); err != nil {
 		return apierr.Response(err)
