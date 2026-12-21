@@ -28,6 +28,8 @@ https://your-tidepool.example.com/auth/v1/oauth/callback
 
 Paste the provider's client ID and secret. The secret is encrypted and never shown again; leave it empty when editing a connection to keep it. Each connection has a **slug**, the name apps sign in with (`github`, `google` and `discord` by default; a custom connection picks its own, such as `okta`). Slugs are lowercase letters, digits and dashes.
 
+**Trust verified emails** decides whether a sign-in with this connection may join an existing OAuth-only user with the same verified email (see [Users and linked accounts](#users-and-linked-accounts)). It's on for GitHub, Google and Discord, which verify emails themselves, and off for custom connections; set `trust_email` through the API. It never joins accounts that have a password.
+
 A custom connection needs either an **issuer** (Tidepool reads its endpoints from `<issuer>/.well-known/openid-configuration`) or the three URLs: authorize, token and userinfo. You may override the scopes of any connection.
 
 Connections belong to your account, not to a project. You can also manage them with an account token (`tp_pat_…`):
@@ -130,17 +132,35 @@ When a sign-in fails, Tidepool still redirects to `redirect_to`, with `?error=` 
 | --- | --- |
 | `access_denied` (or another code from the provider) | the user cancelled, or the provider refused |
 | `email_not_verified` | the provider has no verified email address for the user |
+| `account_exists` | a user with this email already exists and has a password (or the connection doesn't trust emails): they sign in the way they did before, then connect this provider with `linkIdentity` |
+| `identity_already_linked` | `linkIdentity` was used with a provider account that belongs to another user |
 | `provider_disabled` | the connection was switched off for the project during sign-in |
-| `invalid_request` | the sign-in took too long, or the provider sent no code |
+| `invalid_request` | the sign-in took too long, the provider sent no code, or the user to link no longer exists |
 | `server_error` | the provider couldn't be reached or answered unexpectedly |
 
 Problems with the request itself, such as a `redirect_to` that isn't allowed or a provider that isn't enabled, are answered by `/authorize` directly with an error, without redirecting.
 
 ## Users and linked accounts
 
-- The first sign-in with a provider creates a user, with no password, from the provider's verified email address. `data` gets the provider's `name`, `user_name` and `avatar_url` where it has them.
+- The first sign-in with a provider creates a user, with no password, from the provider's verified email address, and their row in the [`users` table](/docs/auth#users-and-profiles). Empty `name`, `avatar_url` and `username` columns are filled from the provider profile on every sign-in (`data` keeps the raw `name`, `user_name` and `avatar_url` too).
 - A user who signs in again with the same provider account is the same user, even if their email changed there.
-- A new provider account whose verified email matches an existing user is linked to that user. Because Tidepool never verified the email of a password sign-up, linking removes that user's password and ends their sessions, so whoever chose the password can't keep using the account.
+- A new provider account whose verified email matches an existing user **never** joins a user who has a password: the sign-in redirects with `account_exists`, and the password and sessions are untouched. Tidepool doesn't verify emails on password sign-up yet, so the password may have been chosen by someone else who registered the address first; joining would hand them the account. The user signs in with their password and connects the provider from your app with `linkIdentity`.
+- A matching user who only signs in with OAuth is joined when the connection trusts verified emails, and gets `email_confirmed_at`. Otherwise it's `account_exists` too.
 - Providers that don't vouch for the email address can't sign in (`email_not_verified`).
 - GitHub, Google and Discord identities are shared across connections of the same provider; a custom connection's are its own.
 - Turning a provider off stops new sign-ins; users who signed in with it keep their accounts.
+
+## Connecting providers to a signed-in user
+
+A signed-in user connects another provider with `linkIdentity`. The flow is the same as a sign-in: the user approves at the provider, comes back to `redirectTo` with a code, and `exchangeCodeForSession` returns a session for the same user.
+
+```ts
+await tp.auth.linkIdentity({ provider: 'google', redirectTo: 'https://app.example.com/auth/callback' })
+
+const { data: { user } } = await tp.auth.getUser()
+user.identities // [{ provider: 'google', email: '…', created_at: '…', last_sign_in_at: '…' }]
+
+await tp.auth.unlinkIdentity('google')
+```
+
+Over HTTP, `POST /auth/v1/<ref>/user/identities` with the user's access token and `{"provider", "redirect_to", "code_challenge", "code_challenge_method": "S256"}` answers `{"url"}` to send the user to; `DELETE /auth/v1/<ref>/user/identities/<provider>` disconnects one and returns the user. A user has at most one account per provider. Disconnecting the user's last way to sign in (no password and no other provider) is refused with `400`; they can set a password first with `updateUser({ password })`, which needs no current password when they have none.

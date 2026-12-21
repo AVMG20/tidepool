@@ -211,11 +211,8 @@ func apply(fn *models.Function, in Input) error {
 	if in.Hooks != nil {
 		hooks := []models.FunctionHook{}
 		for _, h := range *in.Hooks {
-			if !slices.Contains(Events, h.Event) {
-				return fmt.Errorf("%w: hook event %q must be one of %v", tursodb.ErrInvalid, h.Event, Events)
-			}
-			if h.Table != "*" && !tursodb.ValidIdent(h.Table) {
-				return fmt.Errorf("%w: hook table %q must be a table name or \"*\"", tursodb.ErrInvalid, h.Table)
+			if err := checkHook(h); err != nil {
+				return err
 			}
 			if !slices.Contains(hooks, h) {
 				hooks = append(hooks, h)

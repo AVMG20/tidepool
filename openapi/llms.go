@@ -119,12 +119,15 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("## Auth")
 	w("")
 	w("`POST /auth/v1/%s/signup {email, password, data?}` and `POST /auth/v1/%s/token {email, password}` return `{access_token, token_type, expires_in, expires_at, refresh_token, user}`; `GET /auth/v1/%s/user` with the JWT returns the user. Send the anon key (`apikey` header) with signup and token. Then call REST, storage and functions with `Authorization: Bearer <access_token>`.", ref, ref, ref)
+	w("Each end user has a row in the `users` table (same `id`). Signup `data` fills its columns (unknown or read-only keys answer 400 and nothing is created); the user object includes them (hidden columns excepted), plus `has_password`, `email_confirmed_at` and `identities`. `PUT /auth/v1/%s/user {data}` updates the row with the same checks as REST. Through REST, `users` is owner-scoped: an end user reads and updates only their own row; rows are created by signup and deleted with the user, never through REST. `id`, `email`, `created_at`, `last_sign_in_at` and `email_confirmed_at` are kept in sync by auth and can't be set.", ref)
 	w("Access tokens last an hour. Before then, `POST /auth/v1/%s/token?grant_type=refresh_token {refresh_token}` (with the anon key) returns a new access token and a new refresh token; the old one stops working (reusing it after 30 seconds ends the session). A session ends after 30 days without a refresh. `POST /auth/v1/%s/logout` with the JWT (or `{refresh_token}`) signs out; `?scope=global` signs out everywhere.", ref, ref)
 	w("")
 
 	w("## Storage")
 	w("")
 	w("`PUT /storage/v1/%s/object/{bucket}/{path}` uploads (raw body or multipart `file`), `GET` downloads, `DELETE` removes. `GET /storage/v1/%s/render/{bucket}/{path}?width=&height=&format=webp&quality=&fit=cover` transforms images.", ref, ref)
+	w("")
+	w("Each bucket has `read_access` (`public`, `authenticated`, `owner`, `service`) and `write_access` (`owner`, `authenticated`, `service`); both default to `owner`: signed-in users only reach paths that start with their own id, `{user_id}/...`. The anon key never writes and the service role always can. End users are limited per bucket (defaults: 60 uploads per minute each, 1000 files each, 50 MB per file); going faster returns `429` with `Retry-After`.")
 	w("")
 
 	w("## Realtime")

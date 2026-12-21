@@ -37,6 +37,14 @@ func Job(ctx *tidepool.Context, job *tidepool.Job) error {
 | **on** | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously (within about a second), best effort | side effects outside the database: emails, `ctx.Fetch` to other APIs. Cannot reject; an error is only logged |
 | **read** | `before_select` | before every read by a client (the anon key or an end user), never for the service role, MCP, the dashboard or functions | limit the rows with `w.Where`, `w.Filter` and `w.Or` (see Read scope); `Reject` denies the read |
 
+- **Storage hooks**: `{table: "storage.<bucket>", event}` (or `"storage.*"` for every bucket; a plain `"*"` never matches storage). They run for uploads and deletes through the storage API, MCP and the dashboard. `w.Table` is `"storage.<bucket>"` and the file is a map of `bucket`, `name` (its path), `size` (`int64` bytes) and `content_type`.
+
+| Event | When | Can |
+| --- | --- | --- |
+| `before_upload` | once the file is received, before it is stored or replaces anything; the file is in `w.New`, `w.Op` is `upload` | `Reject` refuses the upload (the client gets your status and message); `w.User` is the uploader |
+| `on_upload` | after the file is stored, asynchronously; the file is in `w.New` | side effects (thumbnails, emails, recording it with `ctx.DB`). Cannot reject |
+| `on_delete` | after a file is deleted, asynchronously; the file is in `w.Old` | clean-up. Cannot reject |
+
 - **Jobs and schedules**: `Job` runs queued work (see Jobs and schedules); timeout 30s per attempt.
 
 Writes a hook makes with `ctx.DB.Insert/Update/Delete` run that table's own hooks too, in the same transaction, and are published (realtime, webhooks, on hooks) only after the outer write commits. Nesting stops at 8 levels with a 422 (`hooks nested writes more than 8 levels deep`), which usually means a hook triggers itself.
@@ -95,7 +103,7 @@ Helpers: `tidepool.JSON(status, body)`, `tidepool.Text(status, text)`, `tidepool
 | Member | |
 | --- | --- |
 | `ctx.DB` | the project database (below) |
-| `ctx.User` | the caller: `Role` (`service`, `anon` or `authenticated`), `ID` and `Email` of the end user, `Claims` of their JWT. For hooks, the writer. |
+| `ctx.User` | the caller: `Role` (`service`, `anon` or `authenticated`), `ID` and `Email` of the end user, `Claims` of their JWT. For hooks, the writer: in hooks on the `users` table it is `auth` (with `ID` the user's id) when Tidepool Auth writes the profile row on sign-up, OAuth sign-in or user deletion. The caller's profile is their `users` row: `ctx.DB.First("SELECT * FROM users WHERE id = ?", ctx.User.ID)`. |
 | `ctx.Project`, `ctx.Function` | the project ref and the function's slug |
 | `ctx.Env(name) string` | a project secret (`""` when unset). Set secrets in the dashboard, the API (`PUT /api/v1/projects/{ref}/secrets/{name}`) or MCP (`set_secret`). |
 | `ctx.Log(args...)`, `ctx.Logf(format, args...)` | write to the function's logs (100 lines per call) |
@@ -107,7 +115,7 @@ Helpers: `tidepool.JSON(status, body)`, `tidepool.Text(status, text)`, `tidepool
 
 ## tidepool.Write
 
-`Phase` (`before`, `after`, `on`), `Op` (`select`, `insert`, `update`, `delete`), `Table`, `New map[string]any`, `Old map[string]any`, `User` and `Source` (`rest`, `mcp`, `dashboard`, `function`, `realtime`, ...). In `before_select` hooks, `Where`, `Filter` and `Or` scope the read (see Read scope).
+`Phase` (`before`, `after`, `on`), `Op` (`select`, `insert`, `update`, `delete`, or `upload` for storage hooks), `Table`, `New map[string]any`, `Old map[string]any`, `User` and `Source` (`rest`, `mcp`, `dashboard`, `function`, `realtime`, ...). In `before_select` hooks, `Where`, `Filter` and `Or` scope the read (see Read scope).
 
 - before: `New` holds the values being written (only the changed columns for updates, nil for deletes) and may be changed; `Old` is the current row for updates and deletes.
 - after and on: `New` is the stored row (nil for deletes) and `Old` the previous row. Changing `New` has no effect.

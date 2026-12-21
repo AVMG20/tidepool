@@ -63,11 +63,8 @@ type Entry struct {
 
 // List returns a project's activity, newest first.
 func List(ctx context.Context, project *models.Project, f Filter) ([]Entry, error) {
-	if f.Source != "" && !slices.Contains([]string{SourceAPI, SourceFunction, SourceJob, SourceWebhook}, f.Source) {
-		return nil, fmt.Errorf("%w: source must be api, function, job or webhook", tursodb.ErrInvalid)
-	}
-	if f.Level != "" && f.Level != LevelOK && f.Level != LevelError {
-		return nil, fmt.Errorf("%w: level must be ok or error", tursodb.ErrInvalid)
+	if err := validate(f.Source, f.Level); err != nil {
+		return nil, err
 	}
 	if f.Limit <= 0 || f.Limit > 200 {
 		f.Limit = 50
@@ -115,6 +112,16 @@ func List(ctx context.Context, project *models.Project, f Filter) ([]Entry, erro
 		out = []Entry{}
 	}
 	return out, nil
+}
+
+func validate(source, level string) error {
+	if source != "" && !slices.Contains([]string{SourceAPI, SourceFunction, SourceJob, SourceWebhook}, source) {
+		return fmt.Errorf("%w: source must be api, function, job or webhook", tursodb.ErrInvalid)
+	}
+	if level != "" && level != LevelOK && level != LevelError {
+		return fmt.Errorf("%w: level must be ok or error", tursodb.ErrInvalid)
+	}
+	return nil
 }
 
 func requests(ctx context.Context, project *models.Project, limit int, cur *cursor) ([]Entry, error) {

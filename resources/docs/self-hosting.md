@@ -63,6 +63,7 @@ Generate the app key with `./tidepool key:generate --show`. `APP_URL` is used in
 | `TIDEPOOL_DATA_DIR` | `storage/projects` | project databases, one `<ref>.db` per project |
 | `TIDEPOOL_STORAGE_DIR` | `storage` | uploaded files (`objects/`), image renders (`cache/images/`) and database backups (`backups/`) |
 | `TIDEPOOL_IMAGE_CACHE_BYTES` | `1073741824` (1 GB) | size cap of the render cache |
+| `TIDEPOOL_MAX_UPLOAD_BYTES` | `536870912` (512 MB) | largest file any bucket accepts |
 | `TIDEPOOL_ADMIN_EMAILS` | | comma-separated admin emails |
 | `TIDEPOOL_DEFAULT_QUOTA_BYTES` | `5368709120` (5 GB) | default storage cap per user |
 | `TIDEPOOL_DEFAULT_MAX_PROJECTS` | `100` | default project cap per user |

@@ -199,7 +199,7 @@ const steps = computed(() => [
                     </Tabs>
                 </div>
                 <div class="flex flex-wrap gap-2 text-xs">
-                    <Button variant="outline" size="sm" as-child><Link :href="`${base}/docs`">API docs</Link></Button>
+                    <Button variant="outline" size="sm" as-child><Link :href="`${base}/docs`">API reference</Link></Button>
                     <Button variant="outline" size="sm" as-child><Link :href="`${base}/api-keys`">API keys</Link></Button>
                     <Button variant="outline" size="sm" as-child><Link :href="`${base}/mcp`">MCP setup</Link></Button>
                 </div>

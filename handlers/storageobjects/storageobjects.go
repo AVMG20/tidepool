@@ -3,10 +3,15 @@
 package storageobjects
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
+	"strconv"
 
+	"go.laravel.com/rate"
 	"go.laravel.com/web"
 
 	"app/access"
@@ -50,13 +55,10 @@ func Isolate(res *web.Response) *web.Response {
 // replacing any file at the same path.
 func Store(r *web.Request) *web.Response {
 	p := access.From(r)
-	if res := writable(p); res != nil {
-		return res
-	}
 	store := services.From(r).Objects
-	bucket, err := store.Bucket(r, p.Project, r.PathValue("bucket"))
-	if err != nil {
-		return apierr.Response(err)
+	bucket, res := writable(r, "upload")
+	if res != nil {
+		return res
 	}
 	if err := quotas.CheckStorage(r, p.Project); err != nil {
 		return apierr.Response(err)
@@ -76,7 +78,7 @@ func Store(r *web.Request) *web.Response {
 		body, contentType = f, form.File.ContentType()
 	}
 
-	obj, err := store.Put(r, p.Project, bucket, r.PathValue("path"), body, contentType)
+	obj, err := store.Put(r, p.Project, bucket, objects.Upload{Name: r.PathValue("path"), Body: body, ContentType: contentType, Actor: p.Actor("storage")})
 	if err != nil {
 		return apierr.Response(err)
 	}
@@ -87,16 +89,12 @@ func Store(r *web.Request) *web.Response {
 
 func Destroy(r *web.Request) *web.Response {
 	p := access.From(r)
-	if res := writable(p); res != nil {
+	bucket, res := writable(r, "delete")
+	if res != nil {
 		return res
 	}
-	store := services.From(r).Objects
-	bucket, err := store.Bucket(r, p.Project, r.PathValue("bucket"))
-	if err != nil {
-		return apierr.Response(err)
-	}
 
-	if err := store.Remove(p.Project.Ref, bucket.Name, r.PathValue("path")); err != nil {
+	if err := services.From(r).Objects.Remove(r, p.Project, bucket, r.PathValue("path"), p.Actor("storage")); err != nil {
 		return apierr.Response(err)
 	}
 
@@ -105,35 +103,85 @@ func Destroy(r *web.Request) *web.Response {
 
 // CacheControl lets shared caches keep public files for an hour.
 func CacheControl(bucket models.Bucket) string {
-	if bucket.Public {
+	if bucket.ReadAccess == models.AccessPublic {
 		return "public, max-age=3600"
 	}
 	return "private, max-age=60"
 }
 
 // Readable finds the request's {bucket}, answering 401 or 403 unless the
-// caller may read it.
+// caller may read its {path}.
 func Readable(r *web.Request) (models.Bucket, *web.Response) {
 	p := access.From(r)
 	bucket, err := services.From(r).Objects.Bucket(r, p.Project, r.PathValue("bucket"))
 	if err != nil {
 		return bucket, apierr.Response(err)
 	}
-	if !objects.CanRead(p, bucket) {
-		if access.Bearer(r) == "" {
-			return bucket, access.Deny(http.StatusUnauthorized, "this bucket is private: send an API key")
-		}
-		return bucket, access.Deny(http.StatusForbidden, "this bucket is private: use a service key or a signed-in user's JWT (the anon key can only read public buckets)")
+	if !objects.CanRead(p, bucket, r.PathValue("path")) {
+		return bucket, deny(r, bucket, false)
 	}
 	return bucket, nil
 }
 
-func writable(p *access.Principal) *web.Response {
-	if objects.CanWrite(p) {
-		return nil
+// writable finds the request's {bucket}, answering 401 or 403 unless the
+// caller may change its {path}, and 429 once an end user goes past the
+// bucket's rate of uploads or deletes (action).
+func writable(r *web.Request, action string) (models.Bucket, *web.Response) {
+	p := access.From(r)
+	bucket, err := services.From(r).Objects.Bucket(r, p.Project, r.PathValue("bucket"))
+	if err != nil {
+		return bucket, apierr.Response(err)
 	}
-	if p.User == nil && p.Token == nil && p.EndUser == nil {
-		return access.Deny(http.StatusUnauthorized, "missing API key: send Authorization: Bearer <key>")
+	if !objects.CanWrite(p, bucket, r.PathValue("path")) {
+		return bucket, deny(r, bucket, true)
 	}
-	return access.Deny(http.StatusForbidden, "this key lacks the data:write scope")
+	if p.Role() == models.RoleService {
+		return bucket, nil
+	}
+	return bucket, throttle(r, bucket, action)
+}
+
+// throttle counts an end user's upload or delete against the bucket's
+// per-user and whole-bucket rates.
+func throttle(r *web.Request, bucket models.Bucket, action string) *web.Response {
+	p := access.From(r)
+	key := fmt.Sprintf("storage-%s:%s:%s", action, p.Project.Ref, bucket.Name)
+	who := r.IP()
+	if p.EndUser != nil {
+		who = "user:" + p.EndUser.ID
+	}
+
+	limits := []struct {
+		key, scope string
+		perMinute  int
+	}{
+		{key + ":" + who, "per user", objects.UserUploadsPerMinute(bucket)},
+		{key, "for the whole bucket", objects.BucketUploadsPerMinute(bucket)},
+	}
+	for _, l := range limits {
+		if l.perMinute <= 0 {
+			continue
+		}
+		_, err := rate.Attempt(r, l.key, rate.PerMinute(l.perMinute))
+		tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err)
+		if !ok {
+			if err != nil {
+				return apierr.Response(err)
+			}
+			continue
+		}
+		seconds := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
+		return access.Deny(http.StatusTooManyRequests, fmt.Sprintf("too many %ss: bucket %q allows %d per minute %s; retry in %d seconds", action, bucket.Name, l.perMinute, l.scope, seconds)).
+			WithHeader("Retry-After", strconv.Itoa(seconds))
+	}
+	return nil
+}
+
+func deny(r *web.Request, bucket models.Bucket, write bool) *web.Response {
+	p := access.From(r)
+	status := http.StatusForbidden
+	if access.Bearer(r) == "" {
+		status = http.StatusUnauthorized
+	}
+	return access.Deny(status, objects.Denial(p, bucket, write))
 }

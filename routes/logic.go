@@ -14,6 +14,7 @@ import (
 	"app/handlers/functionjobs"
 	"app/handlers/functionlogs"
 	"app/handlers/jobretries"
+	"app/handlers/logstats"
 	"app/handlers/projectfunctions"
 	"app/handlers/projecthooks"
 	"app/handlers/projectlogs"
@@ -57,6 +58,7 @@ func logicAPI(route *routing.Router, cfg *config.Config) {
 	fns.Get("/schedules", projectschedules.Index)
 	fns.Get("/jobs", functionjobs.Index)
 	fns.Get("/logs", projectlogs.Index)
+	fns.Get("/logs/stats", logstats.Index)
 	fns.Delete("/jobs/{id}", functionjobs.Destroy)
 	fns.Post("/jobs/{id}/retry", jobretries.Store)
 	fns.Get("/secrets", projectsecrets.Index)

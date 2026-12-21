@@ -1,20 +1,12 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
-import {
-    ArrowLeft,
-    ArrowRight,
-    BookOpen,
-    Check,
-    ChevronDown,
-    Copy,
-    FileQuestion,
-    FileText,
-    ListTree,
-} from '@lucide/vue';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Copy, FileQuestion, FileText } from '@lucide/vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Markdown from '@/components/Markdown.vue';
 import DocsHeader from '@/components/docs/DocsHeader.vue';
 import DocsNav from '@/components/docs/DocsNav.vue';
+import DocsToc from '@/components/docs/DocsToc.vue';
+import DocsTocCollapsible from '@/components/docs/DocsTocCollapsible.vue';
 import { docHref, groupPages, type DocPage } from '@/components/docs/docs';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,8 +17,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useCopy } from '@/composables/useCopy';
+import { useScrollSpy } from '@/composables/useScrollSpy';
 import type { TocEntry } from '@/lib/markdown';
-import { cn } from '@/lib/utils';
 
 const props = defineProps<{
     slug: string;
@@ -48,28 +40,9 @@ const parts = computed(() => {
 });
 
 const toc = ref<TocEntry[]>([]);
-const activeId = ref<string | null>(null);
 const mobileNav = ref(false);
-const mobileToc = ref(false);
 const article = ref<HTMLElement>();
-let observer: IntersectionObserver | null = null;
-
-function observeHeadings() {
-    observer?.disconnect();
-    if (typeof IntersectionObserver === 'undefined' || !article.value) return;
-    const headings = Array.from(article.value.querySelectorAll<HTMLElement>('h2[id], h3[id]'));
-    activeId.value = headings[0]?.id ?? null;
-    observer = new IntersectionObserver(
-        (entries) => {
-            const visible = entries
-                .filter((e) => e.isIntersecting)
-                .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-            if (visible[0]) activeId.value = (visible[0].target as HTMLElement).id;
-        },
-        { rootMargin: '-72px 0px -65% 0px', threshold: 0 },
-    );
-    headings.forEach((h) => observer!.observe(h));
-}
+const { activeId, observe: observeHeadings } = useScrollSpy(article, { rootMargin: '-72px 0px -65% 0px' });
 
 function scrollToHash() {
     if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
@@ -80,12 +53,10 @@ watch(
     () => props.slug,
     () => {
         toc.value = [];
-        mobileToc.value = false;
         nextTick(scrollToHash);
     },
 );
 onMounted(() => nextTick(() => (observeHeadings(), scrollToHash())));
-onBeforeUnmount(() => observer?.disconnect());
 
 /** Keeps links to other docs pages client-side; Markdown renders plain anchors. */
 function onClick(e: MouseEvent) {
@@ -113,7 +84,6 @@ function scrollToHeading(id: string) {
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     history.replaceState(history.state, '', `#${id}`);
     activeId.value = id;
-    mobileToc.value = false;
 }
 
 const { copy, copied } = useCopy();
@@ -178,40 +148,12 @@ const markdownUrl = computed(() => `${props.base}/docs/${props.slug}.md`);
                         <div ref="article" class="docs-article" @click="onClick">
                             <Markdown :key="`${slug}-head`" :source="parts.head" class="docs-head" />
 
-                            <div v-if="toc.length" class="mt-8 rounded-lg border bg-card/60 xl:hidden">
-                                <button
-                                    type="button"
-                                    class="flex w-full items-center gap-2 px-4 py-3 text-sm font-medium text-foreground"
-                                    :aria-expanded="mobileToc"
-                                    @click="mobileToc = !mobileToc"
-                                >
-                                    <ListTree class="size-4 text-muted-foreground" />
-                                    On this page
-                                    <ChevronDown
-                                        :class="
-                                            cn(
-                                                'ml-auto size-4 text-muted-foreground transition-transform',
-                                                mobileToc && 'rotate-180',
-                                            )
-                                        "
-                                    />
-                                </button>
-                                <ul v-if="mobileToc" class="flex flex-col border-t px-4 py-3 text-sm">
-                                    <li v-for="entry in toc" :key="entry.id">
-                                        <a
-                                            :href="`#${entry.id}`"
-                                            :class="
-                                                cn(
-                                                    'block py-1 text-muted-foreground hover:text-foreground',
-                                                    entry.depth === 3 && 'pl-4',
-                                                )
-                                            "
-                                            @click.prevent="scrollToHeading(entry.id)"
-                                            >{{ entry.text }}</a
-                                        >
-                                    </li>
-                                </ul>
-                            </div>
+                            <DocsTocCollapsible
+                                v-if="toc.length"
+                                :items="toc"
+                                class="mt-8 xl:hidden"
+                                @select="scrollToHeading"
+                            />
 
                             <Markdown
                                 v-if="parts.body"
@@ -293,25 +235,7 @@ const markdownUrl = computed(() => `${props.base}/docs/${props.slug}.md`);
 
                 <aside v-if="page && toc.length" class="hidden w-56 shrink-0 xl:block" aria-label="On this page">
                     <div class="sticky top-14 flex max-h-[calc(100dvh-3.5rem)] flex-col gap-3 overflow-y-auto py-14">
-                        <span class="text-xs font-semibold text-foreground">On this page</span>
-                        <ul class="flex flex-col border-l text-[13px]">
-                            <li v-for="entry in toc" :key="entry.id">
-                                <a
-                                    :href="`#${entry.id}`"
-                                    :class="
-                                        cn(
-                                            '-ml-px block border-l py-1 leading-5 text-muted-foreground transition-colors hover:text-foreground',
-                                            entry.depth === 3 ? 'pl-6' : 'pl-3',
-                                            activeId === entry.id
-                                                ? 'border-brand text-foreground'
-                                                : 'border-transparent',
-                                        )
-                                    "
-                                    @click.prevent="scrollToHeading(entry.id)"
-                                    >{{ entry.text }}</a
-                                >
-                            </li>
-                        </ul>
+                        <DocsToc :items="toc" :active-id="activeId" @select="scrollToHeading" />
                     </div>
                 </aside>
             </div>

@@ -33,11 +33,11 @@ func TestUsersCanCreateAProject(t *testing.T) {
 	page := client.ActingAs(&user).Get("/project/"+project.Ref).AssertOK().
 		AssertInertia("Project/Overview").
 		AssertProp("project.ref", project.Ref).
-		AssertProp("stats.tables", 0)
+		AssertProp("stats.tables", 1)
 	serviceKey := page.Prop[string]("flash.token")
 	anonKey := page.Prop[string]("project.anon_key")
 
-	client.WithToken(serviceKey).GetJSON("/api/v1/projects/"+project.Ref+"/tables").AssertOK().AssertJSONCount("", 0)
+	client.WithToken(serviceKey).GetJSON("/api/v1/projects/"+project.Ref+"/tables").AssertOK().AssertJSONCount("", 1).AssertJSONPath("0.name", "users")
 	client.WithToken(anonKey).PostJSON("/api/v1/projects/"+project.Ref+"/tables", map[string]any{"name": "posts"}).AssertForbidden()
 }
 
@@ -56,7 +56,7 @@ func TestTheProjectsPageListsProjectsWithUsage(t *testing.T) {
 		AssertInertia("Projects/Index").
 		AssertPropCount("projects", 1).
 		AssertProp("projects.0.ref", f.project.Ref).
-		AssertProp("projects.0.tables", 0).
+		AssertProp("projects.0.tables", 1).
 		AssertProp("usage.projects", 1).
 		AssertProp("usage.quota_bytes", 5<<30)
 }
@@ -123,7 +123,7 @@ func TestTheManagementAPIManagesProjects(t *testing.T) {
 	client.WithToken(pat).GetJSON("/api/v1/projects").AssertOK().AssertJSONCount("", 1).AssertJSONPath("0.ref", ref)
 	client.WithToken(pat).GetJSON("/api/v1/projects/"+ref).AssertOK().
 		AssertJSONPath("project.name", "Agentic").
-		AssertJSONPath("stats.tables", 0)
+		AssertJSONPath("stats.tables", 1)
 	client.WithToken(pat).PatchJSON("/api/v1/projects/"+ref, map[string]any{"name": "Renamed"}).AssertOK().AssertJSONPath("name", "Renamed")
 
 	client.WithToken(service).PatchJSON("/api/v1/projects/"+ref, map[string]any{"name": "Nope"}).AssertForbidden()

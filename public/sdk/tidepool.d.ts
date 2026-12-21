@@ -21,6 +21,8 @@ export interface TidepoolError {
     details?: unknown;
     /** For `validation_failed` (422): the failed rules, field by field. */
     fields?: Record<string, string[]>;
+    /** For `429 Too Many Requests`: seconds to wait before trying again (from `Retry-After`). */
+    retry_after?: number;
 }
 export interface Success<T> {
     data: T;
@@ -203,12 +205,43 @@ export interface SqlResult {
     last_insert_id: number;
     duration_ms: number;
 }
-export interface User {
+/** An OAuth provider account connected to a user. */
+export interface UserIdentity {
+    provider: string;
+    /** The email the provider reported. */
+    email: string;
+    created_at: string;
+    last_sign_in_at: string | null;
+}
+/**
+ * The signed-in user: the auth fields below plus every column of their row in
+ * the project's `users` table that clients may read (`name`, `avatar_url` and
+ * whatever columns you add). Pass a type for your columns to get them typed:
+ * `(await tp.auth.getUser()).data.user as User<{ username: string | null }>`.
+ */
+export type User<Profile extends object = Record<string, unknown>> = Profile & {
     id: string;
     email: string;
-    data?: Record<string, unknown>;
     created_at?: string;
+    last_sign_in_at?: string | null;
+    /** When a provider the project trusts confirmed the email; null otherwise. */
+    email_confirmed_at?: string | null;
+    /** False for users who only sign in with OAuth: they can set a password without `currentPassword`. */
+    has_password?: boolean;
+    /** Connected OAuth providers. */
+    identities?: UserIdentity[];
+    /** Legacy free-form data, used only when the project has no `users` table of its own. */
+    data?: Record<string, unknown>;
     [key: string]: unknown;
+};
+/** OAuth options shared by `signInWithOAuth` and `linkIdentity`. */
+export interface OAuthOptions {
+    /** Where the user comes back with `?code=`; must be on the project's redirect allowlist. */
+    redirectTo?: string;
+    /** Extra scopes, space separated. */
+    scopes?: string;
+    /** Return the provider URL without navigating to it. */
+    skipBrowserRedirect?: boolean;
 }
 export interface Session {
     access_token: string;
@@ -247,7 +280,13 @@ export declare class AuthClient {
     constructor(http: Http, keyHttp: Http, ref: string, options: ClientOptions['auth'], onToken: (token: string | null, event: AuthEvent) => void);
     /** The current access token, if a user is signed in and it has not expired. */
     get accessToken(): string | null;
-    /** Create a user with email and password. Signs the user in when the server returns a session. */
+    /**
+     * Create a user with email and password. `options.data` fills columns of
+     * their row in the `users` table (`name`, `avatar_url` and the columns you
+     * added); keys that aren't columns, or that end users may not set
+     * (read-only columns such as `role`), fail with a 400 and nothing is
+     * created. Signs the user in when the server returns a session.
+     */
     signUp(credentials: {
         email: string;
         password: string;
@@ -275,15 +314,38 @@ export declare class AuthClient {
      */
     signInWithOAuth(credentials: {
         provider: string;
-        options?: {
-            redirectTo?: string;
-            scopes?: string;
-            skipBrowserRedirect?: boolean;
-        };
+        options?: OAuthOptions;
     }): Promise<Result<{
         provider: string;
         url: string;
     }>>;
+    /**
+     * Connect another OAuth provider to the signed-in user, so they can sign
+     * in with it too. Works like `signInWithOAuth`: the user comes back to
+     * `redirectTo` with `?code=`, and `exchangeCodeForSession` gives a session
+     * for the same user. Fails with `identity_already_linked` (in the redirect
+     * URL) when that provider account belongs to another user.
+     */
+    linkIdentity(credentials: {
+        provider: string;
+    } & OAuthOptions & {
+        options?: OAuthOptions;
+    }): Promise<Result<{
+        provider: string;
+        url: string;
+    }>>;
+    /**
+     * Disconnect an OAuth provider from the signed-in user. Refused when it is
+     * their only way to sign in (no password and no other provider).
+     */
+    unlinkIdentity(provider: string | {
+        provider: string;
+    }): Promise<Result<{
+        user: User;
+    }>>;
+    private startPkce;
+    private go;
+    private updateStoredUser;
     /**
      * Finish an OAuth sign-in: trade the one-time `code` from the redirect URL
      * for a session. The code works once, within five minutes, and only with
@@ -294,17 +356,37 @@ export declare class AuthClient {
         session: Session;
     }>>;
     private get verifierKey();
-    /** Fetch the signed-in user from the server (validates the access token). */
+    /**
+     * Fetch the signed-in user from the server (validates the access token).
+     * The user carries their `users` row: `user.name`, `user.avatar_url` and
+     * your own columns (hidden columns excepted), and their `identities`.
+     */
     getUser(jwt?: string): Promise<Result<{
         user: User;
     }>>;
     /**
-     * Change the signed-in user's password. The server ends all of the user's
-     * sessions, so other devices are signed out; this one gets a new session.
+     * Update the signed-in user.
+     *
+     * `data` updates their row in the `users` table, with the same checks as
+     * a REST update: unknown columns, read-only columns (such as `role`) and
+     * the fields Tidepool Auth keeps in sync fail with a 400, and rules and
+     * hooks apply.
+     *
+     * `password` changes the password; `currentPassword` is required unless
+     * the user has none yet (signed up with OAuth). The server then ends all
+     * of the user's sessions, so other devices are signed out, and this one
+     * gets a new session.
      */
     updateUser(attributes: {
+        data: Record<string, unknown>;
+    }): Promise<Result<{
+        user: User;
+        session: Session | null;
+    }>>;
+    updateUser(attributes: {
         password: string;
-        currentPassword: string;
+        currentPassword?: string;
+        data?: Record<string, unknown>;
     }): Promise<Result<{
         user: User;
         session: Session;
@@ -380,17 +462,42 @@ export interface TransformOptions {
     quality?: number;
     fit?: 'cover' | 'contain' | 'fill';
 }
-export interface BucketOptions {
-    public?: boolean;
-    /** Largest accepted upload in bytes. */
+/**
+ * Who may download a bucket's files: anyone with the URL (`public`), any
+ * signed-in user, only the user whose id starts the path (`owner`:
+ * `${user.id}/...`), or only the service role.
+ */
+export type BucketReadAccess = 'public' | 'authenticated' | 'owner' | 'service';
+/** Who may upload, overwrite and delete files; `owner` means only under `${user.id}/`. */
+export type BucketWriteAccess = 'owner' | 'authenticated' | 'service';
+/** For each limit, `null` restores the default and `0` removes the limit. */
+export interface BucketLimits {
+    /** Largest accepted upload in bytes (default 50 MB). */
     file_size_limit?: number | null;
+    /** Uploads per signed-in user per minute (default 60). Deletes are limited alike. */
+    user_uploads_per_minute?: number | null;
+    /** Uploads per minute by all users together (default 1000). */
+    bucket_uploads_per_minute?: number | null;
+    /** Files each user may keep in the bucket (default 1000). */
+    max_objects_per_user?: number | null;
+    /** Bytes each user may keep in the bucket (default no limit). */
+    max_bytes_per_user?: number | null;
+}
+export interface BucketOptions extends BucketLimits {
+    /** Shorthand for `read_access: 'public'`. */
+    public?: boolean;
+    /** Default `owner`. */
+    read_access?: BucketReadAccess;
+    /** Default `owner`. */
+    write_access?: BucketWriteAccess;
     /** Accepted MIME types such as `image/png` or `image/*`. */
     allowed_mime_types?: string[] | null;
 }
-export interface Bucket {
+export interface Bucket extends BucketLimits {
     name: string;
     public: boolean;
-    file_size_limit?: number | null;
+    read_access?: BucketReadAccess;
+    write_access?: BucketWriteAccess;
     allowed_mime_types?: string[] | null;
     created_at?: string;
     [key: string]: unknown;
@@ -456,12 +563,14 @@ export declare class StorageClient {
     /** List buckets (service key). */
     listBuckets(): Promise<Result<Bucket[]>>;
     /**
-     * Create a bucket (service key). Public buckets are readable without a
-     * key. Optionally cap the file size (bytes) and allowed MIME types
-     * (`image/*` style wildcards work).
+     * Create a bucket (service key). By default signed-in users read and
+     * write only their own folder, `${user.id}/...`; set `read_access` and
+     * `write_access` (or `public: true`) to open it up. Optionally cap the
+     * file size (bytes), allowed MIME types (`image/*` style wildcards work)
+     * and per-user limits.
      */
     createBucket(name: string, options?: BucketOptions): Promise<Result<Bucket>>;
-    /** Change a bucket's visibility or limits (service key). */
+    /** Change a bucket's access rules or limits (service key). */
     updateBucket(name: string, options: BucketOptions): Promise<Result<Bucket>>;
     /** Delete a bucket and its objects (service key). */
     deleteBucket(name: string): Promise<Result<null>>;

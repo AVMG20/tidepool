@@ -33,6 +33,7 @@ type Manager struct {
 
 	readers     []ReadHook
 	renameHooks []TableRenameHook
+	openHooks   []OpenHook
 
 	// restoring holds the refs whose files Restore is replacing; Open
 	// waits for the channel to close.
@@ -49,6 +50,19 @@ func (m *Manager) OnWrite(h Hook) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.hooks = append(m.hooks, h)
+}
+
+// OpenHook prepares a project database when it's opened, before anyone
+// uses it.
+type OpenHook func(ctx context.Context, db *DB) error
+
+// OnOpen registers a hook that runs each time a project database is opened:
+// on first use after startup, on creation and after a restore. Register
+// hooks at startup.
+func (m *Manager) OnOpen(h OpenHook) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.openHooks = append(m.openHooks, h)
 }
 
 func (m *Manager) Dir() string { return m.dir }
@@ -92,14 +106,40 @@ func (m *Manager) Open(ctx context.Context, ref string) (*DB, error) {
 		}
 		m.mu.Lock()
 	}
-	defer m.mu.Unlock()
 	if db, ok := m.dbs[ref]; ok {
-		return db, nil
+		m.mu.Unlock()
+		return db.wait(ctx)
 	}
+	db, err := m.connect(ctx, ref)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	m.dbs[ref] = db
+	hooks := append([]OpenHook(nil), m.openHooks...)
+	m.mu.Unlock()
+
+	for _, h := range hooks {
+		if db.openErr = h(ctx, db); db.openErr != nil {
+			break
+		}
+	}
+	if db.openErr != nil {
+		m.mu.Lock()
+		if m.dbs[ref] == db {
+			delete(m.dbs, ref)
+		}
+		m.mu.Unlock()
+		db.SQL.Close()
+	}
+	close(db.opened)
+	return db.wait(ctx)
+}
+
+func (m *Manager) connect(ctx context.Context, ref string) (*DB, error) {
 	if err := os.MkdirAll(m.dir, 0o755); err != nil {
 		return nil, err
 	}
-
 	connector, err := turso.NewConnector(m.Path(ref))
 	if err != nil {
 		return nil, err
@@ -113,11 +153,20 @@ func (m *Manager) Open(ctx context.Context, ref string) (*DB, error) {
 		pool.Close()
 		return nil, fmt.Errorf("enable mvcc: %w", err)
 	}
+	return &DB{Ref: ref, SQL: pool, manager: m, opened: make(chan struct{})}, nil
+}
 
-	db := &DB{Ref: ref, SQL: pool, manager: m}
-	m.dbs[ref] = db
-
-	return db, nil
+// wait returns the database once its open hooks have run.
+func (d *DB) wait(ctx context.Context) (*DB, error) {
+	select {
+	case <-d.opened:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if d.openErr != nil {
+		return nil, fmt.Errorf("open project database %s: %w", d.Ref, d.openErr)
+	}
+	return d, nil
 }
 
 // Delete closes and removes the project's database files.
@@ -166,6 +215,10 @@ type DB struct {
 
 	metaMu    sync.Mutex
 	metaReady bool
+
+	// opened is closed once the open hooks have run, with openErr.
+	opened  chan struct{}
+	openErr error
 }
 
 // Size returns the database's size on disk in bytes, including its logs.

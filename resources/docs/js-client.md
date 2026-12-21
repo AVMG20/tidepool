@@ -177,11 +177,13 @@ Parameters work with a single statement. On failure, `error.statement_index` poi
 await tp.auth.signUp({
   email: 'ada@example.com',
   password: 'correct horse',
-  options: { data: { name: 'Ada' } },
+  options: { data: { name: 'Ada' } }, // columns of the users table
 })
 
 await tp.auth.signInWithPassword({ email: 'ada@example.com', password: 'correct horse' })
 ```
+
+`data` fills the user's row in the project's [`users` table](/docs/auth#users-and-profiles). Keys that aren't columns, or that users may not set (such as a read-only `role`), return an error and no user is created.
 
 From then on every request, including the realtime socket, uses the user's token. In browsers the session is kept in `localStorage`, and the user stays signed in across visits until they go 30 days without one.
 
@@ -197,6 +199,23 @@ await tp.auth.signOut()                      // this device
 await tp.auth.signOut({ scope: 'global' })   // every device
 ```
 
+## Profiles
+
+The user object carries their `users` row: `name`, `avatar_url` and every column you add (hidden ones excepted), plus `has_password`, `email_confirmed_at` and `identities`. `updateUser({ data })` changes the row with the same checks as a REST update and keeps the session.
+
+```ts
+const { data: { user } } = await tp.auth.getUser()
+console.log(user.name, user.avatar_url)
+
+const { error } = await tp.auth.updateUser({ data: { name: 'Ada Lovelace' } })
+// error.code === 'read_only_column' for columns users can't set, such as role
+
+await tp.auth.linkIdentity({ provider: 'google', redirectTo: location.origin + '/auth/callback' }) // connect a provider
+await tp.auth.unlinkIdentity('google')
+```
+
+See [Linking providers](/docs/auth#linking-providers) for how accounts with the same email are handled.
+
 ## Staying signed in
 
 Access tokens last an hour. The client refreshes the session a minute before that, when a page loads with an expired token, and once after a request is refused with 401, then retries it. Open tabs share the session through `localStorage` and take turns, so only one of them calls the server. The realtime socket gets the new token without reconnecting.
@@ -206,6 +225,7 @@ The session only ends when the server refuses a refresh: after 30 days without o
 ```ts
 await tp.auth.refreshSession()                                                  // refresh now
 await tp.auth.updateUser({ password: 'new password', currentPassword: 'old one' }) // signs out other devices
+await tp.auth.updateUser({ password: 'first password' })                         // OAuth-only users: no current password
 await tp.auth.setSession(accessToken, refreshToken)                             // tokens from your server
 ```
 
@@ -226,8 +246,10 @@ subscription.unsubscribe()
 `upload()` takes a File, Blob, ArrayBuffer, typed array or string, and replaces any file at the same path.
 
 ```ts
-const { data, error } = await tp.storage.from('avatars').upload(`users/${userId}.png`, file)
+const { data, error } = await tp.storage.from('avatars').upload(`${user.id}/avatar.png`, file)
 ```
+
+By default a bucket only lets signed-in users write (and read) under their own folder, `${user.id}/...`. Too many uploads in a minute fail with status `429` and `error.retry_after` in seconds. See [who can read and write](/docs/storage#who-can-read-and-write) for the other rules and the limits.
 
 ## Downloading and removing files
 

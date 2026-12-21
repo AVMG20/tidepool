@@ -135,6 +135,10 @@ func TestEndUsersSignInWithGitHub(t *testing.T) {
 		AssertJSONPath("user.email", "ada@example.com").
 		AssertJSONPath("user.data.name", "Ada Lovelace").
 		AssertJSONPath("user.data.user_name", "ada").
+		AssertJSONPath("user.name", "Ada Lovelace").
+		AssertJSONPath("user.avatar_url", "https://avatars.example.com/ada").
+		AssertJSONPath("user.identities.0.provider", "github").
+		AssertJSONPathWhere("user.email_confirmed_at", func(s string) bool { return s != "" }).
 		JSON[map[string]any]()
 	anon.PostJSON(tokenURL, map[string]any{"auth_code": code, "code_verifier": verifier}).AssertBadRequest()
 
@@ -165,7 +169,21 @@ func TestOAuthLinksAccountsOnlyByVerifiedEmail(t *testing.T) {
 	anon.PostJSON(auth+"/token", map[string]any{"email": "ada@example.com", "password": "squatter1"}).AssertOK()
 }
 
-func TestOAuthLinkingAVerifiedEmailRemovesTheUnverifiedPassword(t *testing.T) {
+// exchange trades the one-time code of a redirect back to the app for a session.
+func exchange(t *testing.T, client *laraveltest.Client, app oauthApp, back *url.URL) map[string]any {
+	t.Helper()
+	if back.Query().Get("code") == "" {
+		t.Fatalf("no code in the redirect back: %s", back)
+	}
+	return client.WithToken(app.anon).PostJSON("/auth/v1/"+app.project.Ref+"/token?grant_type=pkce", map[string]any{"auth_code": back.Query().Get("code"), "code_verifier": verifier}).
+		AssertOK().JSON[map[string]any]()
+}
+
+func userID(session map[string]any) any {
+	return session["user"].(map[string]any)["id"]
+}
+
+func TestOAuthNeverJoinsAPasswordAccountByEmail(t *testing.T) {
 	client := platform(t)
 	app := newOAuthApp(t, client)
 	auth := "/auth/v1/" + app.project.Ref
@@ -174,12 +192,113 @@ func TestOAuthLinkingAVerifiedEmailRemovesTheUnverifiedPassword(t *testing.T) {
 
 	fakeGitHub(client, verifiedEmail("ada@example.com"))
 	back := signInWithGitHub(t, client, app.project.Ref)
-	session := anon.PostJSON(auth+"/token?grant_type=pkce", map[string]any{"auth_code": back.Query().Get("code"), "code_verifier": verifier}).AssertOK().JSON[map[string]any]()
-	if session["user"].(map[string]any)["id"] != existing["user"].(map[string]any)["id"] {
-		t.Fatal("the verified email was not linked to the existing user")
+	if back.Query().Get("error") != "account_exists" || back.Query().Get("code") != "" || !strings.Contains(back.Query().Get("error_description"), "Sign in with your password") {
+		t.Fatalf("a provider joined a password account by email: %s", back)
 	}
-	anon.PostJSON(auth+"/token", map[string]any{"email": "ada@example.com", "password": "squatter1"}).AssertBadRequest()
-	anon.PostJSON(auth+"/token?grant_type=refresh_token", map[string]any{"refresh_token": existing["refresh_token"]}).AssertBadRequest()
+
+	// The password and its sessions are untouched.
+	anon.PostJSON(auth+"/token", map[string]any{"email": "ada@example.com", "password": "squatter1"}).AssertOK()
+	anon.PostJSON(auth+"/token?grant_type=refresh_token", map[string]any{"refresh_token": existing["refresh_token"]}).AssertOK()
+	client.WithToken(app.service).GetJSON("/api/v1/projects/"+app.project.Ref+"/users").AssertOK().AssertJSONCount("", 1).AssertJSONCount("0.identities", 0)
+}
+
+func TestSignedInUsersConnectAndDisconnectProviders(t *testing.T) {
+	client := platform(t)
+	app := newOAuthApp(t, client)
+	auth := "/auth/v1/" + app.project.Ref
+	anon := client.WithToken(app.anon)
+	signedUp := anon.PostJSON(auth+"/signup", map[string]any{"email": "ada@example.com", "password": "hunter22"}).AssertCreated().JSON[map[string]any]()
+	user := client.WithToken(signedUp["access_token"].(string))
+
+	// The GitHub account's email differs: a signed-in user connects it anyway.
+	fakeGitHub(client, verifiedEmail("ada@work.example.com"))
+	anon.PostJSON(auth+"/user/identities", map[string]any{"provider": "github"}).AssertUnauthorized()
+	user.PostJSON(auth+"/user/identities", map[string]any{"provider": "github", "redirect_to": appCallback}).AssertBadRequest()
+	start := user.PostJSON(auth+"/user/identities", map[string]any{"provider": "github", "redirect_to": appCallback, "code_challenge": endusers.Challenge(verifier)}).
+		AssertOK().JSON[map[string]any]()
+	provider, err := url.Parse(start["url"].(string))
+	if err != nil || provider.Host != "github.com" {
+		t.Fatalf("not sent to GitHub: %v", start)
+	}
+	linked := exchange(t, client, app, callback(t, client, url.Values{"code": {"provider-code"}, "state": {provider.Query().Get("state")}}))
+	if userID(linked) != userID(signedUp) {
+		t.Fatal("connecting GitHub signed in as another user")
+	}
+	user.GetJSON(auth+"/user").AssertOK().
+		AssertJSONPath("has_password", true).
+		AssertJSONPath("identities.0.provider", "github").
+		AssertJSONPath("name", "Ada Lovelace").
+		AssertJSONPath("avatar_url", "https://avatars.example.com/ada")
+
+	// Both ways sign in to the same user.
+	if again := exchange(t, client, app, signInWithGitHub(t, client, app.project.Ref)); userID(again) != userID(signedUp) {
+		t.Fatal("signing in with the connected GitHub account found another user")
+	}
+	if password := signIn(t, anon, app.fixture, "ada@example.com"); userID(password) != userID(signedUp) {
+		t.Fatal("the password signs in to another user")
+	}
+
+	// The GitHub account can't be connected to someone else too.
+	bob := anon.PostJSON(auth+"/signup", map[string]any{"email": "bob@example.com", "password": "hunter22"}).AssertCreated().JSON[map[string]any]()
+	start = client.WithToken(bob["access_token"].(string)).PostJSON(auth+"/user/identities", map[string]any{"provider": "github", "redirect_to": appCallback, "code_challenge": endusers.Challenge(verifier)}).
+		AssertOK().JSON[map[string]any]()
+	provider, _ = url.Parse(start["url"].(string))
+	if back := callback(t, client, url.Values{"code": {"provider-code"}, "state": {provider.Query().Get("state")}}); back.Query().Get("error") != "identity_already_linked" {
+		t.Fatalf("one GitHub account was connected to two users: %s", back)
+	}
+
+	// With a password left, GitHub can be disconnected.
+	user.DeleteJSON(auth + "/user/identities/discord").AssertNotFound()
+	user.DeleteJSON(auth+"/user/identities/github").AssertOK().AssertJSONCount("identities", 0)
+}
+
+func TestOAuthOnlyUsersJoinAccountsByTrustedEmailAndSetAPassword(t *testing.T) {
+	client := platform(t)
+	app := newOAuthApp(t, client)
+	auth := "/auth/v1/" + app.project.Ref
+	db, err := projects.DB(client.Context(), &app.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ada signed up with Google before; the app now offers GitHub too.
+	google, err := endusers.SignInWithIdentity(client.Context(), db, endusers.Identity{
+		Provider: "google", ProviderUserID: "g-1", Email: "ada@example.com", EmailVerified: true, TrustEmail: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if google.EmailConfirmedAt == nil || google.HasPassword {
+		t.Fatalf("a trusted provider should confirm the email of a passwordless user: %+v", google)
+	}
+
+	// An untrusted connection can't join the account by email.
+	connection := "/api/v1/oauth/connections/" + itoa(int64(app.connection["id"].(float64)))
+	client.WithToken(app.account).PatchJSON(connection, map[string]any{"trust_email": false}).AssertOK().AssertJSONPath("trust_email", false)
+	fakeGitHub(client, verifiedEmail("ada@example.com"))
+	if back := signInWithGitHub(t, client, app.project.Ref); back.Query().Get("error") != "account_exists" {
+		t.Fatalf("an untrusted provider joined an account by email: %s", back)
+	}
+
+	client.WithToken(app.account).PatchJSON(connection, map[string]any{"trust_email": true}).AssertOK()
+	session := exchange(t, client, app, signInWithGitHub(t, client, app.project.Ref))
+	if userID(session) != google.ID {
+		t.Fatal("a trusted provider's verified email did not join the OAuth-only account")
+	}
+	user := client.WithToken(session["access_token"].(string))
+	user.GetJSON(auth+"/user").AssertOK().AssertJSONCount("identities", 2).AssertJSONPath("has_password", false)
+
+	// GitHub can go (Google is left), then Google can't: it's the last way in.
+	user.DeleteJSON(auth + "/user/identities/github").AssertOK()
+	user.DeleteJSON(auth + "/user/identities/google").AssertBadRequest()
+
+	// Without a password, setting one needs no current password.
+	renewed := user.PutJSON(auth+"/user", map[string]any{"password": "first-password"}).AssertOK().JSON[map[string]any]()
+	client.WithToken(renewed["access_token"].(string)).PutJSON(auth+"/user", map[string]any{"password": "second-password"}).AssertBadRequest().AssertJSONPath("error.code", "invalid_credentials")
+	if password := client.WithToken(app.anon).PostJSON(auth+"/token", map[string]any{"email": "ada@example.com", "password": "first-password"}).AssertOK().JSON[map[string]any](); userID(password) != google.ID {
+		t.Fatal("the new password signs in to another user")
+	}
+	user = client.WithToken(renewed["access_token"].(string))
+	user.DeleteJSON(auth+"/user/identities/google").AssertOK().AssertJSONPath("has_password", true)
 }
 
 func TestOAuthStateCannotBeTamperedWithOrReplayedLate(t *testing.T) {

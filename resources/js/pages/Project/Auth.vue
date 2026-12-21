@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { router } from '@inertiajs/vue3';
-import { Loader2, LogOut, Plus, Search, Trash2, UserRound, Users } from '@lucide/vue';
+import { BadgeCheck, Loader2, LogOut, Plus, Search, Table2, Trash2, UserRound, Users } from '@lucide/vue';
 import { computed, reactive, ref } from 'vue';
 import { toast } from 'vue-sonner';
 import CodeBlock from '@/components/CodeBlock.vue';
@@ -67,7 +67,7 @@ async function submit() {
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
             data = parsed;
         } catch {
-            errors.data = 'Metadata must be a JSON object, like {"plan": "pro"}.';
+            errors.data = 'Profile must be a JSON object, like {"name": "Ada"}.';
             return;
         }
     }
@@ -108,7 +108,8 @@ async function signOut(u: EndUser) {
 async function remove(u: EndUser) {
     const ok = await confirm({
         title: `Delete ${u.email}?`,
-        description: 'The user can no longer sign in and their sessions end. Access tokens already issued stay valid until they expire (at most an hour). Rows they own are not touched.',
+        description:
+            'The user can no longer sign in and their sessions end. Access tokens already issued stay valid until they expire (at most an hour). Their row in the users table is deleted too; rows they own in other tables are not touched.',
         confirmText: 'Delete user',
         destructive: true,
     });
@@ -122,8 +123,32 @@ async function remove(u: EndUser) {
     router.reload({ only: ['users', 'sessions'] });
 }
 
-function hasData(u: EndUser) {
-    return !!u.data && typeof u.data === 'object' && Object.keys(u.data).length > 0;
+const authFields = new Set([
+    'id',
+    'email',
+    'data',
+    'created_at',
+    'last_sign_in_at',
+    'email_confirmed_at',
+    'has_password',
+    'identities',
+]);
+
+/** The user's row in the users table (minus the auth fields), plus legacy data when there is any. */
+function profileOf(u: EndUser): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(u)) if (!authFields.has(k) && v !== null && v !== '') out[k] = v;
+    if (u.data && typeof u.data === 'object' && Object.keys(u.data).length) out.data = u.data;
+    return out;
+}
+
+function displayName(u: EndUser): string | null {
+    const name = u.name ?? [u.first_name, u.last_name].filter(Boolean).join(' ');
+    return typeof name === 'string' && name.trim() ? name : null;
+}
+
+function avatarOf(u: EndUser): string | null {
+    return typeof u.avatar_url === 'string' && /^https?:\/\//.test(u.avatar_url) ? u.avatar_url : null;
 }
 
 const endpoints = [
@@ -137,11 +162,12 @@ const endpoints = [
 
 const base = computed(() => `${props.project.api_url}/auth/v1/${props.project.ref}`);
 const jsSnippet = `// Sign up and sign in; the session is kept in localStorage and refreshed automatically
-await tp.auth.signUp({ email, password, options: { data: { name: 'Ada' } } })
+await tp.auth.signUp({ email, password, options: { data: { name: 'Ada' } } }) // data fills users columns
 const { data, error } = await tp.auth.signInWithPassword({ email, password })
 
 // Every later request carries the user's JWT
-const { data: { user } } = await tp.auth.getUser()
+const { data: { user } } = await tp.auth.getUser() // user.name, user.avatar_url, ...
+await tp.auth.updateUser({ data: { name: 'Ada Lovelace' } })
 
 tp.auth.onAuthStateChange((event, session) => console.log(event, session?.user.email))
 await tp.auth.signOut()`;
@@ -157,7 +183,7 @@ const curlSnippet = computed(
     <ProjectLayout title="Authentication" width="wide">
         <PageHeader
             title="Users"
-            description="The people who sign in to your app. They get a JWT with data:read, data:write and realtime; your Go hooks decide what they may actually change."
+            description="The people who sign in to your app. Each has a row in the users table for profile fields; they get a JWT with data:read, data:write and realtime, and your hooks decide what they may actually change."
         >
             <Button @click="openCreate"><Plus /> Add user</Button>
         </PageHeader>
@@ -173,6 +199,9 @@ const curlSnippet = computed(
                     <span class="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
                         >{{ formatNumber(users.length) }} users</span
                     >
+                    <Button variant="outline" size="sm" as-child>
+                        <Link :href="`/project/${project.ref}/editor/users`"><Table2 /> Profile columns</Link>
+                    </Button>
                 </div>
 
                 <EmptyState
@@ -191,7 +220,8 @@ const curlSnippet = computed(
                                 <TableHead>Created</TableHead>
                                 <TableHead>Last sign in</TableHead>
                                 <TableHead>Sessions</TableHead>
-                                <TableHead>Metadata</TableHead>
+                                <TableHead>Sign-in</TableHead>
+                                <TableHead>Profile</TableHead>
                                 <TableHead class="w-20"><span class="sr-only">Actions</span></TableHead>
                             </TableRow>
                         </TableHeader>
@@ -199,11 +229,37 @@ const curlSnippet = computed(
                             <TableRow v-for="u in filtered" :key="u.id">
                                 <TableCell>
                                     <div class="flex items-center gap-2.5">
-                                        <div class="flex size-7 shrink-0 items-center justify-center rounded-full border bg-surface-2 text-muted-foreground">
+                                        <img
+                                            v-if="avatarOf(u)"
+                                            :src="avatarOf(u)!"
+                                            alt=""
+                                            class="size-7 shrink-0 rounded-full border object-cover"
+                                            referrerpolicy="no-referrer"
+                                        />
+                                        <div
+                                            v-else
+                                            class="flex size-7 shrink-0 items-center justify-center rounded-full border bg-surface-2 text-muted-foreground"
+                                        >
                                             <UserRound class="size-3.5" />
                                         </div>
                                         <div class="flex min-w-0 flex-col">
-                                            <span class="truncate text-foreground">{{ u.email }}</span>
+                                            <span v-if="displayName(u)" class="truncate text-foreground">{{
+                                                displayName(u)
+                                            }}</span>
+                                            <span
+                                                :class="
+                                                    displayName(u)
+                                                        ? 'truncate text-xs text-muted-foreground'
+                                                        : 'truncate text-foreground'
+                                                "
+                                            >
+                                                {{ u.email }}
+                                                <BadgeCheck
+                                                    v-if="u.email_confirmed_at"
+                                                    class="inline size-3 align-[-2px] text-brand-text"
+                                                    aria-label="Email confirmed"
+                                                />
+                                            </span>
                                             <span class="truncate font-mono text-[10px] text-muted-foreground">{{ u.id }}</span>
                                         </div>
                                     </div>
@@ -212,14 +268,30 @@ const curlSnippet = computed(
                                 <TableCell class="text-muted-foreground">{{ timeAgo(u.last_sign_in_at ?? null) }}</TableCell>
                                 <TableCell class="text-muted-foreground tabular-nums">{{ formatNumber(sessionsOf(u)) }}</TableCell>
                                 <TableCell>
-                                    <Popover v-if="hasData(u)">
+                                    <div class="flex flex-wrap gap-1">
+                                        <span
+                                            v-if="u.has_password !== false"
+                                            class="rounded border px-1.5 text-[10px] text-muted-foreground"
+                                            >password</span
+                                        >
+                                        <span
+                                            v-for="i in u.identities ?? []"
+                                            :key="i.provider"
+                                            class="rounded border px-1.5 text-[10px] text-muted-foreground"
+                                            :title="`${i.email}, linked ${formatDate(i.created_at)}`"
+                                            >{{ i.provider }}</span
+                                        >
+                                    </div>
+                                </TableCell>
+                                <TableCell>
+                                    <Popover v-if="Object.keys(profileOf(u)).length">
                                         <PopoverTrigger as-child>
                                             <button type="button" class="max-w-[14rem] truncate font-mono text-xs text-muted-foreground hover:text-foreground">
-                                                {{ JSON.stringify(u.data) }}
+                                                {{ JSON.stringify(profileOf(u)) }}
                                             </button>
                                         </PopoverTrigger>
                                         <PopoverContent class="w-96 p-2" align="start">
-                                            <JsonView :value="u.data" max-height="20rem" />
+                                            <JsonView :value="profileOf(u)" max-height="20rem" />
                                         </PopoverContent>
                                     </Popover>
                                     <span v-else class="text-xs text-subtle-foreground">—</span>
@@ -243,7 +315,9 @@ const curlSnippet = computed(
                                 </TableCell>
                             </TableRow>
                             <TableRow v-if="filtered.length === 0">
-                                <TableCell colspan="6" class="py-8 text-center text-muted-foreground">No users match “{{ query }}”.</TableCell>
+                                <TableCell colspan="7" class="py-8 text-center text-muted-foreground"
+                                    >No users match “{{ query }}”.</TableCell
+                                >
                             </TableRow>
                         </TableBody>
                     </Table>
@@ -294,8 +368,20 @@ const curlSnippet = computed(
                     <Field label="Password" for="user-password" hint="6 to 72 characters.">
                         <Input id="user-password" v-model="form.password" type="password" autocomplete="new-password" minlength="6" maxlength="72" required />
                     </Field>
-                    <Field label="Metadata" for="user-data" optional :error="errors.data" hint="A JSON object stored as the user's data (available as claims in functions).">
-                        <Textarea id="user-data" v-model="form.data" rows="3" class="font-mono text-xs" placeholder='{"name": "Ada", "plan": "pro"}' />
+                    <Field
+                        label="Profile"
+                        for="user-data"
+                        optional
+                        :error="errors.data"
+                        hint="Values for the columns of your users table, as a JSON object."
+                    >
+                        <Textarea
+                            id="user-data"
+                            v-model="form.data"
+                            rows="3"
+                            class="font-mono text-xs"
+                            placeholder='{"name": "Ada"}'
+                        />
                     </Field>
                     <p v-if="errors.form" class="text-sm text-destructive" role="alert">{{ errors.form }}</p>
                     <DialogFooter>

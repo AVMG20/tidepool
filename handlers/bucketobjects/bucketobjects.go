@@ -22,8 +22,8 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
-	if !objects.CanRead(access.From(r), bucket) {
-		return access.Deny(http.StatusForbidden, "this bucket is private: the anon key can only list public buckets")
+	if !objects.CanRead(access.From(r), bucket, "") {
+		return access.Deny(http.StatusForbidden, objects.Denial(access.From(r), bucket, false))
 	}
 
 	q := r.URL.Query()
@@ -38,14 +38,17 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
-	project := access.From(r).Project
+	p := access.From(r)
 	store := services.From(r).Objects
-	bucket, err := store.Bucket(r, project, r.PathValue("name"))
+	bucket, err := store.Bucket(r, p.Project, r.PathValue("name"))
 	if err != nil {
 		return apierr.Response(err)
 	}
+	if !objects.CanWrite(p, bucket, r.PathValue("path")) {
+		return access.Deny(http.StatusForbidden, objects.Denial(p, bucket, true))
+	}
 
-	if err := store.Remove(project.Ref, bucket.Name, r.PathValue("path")); err != nil {
+	if err := store.Remove(r, p.Project, bucket, r.PathValue("path"), p.Actor("dashboard")); err != nil {
 		return apierr.Response(err)
 	}
 

@@ -13,7 +13,7 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions \
   -d '{"slug": "orders-before-insert", "hooks": [{"table": "orders", "event": "before_insert"}], "source": "..."}'
 ```
 
-One function can serve several hooks. Use `"*"` as the table to run on every table.
+One function can serve several hooks. Use `"*"` as the table to run on every table, or `storage.<bucket>` to watch a bucket's files (see [Storage hooks](#storage-hooks)).
 
 ## The write lifecycle
 
@@ -188,6 +188,31 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/p
 ## Disabling a hook
 
 Turn a function off with the switch in the Hooks view, or `PATCH .../functions/<slug>` with `{"enabled": false}`. A disabled function skips all of its hooks and its HTTP endpoint. To detach it from one table, remove that `{table, event}` from its `hooks`.
+
+## Storage hooks
+
+Hooks can also watch a bucket's files. Use `storage.<bucket>` as the table (or `storage.*` for every bucket) with one of these events:
+
+| Event | Runs | Can reject | The file |
+| --- | --- | --- | --- |
+| `before_upload` | after the file is received, before it is stored | yes: the upload fails and nothing is replaced | `w.New` |
+| `on_upload` | after the file is stored, asynchronously | no | `w.New` |
+| `on_delete` | after the file is deleted, asynchronously | no | `w.Old` |
+
+The file is a map with `bucket`, `name` (its path inside the bucket), `size` in bytes (`int64`) and `content_type`. `w.User` is whoever uploaded or deleted it. A table hook on `"*"` doesn't run for storage.
+
+```go
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	if w.Phase == "before" && w.New["size"].(int64) > 2_000_000 && ctx.User.Role != "service" {
+		return tidepool.Reject(413, "avatars must be under 2 MB")
+	}
+	return nil
+}
+```
+
+```bash
+-d '{"slug": "avatar-rules", "hooks": [{"table": "storage.avatars", "event": "before_upload"}], "source": "..."}'
+```
 
 ## Limits
 

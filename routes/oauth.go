@@ -13,6 +13,7 @@ import (
 	"app/handlers/oauthauthorizations"
 	"app/handlers/oauthcallbacks"
 	"app/handlers/oauthconnections"
+	"app/handlers/useridentities"
 	"app/models"
 )
 
@@ -47,5 +48,8 @@ func oauthAPI(route *routing.Router, cfg *config.Config) {
 func oauthBare(route *routing.Router, cfg *config.Config) {
 	throttle := middleware.ThrottlePerMinute(60).WithBucket("end-user-oauth")
 	route.Get("/auth/v1/oauth/callback", oauthcallbacks.Show).Middleware(throttle)
-	route.Prefix("/auth/v1/{ref}").Middleware(access.Client{}, throttle).Get("/authorize", oauthauthorizations.Show)
+	users := route.Prefix("/auth/v1/{ref}").Middleware(access.Client{}, throttle)
+	users.Get("/authorize", oauthauthorizations.Show)
+	users.Post("/user/identities", useridentities.Store)
+	users.Delete("/user/identities/{provider}", useridentities.Destroy)
 }

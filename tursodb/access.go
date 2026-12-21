@@ -20,9 +20,13 @@ const metaTable = "_tp_column_meta"
 type ReadOnlyError struct {
 	Column string
 	Owner  bool
+	System bool
 }
 
 func (e *ReadOnlyError) Error() string {
+	if e.System {
+		return fmt.Sprintf("column %s is kept in sync by Tidepool Auth; nobody can set it", e.Column)
+	}
 	if e.Owner {
 		return fmt.Sprintf("column %s is the owner column; it is set to the signed-in user", e.Column)
 	}
@@ -78,7 +82,11 @@ func (d *DB) setMeta(ctx context.Context, table, column string, change func(c *C
 	if c == nil {
 		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, column, table)
 	}
+	before := c.Def()
 	if err := change(c); err != nil {
+		return nil, err
+	}
+	if err := lockedMeta(t, before, c.Def()); err != nil {
 		return nil, err
 	}
 	if err := checkOwner(table, t.defs()); err != nil {
@@ -98,7 +106,7 @@ func (d *DB) saveMeta(ctx context.Context, table string, def ColumnDef) error {
 		return err
 	}
 	auto := def.auto()
-	if !def.Hidden && !def.ReadOnly && !def.Owner && len(def.Rules) == 0 && auto == "" {
+	if !def.Hidden && !def.ReadOnly && !def.Owner && !def.System && len(def.Rules) == 0 && auto == "" {
 		_, err := d.SQL.ExecContext(ctx, "DELETE FROM "+metaTable+" WHERE table_name = ? AND column_name = ?", table, def.Name)
 		return err
 	}
@@ -106,9 +114,9 @@ func (d *DB) saveMeta(ctx context.Context, table string, def ColumnDef) error {
 	if len(def.Rules) == 0 {
 		encoded = []byte("[]")
 	}
-	_, err := d.SQL.ExecContext(ctx, "INSERT INTO "+metaTable+" (table_name, column_name, hidden, read_only, owner, rules, auto) VALUES (?, ?, ?, ?, ?, ?, ?) "+
-		"ON CONFLICT (table_name, column_name) DO UPDATE SET hidden = excluded.hidden, read_only = excluded.read_only, owner = excluded.owner, rules = excluded.rules, auto = excluded.auto",
-		table, def.Name, def.Hidden, def.ReadOnly, def.Owner, string(encoded), string(auto))
+	_, err := d.SQL.ExecContext(ctx, "INSERT INTO "+metaTable+" (table_name, column_name, hidden, read_only, owner, system, rules, auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "+
+		"ON CONFLICT (table_name, column_name) DO UPDATE SET hidden = excluded.hidden, read_only = excluded.read_only, owner = excluded.owner, system = excluded.system, rules = excluded.rules, auto = excluded.auto",
+		table, def.Name, def.Hidden, def.ReadOnly, def.Owner, def.System, string(encoded), string(auto))
 	return err
 }
 
@@ -151,19 +159,19 @@ func (d *DB) loadMeta(ctx context.Context, t *Table) error {
 	if err := d.ensureMeta(ctx); err != nil {
 		return err
 	}
-	rows, err := d.SQL.QueryContext(ctx, "SELECT column_name, hidden, read_only, owner, rules, auto FROM "+metaTable+" WHERE table_name = ?", t.Name)
+	rows, err := d.SQL.QueryContext(ctx, "SELECT column_name, hidden, read_only, owner, system, rules, auto FROM "+metaTable+" WHERE table_name = ?", t.Name)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var name, rules, auto string
-		var hidden, readOnly, owner bool
-		if err := rows.Scan(&name, &hidden, &readOnly, &owner, &rules, &auto); err != nil {
+		var hidden, readOnly, owner, system bool
+		if err := rows.Scan(&name, &hidden, &readOnly, &owner, &system, &rules, &auto); err != nil {
 			return err
 		}
 		if c := t.Column(name); c != nil {
-			c.Hidden, c.ReadOnly, c.Owner, c.Auto = hidden, readOnly, owner, Auto(auto)
+			c.Hidden, c.ReadOnly, c.Owner, c.System, c.Auto = hidden, readOnly, owner, system, Auto(auto)
 			json.Unmarshal([]byte(rules), &c.Rules)
 		}
 	}
@@ -182,6 +190,7 @@ func (d *DB) ensureMeta(ctx context.Context) error {
   hidden INTEGER NOT NULL DEFAULT 0,
   read_only INTEGER NOT NULL DEFAULT 0,
   owner INTEGER NOT NULL DEFAULT 0,
+  system INTEGER NOT NULL DEFAULT 0,
   rules TEXT NOT NULL DEFAULT '[]',
   auto TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (table_name, column_name)
@@ -189,9 +198,9 @@ func (d *DB) ensureMeta(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", metaTable, err)
 	}
-	// Databases made before rules, automatic timestamps and owner columns
-	// existed lack their columns.
-	for column, ddl := range map[string]string{"rules": "rules TEXT NOT NULL DEFAULT '[]'", "auto": "auto TEXT NOT NULL DEFAULT ''", "owner": "owner INTEGER NOT NULL DEFAULT 0"} {
+	// Databases made before rules, automatic timestamps, owner and system
+	// columns existed lack their columns.
+	for column, ddl := range map[string]string{"rules": "rules TEXT NOT NULL DEFAULT '[]'", "auto": "auto TEXT NOT NULL DEFAULT ''", "owner": "owner INTEGER NOT NULL DEFAULT 0", "system": "system INTEGER NOT NULL DEFAULT 0"} {
 		var n int
 		if err := d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('"+metaTable+"') WHERE name = ?", column).Scan(&n); err != nil {
 			return err
@@ -235,9 +244,12 @@ func shown(t *Table, actor Actor, records []map[string]any) []map[string]any {
 	return Strip(records, t.HiddenColumns())
 }
 
-// writable checks that a client doesn't set read-only columns or the owner
-// column.
+// writable checks that nobody but Tidepool Auth sets system columns, and
+// that a client doesn't set read-only columns or the owner column.
 func writable(t *Table, actor Actor, rec map[string]any) error {
+	if err := systemWrite(t, actor, rec); err != nil {
+		return err
+	}
 	if !actor.IsClient() {
 		return nil
 	}

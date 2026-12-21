@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { router, useForm } from '@inertiajs/vue3';
 import { Loader2, LogIn, Pencil, Plus, Trash2 } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import CopyField from '@/components/CopyField.vue';
 import EmptyState from '@/components/EmptyState.vue';
@@ -9,6 +9,7 @@ import Field from '@/components/Field.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
     Dialog,
     DialogContent,
@@ -58,6 +59,7 @@ const form = useForm({
     authorize_url: '',
     token_url: '',
     userinfo_url: '',
+    trust_email: true,
 });
 const isCustom = computed(() => form.provider === 'custom');
 const providerConsole = computed(() => consoles[form.provider]);
@@ -75,6 +77,7 @@ function openCreate() {
         authorize_url: '',
         token_url: '',
         userinfo_url: '',
+        trust_email: true,
     });
     form.reset();
     form.clearErrors();
@@ -94,11 +97,21 @@ function openEdit(c: OAuthConnection) {
         authorize_url: c.authorize_url ?? '',
         token_url: c.token_url ?? '',
         userinfo_url: c.userinfo_url ?? '',
+        trust_email: c.trust_email,
     });
     form.reset();
     form.clearErrors();
     open.value = true;
 }
+
+// Built-in providers verify emails themselves; a custom provider is only as
+// trustworthy as whoever runs it, so it starts off untrusted.
+watch(
+    () => form.provider,
+    (provider) => {
+        if (!editing.value) form.trust_email = provider !== 'custom';
+    },
+);
 
 function submit() {
     const options = {
@@ -351,6 +364,17 @@ function label(p: string) {
                             :placeholder="isCustom ? 'openid email profile' : ''"
                         />
                     </Field>
+                    <label class="flex items-start gap-2.5 text-sm">
+                        <Checkbox v-model="form.trust_email" class="mt-0.5" />
+                        <span class="flex flex-col gap-0.5">
+                            <span>Trust verified emails</span>
+                            <span class="text-xs text-muted-foreground">
+                                A user who signed up with another provider can sign in with this one when the verified
+                                email matches. Accounts with a password are never joined this way: those users connect
+                                the provider from their account.
+                            </span>
+                        </span>
+                    </label>
                     <DialogFooter>
                         <Button type="button" variant="outline" @click="open = false">Cancel</Button>
                         <Button type="submit" :disabled="form.processing">

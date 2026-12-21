@@ -28,6 +28,8 @@ function pick(e) {
         out.details = e.details;
     if (e.fields !== undefined)
         out.fields = e.fields;
+    if (e.retry_after !== undefined)
+        out.retry_after = e.retry_after;
     return out;
 }
 function codeForStatus(status) {
@@ -51,6 +53,13 @@ function codeForStatus(status) {
 }
 /** Reads `{"error": {code, message}}` (or any other body) into a TidepoolError. */
 async function errorFrom(res) {
+    const failure = await failureFrom(res);
+    const retryAfter = Number(res.headers.get('Retry-After'));
+    if (res.status === 429 && retryAfter > 0)
+        failure.error.retry_after = retryAfter;
+    return failure;
+}
+async function failureFrom(res) {
     const body = await readBody(res);
     if (body && typeof body === 'object' && 'error' in body) {
         const e = body.error;
@@ -504,7 +513,13 @@ export class AuthClient {
         const s = this.current();
         return s && s.expires_at > now() ? s.access_token : null;
     }
-    /** Create a user with email and password. Signs the user in when the server returns a session. */
+    /**
+     * Create a user with email and password. `options.data` fills columns of
+     * their row in the `users` table (`name`, `avatar_url` and the columns you
+     * added); keys that aren't columns, or that end users may not set
+     * (read-only columns such as `role`), fail with a 400 and nothing is
+     * created. Signs the user in when the server returns a session.
+     */
     async signUp(credentials) {
         const res = await this.keyHttp.json('/signup', {
             method: 'POST',
@@ -539,14 +554,12 @@ export class AuthClient {
      * the project's redirect allowlist.
      */
     async signInWithOAuth(credentials) {
-        const verifier = randomVerifier();
-        if (!this.storage) {
-            return fail({ code: 'no_storage', message: 'signInWithOAuth needs storage to keep the PKCE verifier until the user comes back' }, 0);
-        }
-        this.storage.setItem(this.verifierKey, verifier);
+        const challenge = await this.startPkce('signInWithOAuth');
+        if ('error' in challenge)
+            return challenge;
         const query = new URLSearchParams({
             provider: credentials.provider,
-            code_challenge: await pkceChallenge(verifier),
+            code_challenge: challenge.value,
             code_challenge_method: 'S256',
         });
         const { redirectTo, scopes, skipBrowserRedirect } = credentials.options ?? {};
@@ -554,11 +567,75 @@ export class AuthClient {
             query.set('redirect_to', redirectTo);
         if (scopes)
             query.set('scopes', scopes);
-        const url = `${this.keyHttp.url}/authorize?${query}`;
+        return this.go(credentials.provider, `${this.keyHttp.url}/authorize?${query}`, skipBrowserRedirect);
+    }
+    /**
+     * Connect another OAuth provider to the signed-in user, so they can sign
+     * in with it too. Works like `signInWithOAuth`: the user comes back to
+     * `redirectTo` with `?code=`, and `exchangeCodeForSession` gives a session
+     * for the same user. Fails with `identity_already_linked` (in the redirect
+     * URL) when that provider account belongs to another user.
+     */
+    async linkIdentity(credentials) {
+        await this.prepare();
+        if (!this.current())
+            return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
+        const challenge = await this.startPkce('linkIdentity');
+        if ('error' in challenge)
+            return challenge;
+        const opts = { ...credentials, ...credentials.options };
+        const res = await this.http.json('/user/identities', {
+            method: 'POST',
+            json: {
+                provider: credentials.provider,
+                redirect_to: opts.redirectTo,
+                scopes: opts.scopes,
+                code_challenge: challenge.value,
+                code_challenge_method: 'S256',
+            },
+        });
+        if (res.error)
+            return res;
+        return this.go(credentials.provider, res.data.url, opts.skipBrowserRedirect);
+    }
+    /**
+     * Disconnect an OAuth provider from the signed-in user. Refused when it is
+     * their only way to sign in (no password and no other provider).
+     */
+    async unlinkIdentity(provider) {
+        await this.prepare();
+        if (!this.current())
+            return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
+        const name = typeof provider === 'string' ? provider : provider.provider;
+        const res = await this.http.json(`/user/identities/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        if (res.error)
+            return res;
+        this.updateStoredUser(res.data);
+        return ok({ user: res.data }, res.status);
+    }
+    async startPkce(caller) {
+        if (!this.storage) {
+            return fail({
+                code: 'no_storage',
+                message: `${caller} needs storage to keep the PKCE verifier until the user comes back`,
+            }, 0);
+        }
+        const verifier = randomVerifier();
+        this.storage.setItem(this.verifierKey, verifier);
+        return { value: await pkceChallenge(verifier) };
+    }
+    go(provider, url, skipBrowserRedirect) {
         const w = globalThis;
         if (!skipBrowserRedirect && w.location)
             w.location.assign(url);
-        return ok({ provider: credentials.provider, url }, 200);
+        return ok({ provider, url }, 200);
+    }
+    updateStoredUser(user) {
+        if (!this.session)
+            return;
+        this.session = { ...this.session, user };
+        this.save();
+        this.emit('USER_UPDATED');
     }
     /**
      * Finish an OAuth sign-in: trade the one-time `code` from the redirect URL
@@ -582,7 +659,11 @@ export class AuthClient {
     get verifierKey() {
         return `${this.storageKey}-code-verifier`;
     }
-    /** Fetch the signed-in user from the server (validates the access token). */
+    /**
+     * Fetch the signed-in user from the server (validates the access token).
+     * The user carries their `users` row: `user.name`, `user.avatar_url` and
+     * your own columns (hidden columns excepted), and their `identities`.
+     */
     async getUser(jwt) {
         if (!jwt)
             await this.prepare();
@@ -593,28 +674,31 @@ export class AuthClient {
         if (res.error)
             return res;
         const user = (res.data && 'user' in res.data ? res.data.user : res.data);
-        if (!jwt && this.session) {
-            this.session = { ...this.session, user };
-            this.save();
-            this.emit('USER_UPDATED');
-        }
+        if (!jwt)
+            this.updateStoredUser(user);
         return ok({ user }, res.status);
     }
-    /**
-     * Change the signed-in user's password. The server ends all of the user's
-     * sessions, so other devices are signed out; this one gets a new session.
-     */
     async updateUser(attributes) {
+        await this.prepare();
         if (!this.current())
             return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
         const res = await this.http.json('/user', {
             method: 'PUT',
-            json: { password: attributes.password, current_password: attributes.currentPassword },
+            json: {
+                data: attributes.data,
+                password: attributes.password,
+                current_password: attributes.currentPassword,
+            },
         });
         if (res.error)
             return res;
-        const session = this.store(res.data, 'USER_UPDATED');
-        return ok({ user: session.user, session }, res.status);
+        if ('access_token' in res.data) {
+            const session = this.store(res.data, 'USER_UPDATED');
+            return ok({ user: session.user, session }, res.status);
+        }
+        const user = res.data;
+        this.updateStoredUser(user);
+        return ok({ user, session: this.current() }, res.status);
     }
     /**
      * The current session from memory or storage. An expired access token is
@@ -993,9 +1077,11 @@ export class StorageClient {
         return this.api.json('/buckets');
     }
     /**
-     * Create a bucket (service key). Public buckets are readable without a
-     * key. Optionally cap the file size (bytes) and allowed MIME types
-     * (`image/*` style wildcards work).
+     * Create a bucket (service key). By default signed-in users read and
+     * write only their own folder, `${user.id}/...`; set `read_access` and
+     * `write_access` (or `public: true`) to open it up. Optionally cap the
+     * file size (bytes), allowed MIME types (`image/*` style wildcards work)
+     * and per-user limits.
      */
     async createBucket(name, options = {}) {
         return this.api.json('/buckets', {
@@ -1003,7 +1089,7 @@ export class StorageClient {
             json: { name, ...options, public: !!options.public },
         });
     }
-    /** Change a bucket's visibility or limits (service key). */
+    /** Change a bucket's access rules or limits (service key). */
     async updateBucket(name, options) {
         return this.api.json(`/buckets/${encodeURIComponent(name)}`, { method: 'PATCH', json: options });
     }

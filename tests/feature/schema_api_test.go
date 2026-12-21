@@ -21,7 +21,7 @@ func TestTablesAndColumnsAreManagedThroughTheAPI(t *testing.T) {
 		AssertJSONPath("columns.3.name", "created_at").AssertJSONPath("columns.4.name", "updated_at")
 
 	api.PostJSON(base+"/tables", map[string]any{"name": "bad name"}).AssertBadRequest().AssertJSONPath("error.code", "bad_request")
-	api.GetJSON(base+"/tables").AssertOK().AssertJSONCount("", 1)
+	api.GetJSON(base+"/tables").AssertOK().AssertJSONCount("", 2)
 	api.GetJSON(base + "/tables/missing").AssertNotFound()
 
 	api.PostJSON(base+"/tables/posts/columns", map[string]any{"name": "views", "type": "integer", "default": "0"}).
@@ -39,7 +39,7 @@ func TestTablesAndColumnsAreManagedThroughTheAPI(t *testing.T) {
 
 	api.PatchJSON(base+"/tables/posts", map[string]any{"name": "articles"}).AssertOK().AssertJSONPath("name", "articles")
 	api.DeleteJSON(base + "/tables/articles").AssertNoContent()
-	api.GetJSON(base+"/tables").AssertOK().AssertJSONCount("", 0)
+	api.GetJSON(base+"/tables").AssertOK().AssertJSONCount("", 1)
 }
 
 func TestSQLRunsAgainstTheProjectDatabase(t *testing.T) {

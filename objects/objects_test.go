@@ -22,11 +22,11 @@ func TestObjectNamesCannotEscapeTheBucket(t *testing.T) {
 	bucket := models.Bucket{Name: "files"}
 
 	for _, name := range []string{"../secret", "a/../../b", "/etc/passwd", "a//b", "./a", "a\\b", ""} {
-		if _, err := s.Put(context.Background(), project, bucket, name, strings.NewReader("x"), ""); !errors.Is(err, tursodb.ErrInvalid) {
+		if _, err := s.write(project.Ref, bucket, Upload{Name: name, Body: strings.NewReader("x")}, nil); !errors.Is(err, tursodb.ErrInvalid) {
 			t.Errorf("Put(%q) = %v, want ErrInvalid", name, err)
 		}
 	}
-	if _, err := s.Put(context.Background(), project, bucket, "docs/a.txt", strings.NewReader("x"), ""); err != nil {
+	if _, err := s.write(project.Ref, bucket, Upload{Name: "docs/a.txt", Body: strings.NewReader("x")}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -38,11 +38,11 @@ func TestBucketLimitsAreEnforced(t *testing.T) {
 	bucket := models.Bucket{Name: "avatars", FileSizeLimit: &limit}
 	bucket.AllowedMimeTypes.V = []string{"image/*"}
 
-	if _, err := s.Put(context.Background(), project, bucket, "a.png", bytes.NewReader(pngBytes(t, 4, 4)), ""); !errors.Is(err, ErrTooLarge) {
+	if _, err := s.write(project.Ref, bucket, Upload{Name: "a.png", Body: bytes.NewReader(pngBytes(t, 4, 4))}, nil); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("want ErrTooLarge, got %v", err)
 	}
 	bucket.FileSizeLimit = nil
-	if _, err := s.Put(context.Background(), project, bucket, "a.txt", strings.NewReader("hi"), ""); !errors.Is(err, ErrMimeType) {
+	if _, err := s.write(project.Ref, bucket, Upload{Name: "a.txt", Body: strings.NewReader("hi")}, nil); !errors.Is(err, ErrMimeType) {
 		t.Errorf("want ErrMimeType, got %v", err)
 	}
 }
@@ -54,7 +54,7 @@ func TestRendersAreEvictedLeastRecentlyUsedFirst(t *testing.T) {
 	cover, contain, fill := Transform{Width: 8, Fit: "cover"}, Transform{Width: 8, Fit: "contain"}, Transform{Width: 8, Fit: "fill"}
 
 	probe := NewStore(t.TempDir(), 1<<30)
-	if _, err := probe.Put(ctx, project, bucket, "a.png", bytes.NewReader(pngBytes(t, 32, 16)), ""); err != nil {
+	if _, err := probe.write(project.Ref, bucket, Upload{Name: "a.png", Body: bytes.NewReader(pngBytes(t, 32, 16))}, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, err := probe.Render(ctx, project.Ref, bucket.Name, "a.png", Transform{Width: 8})
@@ -64,7 +64,7 @@ func TestRendersAreEvictedLeastRecentlyUsedFirst(t *testing.T) {
 	size := fileSize(t, r.Path)
 
 	s := NewStore(t.TempDir(), 2*size)
-	if _, err := s.Put(ctx, project, bucket, "a.png", bytes.NewReader(pngBytes(t, 32, 16)), ""); err != nil {
+	if _, err := s.write(project.Ref, bucket, Upload{Name: "a.png", Body: bytes.NewReader(pngBytes(t, 32, 16))}, nil); err != nil {
 		t.Fatal(err)
 	}
 	a := renderPath(t, s, cover)
@@ -81,7 +81,7 @@ func TestRendersAreEvictedLeastRecentlyUsedFirst(t *testing.T) {
 		t.Errorf("cache holds %d bytes, over its %d limit", s.images.Size(), 2*size)
 	}
 
-	if _, err := s.Put(ctx, project, bucket, "a.png", bytes.NewReader(pngBytes(t, 16, 16)), ""); err != nil {
+	if _, err := s.write(project.Ref, bucket, Upload{Name: "a.png", Body: bytes.NewReader(pngBytes(t, 16, 16))}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(a); err == nil {

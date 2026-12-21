@@ -12,6 +12,7 @@ import {
     Lock,
     ShieldCheck,
     Clock,
+    LockKeyhole,
     LockOpen,
     Maximize2,
     Pencil,
@@ -127,7 +128,7 @@ function focusCell(r: number, c: number) {
 function startEdit(r: number, c: number, initial?: string) {
     const col = props.columns[c];
     const row = props.rows[r];
-    if (!props.editable || !col || !row || col.auto) return;
+    if (!props.editable || !col || !row || col.auto || col.system) return;
     if (col.kind === 'boolean') return toggleBool(r, c);
     if (col.kind === 'blob') return;
     active.value = { r, c };
@@ -187,14 +188,14 @@ function commit(value?: unknown, opts: { move?: number } = {}) {
 function toggleBool(r: number, c: number) {
     const col = props.columns[c]!;
     const row = props.rows[r]!;
-    if (!props.editable) return;
+    if (!props.editable || col.system) return;
     emit('save', row, col, !row[col.name], () => undefined);
 }
 
 function setNull(r: number, c: number) {
     const col = props.columns[c]!;
     const row = props.rows[r]!;
-    if (!props.editable || col.auto || col.not_null || row[col.name] === null) return;
+    if (!props.editable || col.auto || col.system || col.not_null || row[col.name] === null) return;
     emit('save', row, col, null, () => undefined);
 }
 
@@ -308,7 +309,18 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     </TooltipTrigger>
                                     <TooltipContent>Hidden from clients: only the service role, the dashboard and hooks can read it</TooltipContent>
                                 </Tooltip>
-                                <Tooltip v-if="col.read_only">
+                                <Tooltip v-if="col.system">
+                                    <TooltipTrigger as-child>
+                                        <span class="flex shrink-0 text-warning"
+                                            ><LockKeyhole class="size-3" aria-label="System column"
+                                        /></span>
+                                    </TooltipTrigger>
+                                    <TooltipContent class="max-w-xs"
+                                        >System column: kept in sync by Tidepool Auth. Nobody can set, rename, retype or
+                                        drop it.</TooltipContent
+                                    >
+                                </Tooltip>
+                                <Tooltip v-else-if="col.read_only">
                                     <TooltipTrigger as-child>
                                         <span class="flex shrink-0 text-muted-foreground"><Lock class="size-3" aria-label="Read-only for clients" /></span>
                                     </TooltipTrigger>
@@ -346,7 +358,12 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     <span class="font-mono text-foreground">{{ col.type }}</span>
                                     <span v-if="col.not_null"> · not null</span>
                                     <span v-if="col.default !== null"> · default {{ col.default }}</span>
-                                    <span v-if="col.references" class="block font-mono">→ {{ col.references.table }}.{{ col.references.column }}</span>
+                                    <span v-if="col.references" class="block font-mono"
+                                        >→ {{ col.references.table }}.{{ col.references.column }}</span
+                                    >
+                                    <span v-if="col.system" class="block text-warning"
+                                        >System column, kept in sync by Tidepool Auth</span
+                                    >
                                     <span v-if="col.hidden || col.read_only || col.owner" class="block">
                                         {{
                                             [col.owner && 'owner', col.hidden && 'hidden from clients', col.read_only && 'read-only for clients']
@@ -360,21 +377,34 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                 <DropdownMenuItem @select="emit('sortBy', col.name, false)"><ArrowDown /> Sort descending</DropdownMenuItem>
                                 <template v-if="schemaEditable">
                                     <DropdownMenuSeparator />
-                                    <DropdownMenuItem @select="emit('editColumn', col)"><Pencil /> Edit column</DropdownMenuItem>
-                                    <DropdownMenuItem @select="emit('renameColumn', col)"><TextCursorInput /> Rename column</DropdownMenuItem>
-                                    <DropdownMenuSeparator />
+                                    <template v-if="!col.system">
+                                        <DropdownMenuItem @select="emit('editColumn', col)"
+                                            ><Pencil /> Edit column</DropdownMenuItem
+                                        >
+                                        <DropdownMenuItem @select="emit('renameColumn', col)"
+                                            ><TextCursorInput /> Rename column</DropdownMenuItem
+                                        >
+                                        <DropdownMenuSeparator />
+                                    </template>
                                     <DropdownMenuItem @select="emit('toggleAccess', col, 'hidden', !col.hidden)">
                                         <component :is="col.hidden ? Eye : EyeOff" />
                                         {{ col.hidden ? 'Show to clients' : 'Hide from clients' }}
                                     </DropdownMenuItem>
-                                    <DropdownMenuItem @select="emit('toggleAccess', col, 'read_only', !col.read_only)">
-                                        <component :is="col.read_only ? LockOpen : Lock" />
-                                        {{ col.read_only ? 'Make writable' : 'Make read-only' }}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem class="text-destructive focus:text-destructive" @select="emit('dropColumn', col)">
-                                        <Trash2 /> Drop column
-                                    </DropdownMenuItem>
+                                    <template v-if="!col.system">
+                                        <DropdownMenuItem
+                                            @select="emit('toggleAccess', col, 'read_only', !col.read_only)"
+                                        >
+                                            <component :is="col.read_only ? LockOpen : Lock" />
+                                            {{ col.read_only ? 'Make writable' : 'Make read-only' }}
+                                        </DropdownMenuItem>
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem
+                                            class="text-destructive focus:text-destructive"
+                                            @select="emit('dropColumn', col)"
+                                        >
+                                            <Trash2 /> Drop column
+                                        </DropdownMenuItem>
+                                    </template>
                                 </template>
                             </DropdownMenuContent>
                         </DropdownMenu>

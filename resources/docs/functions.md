@@ -335,7 +335,7 @@ For the whole project at once, open the **Logs** page: every function call, job 
 | Member | |
 | --- | --- |
 | `ctx.DB` | the project database |
-| `ctx.User` | the caller: `Role` (`service`, `anon`, `authenticated`), `ID`, `Email`, `Claims`. In hooks, the writer. |
+| `ctx.User` | the caller: `Role` (`service`, `anon`, `authenticated`), `ID`, `Email`, `Claims`. In hooks, the writer; in `users` hooks that is `auth` when Tidepool Auth writes a profile row (sign-up, OAuth profile fill, deleting a user). Read the caller's profile with `ctx.DB.First("SELECT * FROM users WHERE id = ?", ctx.User.ID)`. |
 | `ctx.Project`, `ctx.Function` | the project ref and the function's slug |
 | `ctx.Env(name)` | a project secret, or `""` |
 | `ctx.Log(args...)`, `ctx.Logf(format, args...)` | write to the function's logs |

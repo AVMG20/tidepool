@@ -10,13 +10,51 @@ export interface StoredObject {
     updated_at: string;
 }
 
-export interface BucketRecord {
+export type ReadAccess = 'public' | 'authenticated' | 'owner' | 'service';
+export type WriteAccess = 'owner' | 'authenticated' | 'service';
+
+export interface BucketLimits {
+    file_size_limit?: number | null;
+    user_uploads_per_minute?: number | null;
+    bucket_uploads_per_minute?: number | null;
+    max_objects_per_user?: number | null;
+    max_bytes_per_user?: number | null;
+}
+
+export interface BucketRecord extends BucketLimits {
     id?: number;
     name: string;
     public: boolean;
-    file_size_limit?: number | null;
+    read_access?: ReadAccess;
+    write_access?: WriteAccess;
     allowed_mime_types?: string[] | null;
     created_at?: string;
+}
+
+export const READ_ACCESS: { value: ReadAccess; label: string; hint: string }[] = [
+    { value: 'owner', label: 'Only their own folder', hint: 'Signed-in users read files under {user_id}/.' },
+    { value: 'authenticated', label: 'Any signed-in user', hint: 'Every signed-in user reads every file.' },
+    { value: 'public', label: 'Anyone with the URL', hint: 'No key needed; image renders too.' },
+    { value: 'service', label: 'Service key only', hint: 'Only your server and the dashboard.' },
+];
+
+export const WRITE_ACCESS: { value: WriteAccess; label: string; hint: string }[] = [
+    { value: 'owner', label: 'Only their own folder', hint: 'Signed-in users upload and delete under {user_id}/.' },
+    { value: 'authenticated', label: 'Any signed-in user', hint: 'Every signed-in user writes anywhere.' },
+    { value: 'service', label: 'Service key only', hint: 'Only your server and the dashboard.' },
+];
+
+/** Mirrors the defaults in objects/rules.go. */
+export const LIMIT_DEFAULTS = {
+    file_size_limit: 50 * 1024 * 1024,
+    user_uploads_per_minute: 60,
+    bucket_uploads_per_minute: 1000,
+    max_objects_per_user: 1000,
+    max_bytes_per_user: null,
+} satisfies Record<keyof BucketLimits, number | null>;
+
+export function readAccessOf(b: BucketRecord): ReadAccess {
+    return b.read_access ?? (b.public ? 'public' : 'owner');
 }
 
 export interface FolderEntry {

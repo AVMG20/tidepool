@@ -466,6 +466,31 @@ describe('sessions', () => {
         expect(events).toContain('USER_UPDATED');
     });
 
+    it('updateUser with data updates the profile without a new session', async () => {
+        const profile = { ...user, name: 'Ada', role: 'member', has_password: true, identities: [] };
+        const { tp, calls } = client(json(tokenResponse('r1')), json(profile));
+        const events: string[] = [];
+        tp.auth.onAuthStateChange((e) => events.push(e));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        const { data, error } = await tp.auth.updateUser({ data: { name: 'Ada' } });
+        expect(error).toBeNull();
+        expect(data?.user.name).toBe('Ada');
+        expect(data?.session?.refresh_token).toBe('r1');
+        expect(calls[1]!.url).toBe(`${URL_}/auth/v1/${REF}/user`);
+        expect(calls[1]!.body).toEqual({ data: { name: 'Ada' } });
+        expect((await tp.auth.getSession()).data.session?.user.name).toBe('Ada');
+        expect(events).toContain('USER_UPDATED');
+    });
+
+    it('updateUser reports refused profile fields', async () => {
+        const refused = { error: { code: 'read_only_column', message: 'column role is read-only for clients' } };
+        const { tp } = client(json(tokenResponse('r1')), json(refused, 400));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        const { error } = await tp.auth.updateUser({ data: { role: 'admin' } });
+        expect(error?.code).toBe('read_only_column');
+        expect(error?.status).toBe(400);
+    });
+
     it('lets one tab refresh and the others adopt its session', async () => {
         const { store, storage } = memoryStorage();
         const listeners: ((e: { key: string | null }) => void)[] = [];
@@ -535,6 +560,14 @@ describe('storage', () => {
         const { data } = await tp.storage.from('avatars').list('people/');
         expect(data).toEqual([{ name: 'a.png' }]);
         expect(calls[0]!.url).toBe(`${URL_}/api/v1/projects/${REF}/buckets/avatars/objects?prefix=people%2F`);
+    });
+
+    it('says how long to wait when uploads are throttled', async () => {
+        const { tp } = client(
+            json({ error: { code: 'too_many_requests', message: 'too many uploads' } }, 429, { 'Retry-After': '7' }),
+        );
+        const { error } = await tp.storage.from('avatars').upload('u1/me.png', 'x');
+        expect(error).toMatchObject({ status: 429, code: 'too_many_requests', retry_after: 7 });
     });
 
     it('removes each path', async () => {
@@ -797,5 +830,58 @@ describe('OAuth sign-in', () => {
 
         const again = await tp.auth.exchangeCodeForSession('one-time');
         expect(again.error?.code).toBe('no_verifier');
+    });
+
+    it('links a provider to the signed-in user with a PKCE challenge', async () => {
+        const { store, storage } = memoryStorage();
+        const m = mockFetch(
+            json(tokenResponse('r1')),
+            json({ url: 'https://github.com/login/oauth/authorize?state=s' }),
+        );
+        const tp = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { storage } });
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+
+        const { data, error } = await tp.auth.linkIdentity({
+            provider: 'github',
+            redirectTo: 'https://app.example.com/callback',
+            skipBrowserRedirect: true,
+        });
+        expect(error).toBeNull();
+        expect(data?.url).toBe('https://github.com/login/oauth/authorize?state=s');
+        const call = m.calls[1]!;
+        expect(call.method).toBe('POST');
+        expect(call.url).toBe(`${URL_}/auth/v1/${REF}/user/identities`);
+        expect(call.headers.Authorization).toMatch(/^Bearer h\./);
+        const body = call.body as Record<string, string>;
+        expect(body.provider).toBe('github');
+        expect(body.redirect_to).toBe('https://app.example.com/callback');
+        expect(body.code_challenge_method).toBe('S256');
+        expect(store.has(`tidepool.auth.${REF}-code-verifier`)).toBe(true);
+    });
+
+    it('linkIdentity needs a signed-in user', async () => {
+        const { tp, calls } = client();
+        const { error } = await tp.auth.linkIdentity({ provider: 'github' });
+        expect(error?.code).toBe('no_session');
+        expect(calls).toHaveLength(0);
+    });
+
+    it('unlinks a provider and keeps the updated user', async () => {
+        const unlinked = { ...user, has_password: true, identities: [] };
+        const { tp, calls } = client(
+            json(tokenResponse('r1')),
+            json(unlinked),
+            json({ error: { code: 'bad_request', message: 'it is the only way to sign in' } }, 400),
+        );
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        const { data, error } = await tp.auth.unlinkIdentity('github');
+        expect(error).toBeNull();
+        expect(data?.user.identities).toEqual([]);
+        expect(calls[1]!.method).toBe('DELETE');
+        expect(calls[1]!.url).toBe(`${URL_}/auth/v1/${REF}/user/identities/github`);
+        expect((await tp.auth.getSession()).data.session?.user.identities).toEqual([]);
+
+        const last = await tp.auth.unlinkIdentity({ provider: 'google' });
+        expect(last.error?.status).toBe(400);
     });
 });

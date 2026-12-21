@@ -39,8 +39,11 @@ type OAuthConnection struct {
 	AuthorizeURL *string                 `json:"authorize_url" db:"authorize_url"`
 	TokenURL     *string                 `json:"token_url" db:"token_url"`
 	UserinfoURL  *string                 `json:"userinfo_url" db:"userinfo_url"`
-	CreatedAt    time.Time               `json:"created_at"`
-	UpdatedAt    time.Time               `json:"updated_at"`
+	// TrustEmail lets the provider's verified emails confirm end users'
+	// addresses and join OAuth-only accounts that have them.
+	TrustEmail bool      `json:"trust_email" db:"trust_email"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func (OAuthConnection) TableName() string { return "oauth_connections" }

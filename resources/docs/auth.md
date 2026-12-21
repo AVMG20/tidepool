@@ -1,10 +1,10 @@
 # Auth
 
-Each project has its own end users, who sign in with email and password or [with GitHub, Google, Discord or any OAuth provider](/docs/oauth). Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Users and sessions are stored in the project database (in the hidden `_tp_users` and `_tp_sessions` tables), separate from Tidepool accounts.
+Each project has its own end users, who sign in with email and password or [with GitHub, Google, Discord or any OAuth provider](/docs/oauth). Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Credentials and sessions are stored in the project database (in the hidden `_tp_users` and `_tp_sessions` tables), separate from Tidepool accounts. Everything else about a user lives in a normal table you can see and change: [`users`](#users-and-profiles).
 
 ## Signing up
 
-`signUp()` creates the user and signs them in. The password must be 6 to 72 characters, and `data` is optional metadata.
+`signUp()` creates the user and signs them in. The password must be 6 to 72 characters. The optional `data` fills columns of the user's row in the [`users` table](#users-and-profiles).
 
 ```ts
 const { data, error } = await tp.auth.signUp({
@@ -21,7 +21,7 @@ curl -X POST https://your-tidepool.example.com/auth/v1/<ref>/signup \
   -d '{"email": "ada@example.com", "password": "correct horse", "data": {"name": "Ada"}}'
 ```
 
-The response is `201` with a session. An email that is already registered returns `409`.
+The response is `201` with a session. An email that is already registered returns `409`. A `data` key that isn't a column of `users` returns `400` (`bad_request`), and so does one end users may not set, such as a read-only `role` column (`read_only_column`); nothing is created. Column rules answer `422` with per-field messages, and `users` hooks can reject the sign-up.
 
 ## Signing in
 
@@ -45,7 +45,18 @@ curl -X POST https://your-tidepool.example.com/auth/v1/<ref>/token \
   "expires_in": 3600,
   "expires_at": 1798732800,
   "refresh_token": "q2V0b3Bvb2wtc2Vzc2lvbi1pZC…",
-  "user": { "id": "8b0d6c1e-…", "email": "ada@example.com", "data": { "name": "Ada" }, "created_at": "…", "last_sign_in_at": "…" }
+  "user": {
+    "id": "8b0d6c1e-…",
+    "email": "ada@example.com",
+    "name": "Ada",
+    "avatar_url": null,
+    "created_at": "…",
+    "last_sign_in_at": "…",
+    "email_confirmed_at": null,
+    "has_password": true,
+    "identities": [],
+    "data": {}
+  }
 }
 ```
 
@@ -63,7 +74,7 @@ const code = new URLSearchParams(location.search).get('code')
 if (code) await tp.auth.exchangeCodeForSession(code)
 ```
 
-The result is a normal session. A provider account whose verified email matches an existing user is linked to that user, and that user's password is removed. See [OAuth sign-in](/docs/oauth) for provider setup, the redirect allowlist, the HTTP flow and error codes.
+The result is a normal session. Empty `name` and `avatar_url` columns are filled from the provider profile. An OAuth sign-in never joins an account that has a password; see [Linking providers](#linking-providers) for how accounts with the same email are handled, and [OAuth sign-in](/docs/oauth) for provider setup, the redirect allowlist, the HTTP flow and error codes.
 
 ## Getting the current user
 
@@ -77,6 +88,76 @@ const { data: { user } } = await tp.auth.getUser()
 curl https://your-tidepool.example.com/auth/v1/<ref>/user \
   -H "Authorization: Bearer <access_token>"
 ```
+
+The user carries their `users` row (see below), `has_password`, `email_confirmed_at` and `identities`, the providers they can sign in with.
+
+## Users and profiles
+
+Every project has a `users` table with one row per end user. It's a normal table: open it in the Table Editor and add the columns your app needs, with defaults, [rules](/docs/rest#validation-rules), hidden and read-only flags, and foreign keys from other tables to `users.id`. New projects start with `name` and `avatar_url`; **Add common fields** in the Table Editor adds `first_name`, `last_name`, `username` (unique), `phone`, `bio`, `locale` and `role` (read-only for users, default `member`) in one go.
+
+| Column | |
+| --- | --- |
+| `id` | The user's id, and the table's [owner](/docs/rest#read-scope-only-your-own-rows) column. |
+| `email` | Their sign-in email. |
+| `created_at` | When they signed up. |
+| `last_sign_in_at` | When they last signed in. |
+| `email_confirmed_at` | When a trusted OAuth provider confirmed the email. |
+
+These system columns (with a lock in the Table Editor) are kept in sync by Tidepool Auth. Nobody can set them, not even the service role, and they can't be dropped, renamed or retyped; you can only hide them from clients. The `users` table itself can't be dropped or renamed, and can't have columns named `password`, `password_hash`, `data`, `identities` or `has_password`. Credentials never appear in it.
+
+What the columns do:
+
+- **Sign-up** creates the row in the same transaction as the user, with the `data` you pass, and runs the table's hooks. Hooks see the writer as `ctx.User.Role == "auth"`, `ctx.User.ID` as the new user's id and `w.Source` as `signup`, `admin` or `oauth`, so a `before_insert` hook can fill defaults or reject a sign-up.
+- **`getUser()`** and `session.user` include the row's columns (except hidden ones).
+- **`updateUser({ data })`** updates the row with the same checks as a REST update: unknown and read-only columns return `400`, rules and hooks apply.
+- **REST and realtime** treat `users` like any table with an owner column: a signed-in user reads and updates only their own row, and the anon key sees none. The service role reads every row and may set read-only columns (such as `role`).
+- **Rows come and go with users.** Inserting or deleting `users` rows through REST, the Table Editor or MCP is refused (`403`): create users with sign-up or the management API, and [delete the user](#managing-users) to delete the row.
+
+```ts
+await tp.auth.updateUser({ data: { name: 'Ada Lovelace', username: 'ada' } })
+
+const { data: { user } } = await tp.auth.getUser()
+user.username // 'ada'
+```
+
+```bash
+curl -X PUT https://your-tidepool.example.com/auth/v1/<ref>/user \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"data": {"name": "Ada Lovelace"}}'
+```
+
+In a [function](/docs/functions), read the caller's profile from the table: `profile, err := ctx.DB.First("SELECT * FROM users WHERE id = ?", ctx.User.ID)`.
+
+A few things to know:
+
+- **Existing projects** get the table the first time they're used after the update. Existing users get a row, with values copied from their old `data` where a key matches a column. `data` stays on the user object for compatibility; new sign-ups no longer write to it.
+- **A table you already called `users`** is left alone: it keeps its columns and rules, and Tidepool doesn't manage its rows. Sign-up `data` is then stored in `data`, as before. To switch to managed profiles, rename your table; Tidepool creates a new `users` the next time the project opens.
+- **Raw SQL** (the SQL editor, `execute_sql`, `ctx.DB.Exec`) skips these checks, as it skips rules and hooks everywhere. Don't edit the system columns with it.
+
+## Linking providers
+
+A user can sign in with a password, with one or more OAuth providers, or with both. A signed-in user connects another provider with `linkIdentity()` and disconnects one with `unlinkIdentity()`:
+
+```ts
+await tp.auth.linkIdentity({ provider: 'google', redirectTo: 'https://app.example.com/auth/callback' })
+// back on /auth/callback: exchangeCodeForSession(code); it's the same user
+
+await tp.auth.unlinkIdentity('google')
+```
+
+Disconnecting the last way to sign in (no password and no other provider) is refused with `400`. A provider account that already belongs to another user can't be connected (`identity_already_linked`).
+
+When someone signs in with a provider that isn't connected to any user yet, but whose verified email matches an existing user:
+
+- **The account has a password:** the sign-in is refused with `account_exists` ("An account with this email already exists. Sign in with your password, then connect Google from your account."). The password and sessions are untouched. The user signs in with their password and calls `linkIdentity()`.
+- **The account only uses OAuth:** the provider is connected and the user is signed in, but only when the connection **trusts verified emails** (on by default for GitHub, Google and Discord, off for custom providers; set it under **Account → OAuth connections**). Otherwise it's `account_exists` too.
+
+Why: Tidepool doesn't verify emails on password sign-up yet, so anyone can register a password account with someone else's address. If an OAuth sign-in joined that account, the person who registered it first would keep a working password on the real owner's account. Refusing the join closes that hole. Provider-verified emails are a safe match between OAuth-only accounts, because every way into them was vouched for by a provider. Once Tidepool can confirm emails on sign-up, joining confirmed password accounts may become a project option.
+
+A pre-registered address still blocks its real owner: if someone signed up with your email and a password, you can't sign in with Google using that email until the account is deleted. Delete such accounts on the Authentication page.
+
+`email_confirmed_at` is set when a provider with trusted emails signs a user in with their account's email. Users who signed up with OAuth have no password (`has_password: false`); they can set one without `currentPassword`.
 
 ## Staying signed in
 
@@ -117,7 +198,7 @@ An access token stays valid until it expires (at most an hour) after its session
 
 ## Changing the password
 
-The user sends their current password with the new one. This ends all of their sessions; the device that made the change gets a new one.
+The user sends their current password with the new one. This ends all of their sessions; the device that made the change gets a new one. A user who signed up with OAuth and has no password yet sets one without `currentPassword`.
 
 ```ts
 const { error } = await tp.auth.updateUser({ password: 'new password', currentPassword: 'correct horse' })
@@ -156,7 +237,7 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 }
 ```
 
-Attach it to `before_update` and `before_delete`. `ctx.User.Role` is `anon`, `authenticated` or `service`.
+Attach it to `before_update` and `before_delete`. `ctx.User.Role` is `anon`, `authenticated` or `service`, and `auth` in `users` hooks when Tidepool Auth writes a profile row (sign-up, provider profile fill, deletion).
 
 ## Stamping the author
 
@@ -193,4 +274,4 @@ curl -X DELETE https://your-tidepool.example.com/api/v1/projects/<ref>/users/<us
   -H "Authorization: Bearer tp_sk_..."
 ```
 
-Deleting a user ends their sessions, and so does **Sign out everywhere** on the Authentication page (or the `sign_out_user` MCP tool). Access tokens already issued keep working until they expire, at most an hour later, unless your hooks check that the user still exists.
+Creating a user takes the same `data` as sign-up; the service role may also set read-only columns. Deleting a user deletes their `users` row and connected providers and ends their sessions, and so does **Sign out everywhere** on the Authentication page (or the `sign_out_user` MCP tool). Access tokens already issued keep working until they expire, at most an hour later, unless your hooks check that the user still exists.

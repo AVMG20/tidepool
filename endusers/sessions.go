@@ -53,13 +53,17 @@ func StartSession(ctx context.Context, db *tursodb.DB, project *models.Project, 
 	if err := ensureTable(ctx, db); err != nil {
 		return Session{}, err
 	}
+	u, err := ForClient(ctx, db, u)
+	if err != nil {
+		return Session{}, err
+	}
 	id := make([]byte, 16)
 	rand.Read(id)
 	s := sessionRow{ID: hex.EncodeToString(id), UserID: u.ID}
 	token, hash := refreshToken(project, s.ID, 0)
 
 	at := stamp(time.Now())
-	_, err := db.SQL.ExecContext(ctx, `INSERT INTO _tp_sessions (id, user_id, generation, token_hash, user_agent, created_at, last_used_at, expires_at) VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
+	_, err = db.SQL.ExecContext(ctx, `INSERT INTO _tp_sessions (id, user_id, generation, token_hash, user_agent, created_at, last_used_at, expires_at) VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
 		s.ID, u.ID, hash, truncate(userAgent, 255), at, at, stamp(time.Now().Add(SessionTTL)))
 	if err != nil {
 		return Session{}, err
@@ -99,6 +103,9 @@ func Refresh(ctx context.Context, db *tursodb.DB, project *models.Project, token
 		if errors.Is(err, tursodb.ErrNotFound) {
 			revoke(ctx, db, s.ID)
 			return Session{}, fmt.Errorf("%w: the user no longer exists", ErrInvalidGrant)
+		}
+		if err == nil {
+			u, err = ForClient(ctx, db, u)
 		}
 		if err != nil {
 			return Session{}, err

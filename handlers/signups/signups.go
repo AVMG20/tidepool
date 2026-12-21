@@ -11,7 +11,8 @@ import (
 	"app/quotas"
 )
 
-// Store creates the user and signs them in.
+// Store creates the user, with their profile row from the data they send,
+// and signs them in.
 func Store(r *web.Request) *web.Response {
 	in, res := apierr.Decode[endusers.NewUser](r)
 	if res != nil {
@@ -26,7 +27,7 @@ func Store(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
-	user, err := endusers.Create(r, db, in)
+	user, err := endusers.SignUp(r, db, in)
 	if err != nil {
 		return apierr.Response(err)
 	}

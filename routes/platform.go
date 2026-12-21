@@ -2,6 +2,8 @@ package routes
 
 import (
 	"net/http"
+	"os"
+	"strconv"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
@@ -48,6 +50,7 @@ import (
 	"app/handlers/tables"
 	"app/handlers/usersessions"
 	"app/models"
+	"app/objects"
 )
 
 // Owned by the platform workstream (see SPEC.md).
@@ -186,7 +189,18 @@ func platformBare(route *routing.Router, cfg *config.Config) {
 	files := route.Prefix("/storage/v1/{ref}").Middleware(activity.RecordFailures{}, access.Client{})
 	files.Get("/object/{bucket}/{path...}", storageobjects.Show)
 	files.Match([]string{http.MethodPut, http.MethodPost}, "/object/{bucket}/{path...}", storageobjects.Store).
-		Limits(web.Limits{Body: 512 << 20, Uploads: 512 << 20})
+		Limits(web.Limits{Body: uploadCeiling(), Uploads: uploadCeiling()})
 	files.Delete("/object/{bucket}/{path...}", storageobjects.Destroy)
 	files.Get("/render/{bucket}/{path...}", renders.Show)
+}
+
+// uploadCeiling is the most an upload request may carry: the install's
+// TIDEPOOL_MAX_UPLOAD_BYTES, which no bucket may raise, plus room for a
+// multipart form's headers.
+func uploadCeiling() int64 {
+	n, err := strconv.ParseInt(os.Getenv("TIDEPOOL_MAX_UPLOAD_BYTES"), 10, 64)
+	if err != nil || n <= 0 {
+		n = objects.DefaultMaxUploadBytes
+	}
+	return n + 1<<20
 }

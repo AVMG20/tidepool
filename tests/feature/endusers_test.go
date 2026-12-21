@@ -19,12 +19,12 @@ func TestEndUsersSignUpAndUseTheirTokenOnREST(t *testing.T) {
 	auth := "/auth/v1/" + f.project.Ref
 	app := client.WithToken(f.anon)
 
-	session := app.PostJSON(auth+"/signup", map[string]any{"email": "Ada@Example.com", "password": "hunter22", "data": map[string]any{"plan": "free"}}).
+	session := app.PostJSON(auth+"/signup", map[string]any{"email": "Ada@Example.com", "password": "hunter22", "data": map[string]any{"name": "Ada"}}).
 		AssertCreated().
 		AssertJSONPath("token_type", "bearer").
 		AssertJSONPath("expires_in", 3600).
 		AssertJSONPath("user.email", "ada@example.com").
-		AssertJSONPath("user.data.plan", "free").
+		AssertJSONPath("user.name", "Ada").
 		JSON[map[string]any]()
 	jwt := session["access_token"].(string)
 

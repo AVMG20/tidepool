@@ -128,6 +128,13 @@ func (rt *Runtime) RunAsyncHooks(ctx context.Context) error {
 			jobs = append(jobs, &job{inv: invocation{state: state, fn: fn, trigger: event, entry: entryHook, timeout: HookTimeout, user: write.User, write: write}})
 		}
 	}
+	storage, err := rt.storageInvocations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inv := range storage {
+		jobs = append(jobs, &job{inv: inv})
+	}
 
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, asyncWorkers)

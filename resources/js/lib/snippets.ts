@@ -1,4 +1,4 @@
-/** Copy-paste snippets shared by the Connect dialog, Overview, API docs and MCP pages. */
+/** Copy-paste snippets shared by the Connect dialog, Overview, API reference and MCP pages. */
 
 export interface ConnectInfo {
     url: string;

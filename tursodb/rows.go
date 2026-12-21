@@ -208,6 +208,9 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 	if len(records) == 0 {
 		return []map[string]any{}, nil
 	}
+	if err := systemRows(t, actor, "insert"); err != nil {
+		return nil, err
+	}
 	if actor.IsClient() && actor.UserID == "" {
 		if err := signIn(t); err != nil {
 			return nil, err
@@ -343,6 +346,9 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 		if err := unknownColumns(t, w.New); err != nil {
 			return nil, err
 		}
+		if err := systemWrite(t, actor, w.New); err != nil {
+			return nil, err
+		}
 		invalid, err := validate(ctx, tx, t, w.New, old, rowids[i])
 		if err != nil {
 			return nil, err
@@ -405,6 +411,9 @@ func (d *DB) Delete(ctx context.Context, table string, filters []Filter, actor A
 	}
 	if len(filters) == 0 {
 		return nil, fmt.Errorf("%w: delete needs at least one filter", ErrInvalid)
+	}
+	if err := systemRows(t, actor, "delete"); err != nil {
+		return nil, err
 	}
 	visible, err := d.writeScope(ctx, t, actor)
 	if err != nil {

@@ -52,6 +52,22 @@ export function isEditable(table: Table): boolean {
     return table.type !== 'view' && primaryKey(table).length > 0;
 }
 
+/** Whether the table mirrors end users (the users table): its rows come and go with them. */
+export function isUsersTable(table: Table): boolean {
+    return table.columns.some((c) => c.system);
+}
+
+/** Profile columns the Table Editor offers to add to the users table in one go. */
+export const COMMON_USER_FIELDS: ColumnDef[] = [
+    { name: 'first_name', type: 'text', rules: ['nullable', 'string', 'max:100'] },
+    { name: 'last_name', type: 'text', rules: ['nullable', 'string', 'max:100'] },
+    { name: 'username', type: 'text', unique: true, rules: ['nullable', 'alpha_dash', 'min:3', 'max:30'] },
+    { name: 'phone', type: 'text', rules: ['nullable', 'string', 'max:30'] },
+    { name: 'bio', type: 'text', rules: ['nullable', 'string', 'max:1000'] },
+    { name: 'locale', type: 'text', rules: ['nullable', 'string', 'max:20'] },
+    { name: 'role', type: 'text', not_null: true, default: 'member', read_only: true },
+];
+
 /** Turns a column's stored SQL default into the friendly form the API accepts. */
 export function friendlyDefault(value: string | null | undefined, auto?: Column['auto']): string | null {
     if (auto) return `${auto}()`;

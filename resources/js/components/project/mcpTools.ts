@@ -79,7 +79,7 @@ export const mcpToolGroups: { title: string; tools: McpTool[] }[] = [
         title: 'Webhooks, storage and users',
         tools: [
             { name: 'manage_webhooks', description: 'List, create, update, delete and test webhooks; read deliveries.', scope: 'webhooks:write' },
-            { name: 'manage_buckets', description: 'List, create, update and delete storage buckets and objects.', scope: 'data:write' },
+            { name: 'manage_buckets', description: 'List, create, update and delete buckets (read/write rules, limits) and objects.', scope: 'data:write' },
             { name: 'manage_users', description: 'List, create and delete end users.', scope: 'auth:admin' },
         ],
     },

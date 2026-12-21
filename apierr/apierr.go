@@ -29,7 +29,8 @@ func New(status int, code, message string) *web.Response {
 // status: rejected writes keep their hook's status, statement errors are 400
 // with statement_index, missing things are 404, duplicates 409, and files
 // that are too large or of the wrong type 413 and 415, and exceeded quotas
-// 507 (storage) or 403 (projects) with code quota_exceeded.
+// 507 (storage) or 403 (projects) with code quota_exceeded, and per-user
+// bucket limits 403 with code limit_exceeded.
 // Other database errors are blamed on the request (400).
 func Response(err error) *web.Response {
 	if rejected, ok := tursodb.IsRejected(err); ok {
@@ -66,6 +67,8 @@ func Response(err error) *web.Response {
 		return New(http.StatusForbidden, "quota_exceeded", err.Error())
 	case errors.Is(err, objects.ErrTooLarge):
 		return access.Deny(http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, objects.ErrLimit):
+		return New(http.StatusForbidden, "limit_exceeded", err.Error())
 	case errors.Is(err, objects.ErrMimeType) || errors.Is(err, objects.ErrNotImage):
 		return access.Deny(http.StatusUnsupportedMediaType, err.Error())
 	case errors.Is(err, projects.ErrAnonScope):

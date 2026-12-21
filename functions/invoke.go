@@ -75,8 +75,8 @@ func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.
 		return rt.TestJob(ctx, project, fn, in.Job, schedule)
 	}
 	if in.Event != "" {
-		if !slices.Contains(Events, in.Event) {
-			return nil, fmt.Errorf("%w: event %q must be one of %v", tursodb.ErrInvalid, in.Event, Events)
+		if !slices.Contains(Events, in.Event) && !slices.Contains(StorageEvents, in.Event) {
+			return nil, fmt.Errorf("%w: event %q must be one of %v or %v", tursodb.ErrInvalid, in.Event, Events, StorageEvents)
 		}
 		table := in.Table
 		for _, h := range fn.Hooks.V {

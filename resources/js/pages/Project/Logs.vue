@@ -4,6 +4,7 @@ import { useDocumentVisibility, useIntervalFn } from '@vueuse/core';
 import { ArrowRight, ChevronRight, Clock, Code2, Globe, Loader2, RefreshCw, ScrollText, Webhook } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import EmptyState from '@/components/EmptyState.vue';
+import ActivityChart from '@/components/project/ActivityChart.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import { Button } from '@/components/ui/button';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -45,6 +46,7 @@ const loadingMore = ref(false);
 const refreshing = ref(false);
 const more = ref((props.entries ?? []).length >= PAGE);
 const visibility = useDocumentVisibility();
+const chart = ref<InstanceType<typeof ActivityChart> | null>(null);
 
 watch(
     () => props.entries,
@@ -71,6 +73,7 @@ function query(extra: Record<string, string | number> = {}) {
 
 async function refresh() {
     refreshing.value = true;
+    void chart.value?.refresh();
     const res = await api.get<ActivityEntry[]>('/logs', { query: query() });
     refreshing.value = false;
     if (res.error) return;
@@ -175,6 +178,8 @@ const errorCount = computed(() => entries.value.filter((e) => e.level === 'error
                 </Button>
             </div>
         </div>
+
+        <ActivityChart ref="chart" :source="source" :level="level" />
 
         <EmptyState
             v-if="!entries.length"

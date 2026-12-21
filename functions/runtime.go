@@ -62,6 +62,9 @@ type Runtime struct {
 	projects map[string]*projectState
 	pruned   time.Time
 
+	storageMu     sync.Mutex
+	storageEvents []storageEvent
+
 	runningJobs  int
 	projectJobs  map[int64]int
 	jobsDone     sync.WaitGroup
@@ -298,7 +301,7 @@ func (s *projectState) hooked(table, event string) []models.Function {
 			continue
 		}
 		if slices.ContainsFunc(fn.Hooks.V, func(h models.FunctionHook) bool {
-			return h.Event == event && (h.Table == "*" || h.Table == table)
+			return h.Event == event && hookMatches(h.Table, table)
 		}) {
 			out = append(out, fn)
 		}

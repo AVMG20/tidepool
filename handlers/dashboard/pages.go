@@ -135,11 +135,9 @@ func Docs(r *web.Request) *web.Response {
 	base, ref := BaseURL(r), access.From(r).Project.Ref
 
 	return Render(r, "Project/Docs", inertia.Props{
-		"tables":      tables,
-		"section":     r.PathValue("section"),
-		"openapi_url": base + "/api/v1/projects/" + ref + "/openapi.yaml",
-		"llms_url":    base + "/api/v1/projects/" + ref + "/llms.txt",
-		"mcp_url":     base + "/mcp/" + ref,
+		"tables":  tables,
+		"section": r.PathValue("section"),
+		"mcp_url": base + "/mcp/" + ref,
 	})
 }
 

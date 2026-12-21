@@ -15,6 +15,7 @@ import {
     Plus,
     RefreshCw,
     Search,
+    Settings2,
     Trash2,
     TriangleAlert,
     Upload,
@@ -37,13 +38,16 @@ import {
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import NewBucketDialog from '@/components/storage/NewBucketDialog.vue';
+import BucketDialog from '@/components/storage/BucketDialog.vue';
 import ObjectSheet from '@/components/storage/ObjectSheet.vue';
 import ObjectThumb from '@/components/storage/ObjectThumb.vue';
 import {
     entriesAt,
     isRenderable,
     objectUrl,
+    READ_ACCESS,
+    readAccessOf,
+    WRITE_ACCESS,
     type BucketRecord,
     type Entry,
     type FileEntry,
@@ -317,23 +321,12 @@ onBeforeUnmount(() => window.removeEventListener('paste', onPaste));
 
 // ---- Bucket settings ----------------------------------------------------------------
 
-async function setPublic(on: boolean) {
-    if (!props.bucket) return;
-    if (on) {
-        const ok = await confirm({
-            title: `Make ${props.bucket.name} public?`,
-            description: 'Anyone with a file URL will be able to download it and its image renders without a key.',
-            confirmText: 'Make public',
-        });
-        if (!ok) return;
-    }
-    const res = await api.patch<BucketRecord>(`/buckets/${encodeURIComponent(props.bucket.name)}`, { public: on });
-    if (res.error) {
-        toast.error('Could not update the bucket', { description: res.error.message });
-        return;
-    }
-    toast.success(on ? 'Bucket is now public' : 'Bucket is now private');
-    router.reload({ only: ['buckets', 'bucket'] });
+const settingsOpen = ref(false);
+
+function accessSummary(b: BucketRecord): string {
+    const read = READ_ACCESS.find((o) => o.value === readAccessOf(b))!.label;
+    const write = WRITE_ACCESS.find((o) => o.value === (b.write_access ?? 'owner'))!.label;
+    return `Read: ${read.toLowerCase()}. Write: ${write.toLowerCase()}.`;
 }
 
 async function deleteBucket() {
@@ -414,7 +407,7 @@ function bucketHref(name: string) {
                     v-if="!buckets.length"
                     :icon="FolderOpen"
                     title="Create your first bucket"
-                    description="Buckets hold files such as avatars, uploads or product images. Make one public to serve files without a key."
+                    description="Buckets hold files such as avatars, uploads or product images. By default each signed-in user reads and writes only their own folder."
                 >
                     <Button @click="newBucketOpen = true"><Plus /> New bucket</Button>
                 </EmptyState>
@@ -433,9 +426,8 @@ function bucketHref(name: string) {
                             </Badge>
                         </div>
                         <p class="text-xs text-muted-foreground">
-                            <template v-if="b.file_size_limit">Max {{ formatBytes(b.file_size_limit) }} per file. </template>
+                            {{ accessSummary(b) }}
                             <template v-if="b.allowed_mime_types?.length">Accepts {{ b.allowed_mime_types.join(', ') }}.</template>
-                            <template v-if="!b.file_size_limit && !b.allowed_mime_types?.length">Any file type, no size limit.</template>
                         </p>
                     </Link>
                 </div>
@@ -515,8 +507,7 @@ function bucketHref(name: string) {
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" class="w-56">
                         <DropdownMenuLabel class="label-xs">Bucket</DropdownMenuLabel>
-                        <DropdownMenuItem v-if="!bucket.public" @select="setPublic(true)"><Globe /> Make public</DropdownMenuItem>
-                        <DropdownMenuItem v-else @select="setPublic(false)"><Lock /> Make private</DropdownMenuItem>
+                        <DropdownMenuItem @select="settingsOpen = true"><Settings2 /> Access and limits</DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem class="text-destructive focus:text-destructive" @select="deleteBucket">
                             <Trash2 /> Delete bucket
@@ -745,6 +736,7 @@ function bucketHref(name: string) {
             :token="page.props.token"
             @delete="(o) => removeObjects([o.name])"
         />
-        <NewBucketDialog v-model:open="newBucketOpen" />
+        <BucketDialog v-model:open="newBucketOpen" />
+        <BucketDialog v-if="bucket" v-model:open="settingsOpen" :bucket="bucket" />
     </ProjectLayout>
 </template>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { Eye, Plus, Search, Table2 } from '@lucide/vue';
+import { Eye, Plus, Search, Table2, UsersRound } from '@lucide/vue';
 import { computed, ref } from 'vue';
 import { Button } from '@/components/ui/button';
 import { formatNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Table } from '@/types';
+import { isUsersTable } from './editor';
 
 const props = defineProps<{ tables: Table[]; active?: string | null; projectRef: string; linkQuery?: string }>();
 defineEmits<{ create: [] }>();
@@ -46,7 +47,10 @@ const filtered = computed(() => {
                     )
                 "
             >
-                <component :is="t.type === 'view' ? Eye : Table2" class="size-3.5 shrink-0 text-subtle-foreground" />
+                <component
+                    :is="t.type === 'view' ? Eye : isUsersTable(t) ? UsersRound : Table2"
+                    class="size-3.5 shrink-0 text-subtle-foreground"
+                />
                 <span class="min-w-0 flex-1 truncate">{{ t.name }}</span>
                 <span v-if="t.type === 'view'" class="rounded border px-1 text-[10px] text-muted-foreground">view</span>
                 <span class="font-mono text-[10px] text-subtle-foreground tabular-nums">{{ formatNumber(t.row_count) }}</span>

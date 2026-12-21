@@ -44,7 +44,7 @@ export const projectNav: NavItem[][] = [
     ],
     [
         { key: 'api-keys', label: 'API keys', icon: KeyRound, path: '/api-keys', description: 'Keys and scopes' },
-        { key: 'docs', label: 'API docs', icon: BookOpen, path: '/docs', description: 'Generated from your schema' },
+        { key: 'docs', label: 'API reference', icon: BookOpen, path: '/docs', description: 'Generated from your schema' },
         { key: 'mcp', label: 'MCP & agents', icon: Bot, path: '/mcp', description: 'Connect an AI agent' },
         { key: 'settings', label: 'Project settings', icon: Settings, path: '/settings', description: 'Rename or delete' },
     ],

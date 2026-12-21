@@ -53,6 +53,8 @@ export interface Column {
     rules?: string[] | null;
     /** Timestamp columns the server sets itself: on insert ("created") or on every write ("updated"). */
     auto?: 'created' | 'updated' | null;
+    /** Kept in sync by Tidepool Auth (the users table's id, email and sign-in times): nobody can set, rename, retype or drop it. */
+    system?: boolean;
 }
 
 export interface Index {
@@ -220,6 +222,8 @@ export interface OAuthConnection {
     authorize_url: string | null;
     token_url: string | null;
     userinfo_url: string | null;
+    /** Whether a verified email from this provider may sign in to an existing passwordless account with that email. */
+    trust_email: boolean;
     callback_url: string;
     projects: string[] | null;
     created_at: string;
@@ -434,12 +438,24 @@ export interface StorageObject {
     created_at?: string;
 }
 
+export interface LinkedIdentity {
+    provider: string;
+    email: string;
+    created_at: string;
+    last_sign_in_at: string | null;
+}
+
+/** An end user: the auth fields plus their row in the users table (custom columns are merged in). */
 export interface EndUser {
     id: string | number;
     email: string;
     data?: Record<string, unknown> | null;
     created_at?: string;
     last_sign_in_at?: string | null;
+    email_confirmed_at?: string | null;
+    has_password?: boolean;
+    identities?: LinkedIdentity[];
+    [column: string]: unknown;
 }
 
 /** Props every page receives from the Inertia share function. */

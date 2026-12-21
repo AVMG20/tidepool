@@ -40,6 +40,9 @@ type state struct {
 	Nonce      string `json:"n"`
 	Challenge  string `json:"h"`
 	Expires    int64  `json:"e"`
+	// Link is the signed-in end user who connects the provider to their
+	// account, rather than signing in with it.
+	Link string `json:"l,omitempty"`
 }
 
 // AuthorizeRequest starts a sign-in: the provider's slug, where to send
@@ -50,6 +53,10 @@ type AuthorizeRequest struct {
 	CodeChallenge       string
 	CodeChallengeMethod string
 	Scopes              string
+
+	// LinkUserID connects the provider account to this end user, who is
+	// signed in, instead of signing in with it.
+	LinkUserID string
 }
 
 var challengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
@@ -86,7 +93,7 @@ func Authorize(ctx context.Context, project *models.Project, in AuthorizeRequest
 
 	s := state{
 		Ref: project.Ref, Connection: c.ID, RedirectTo: redirectTo, Verifier: random(32), Nonce: random(16),
-		Challenge: in.CodeChallenge, Expires: time.Now().Add(StateTTL).Unix(),
+		Challenge: in.CodeChallenge, Expires: time.Now().Add(StateTTL).Unix(), Link: in.LinkUserID,
 	}
 	sealed, err := crypt.Encrypt(ctx, s)
 	if err != nil {
@@ -177,14 +184,29 @@ func Callback(ctx context.Context, query url.Values, userAgent string) (string, 
 	if err != nil {
 		return fail("server_error", "the app's database is unavailable")
 	}
-	user, err := endusers.SignInWithIdentity(ctx, db, endusers.Identity{
-		Provider: c.IdentityProvider(), ProviderUserID: p.ID, Email: p.Email, EmailVerified: p.EmailVerified, Data: p.data(),
-	})
-	if errors.Is(err, endusers.ErrEmailNotVerified) {
-		return fail("email_not_verified", "your account at "+c.Name+" has no verified email address; verify one there and try again")
+	identity := endusers.Identity{
+		Provider: c.IdentityProvider(), ProviderUserID: p.ID, Email: p.Email, EmailVerified: p.EmailVerified, TrustEmail: c.TrustEmail, Data: p.data(),
 	}
-	if errors.Is(err, tursodb.ErrInvalid) {
+	var user endusers.User
+	if s.Link != "" {
+		user, err = endusers.LinkIdentity(ctx, db, s.Link, identity)
+	} else {
+		user, err = endusers.SignInWithIdentity(ctx, db, identity)
+	}
+	switch {
+	case errors.Is(err, endusers.ErrEmailNotVerified):
+		return fail("email_not_verified", "your account at "+c.Name+" has no verified email address; verify one there and try again")
+	case errors.Is(err, endusers.ErrAccountExists):
+		return fail("account_exists", "An account with this email already exists. Sign in with your password (or the provider you used before), then connect "+c.Name+" from your account.")
+	case errors.Is(err, endusers.ErrIdentityTaken):
+		return fail("identity_already_linked", "this "+c.Name+" account is already connected to another user")
+	case errors.Is(err, tursodb.ErrNotFound):
+		return fail("invalid_request", "the user to connect "+c.Name+" to no longer exists")
+	case errors.Is(err, tursodb.ErrInvalid) || errors.As(err, new(*tursodb.ValidationError)):
 		return fail("invalid_request", err.Error())
+	}
+	if rejected, ok := tursodb.IsRejected(err); ok {
+		return fail("access_denied", rejected.Message) // a hook on users refused the sign-up
 	}
 	if err != nil {
 		return fail("server_error", "could not sign you in")

@@ -10,7 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useCopy } from '@/composables/useCopy';
 import type { Column, ProjectProps, Table } from '@/types';
-import { friendlyDefault, isAutoFilled, parseInput, primaryKey, toInput, type RowData } from './editor';
+import { friendlyDefault, isAutoFilled, isUsersTable, parseInput, primaryKey, toInput, type RowData } from './editor';
 import ValueInput from './ValueInput.vue';
 
 const props = defineProps<{ table: Table; row: RowData | null; readonly?: boolean }>();
@@ -30,6 +30,7 @@ const { copy } = useCopy();
 const page = usePage<ProjectProps>();
 const isInsert = computed(() => props.row === null);
 const pk = computed(() => primaryKey(props.table));
+const usersTable = computed(() => isUsersTable(props.table));
 
 watch(
     open,
@@ -169,7 +170,9 @@ const restFilter = computed(() =>
                                     <span v-if="c.references" class="font-mono text-[10px] text-muted-foreground">→ {{ c.references.table }}.{{ c.references.column }}</span>
                                     <span v-if="c.not_null && !c.primary_key" class="text-[10px] text-muted-foreground">required</span>
                                     <button
-                                        v-if="!readonly && !c.auto && !c.not_null && values[c.name] !== null"
+                                        v-if="
+                                            !readonly && !c.auto && !c.system && !c.not_null && values[c.name] !== null
+                                        "
                                         type="button"
                                         class="ml-auto text-[11px] text-muted-foreground hover:text-foreground"
                                         @click="setValue(c, null)"
@@ -182,11 +185,16 @@ const restFilter = computed(() =>
                                     :id="`row-${c.name}`"
                                     :model-value="values[c.name] ?? null"
                                     :column="c"
-                                    :disabled="readonly || !!c.auto"
+                                    :disabled="readonly || !!c.auto || !!c.system"
                                     :placeholder="placeholder(c)"
                                     @update:model-value="setValue(c, $event)"
                                 />
-                                <p v-if="errors[c.name]" class="text-xs text-destructive" role="alert">{{ errors[c.name] }}</p>
+                                <p v-if="errors[c.name]" class="text-xs text-destructive" role="alert">
+                                    {{ errors[c.name] }}
+                                </p>
+                                <p v-else-if="c.system" class="text-[11px] text-subtle-foreground">
+                                    Kept in sync by Tidepool Auth.
+                                </p>
                                 <p v-else-if="c.auto" class="text-[11px] text-subtle-foreground">
                                     {{ c.auto === 'updated' ? 'Set automatically on insert and on every update.' : 'Set automatically on insert.' }}
                                 </p>
@@ -203,7 +211,7 @@ const restFilter = computed(() =>
 
                 <SheetFooter class="flex-row items-center border-t">
                     <Button
-                        v-if="!isInsert && !readonly"
+                        v-if="!isInsert && !readonly && !usersTable"
                         type="button"
                         variant="destructive"
                         size="sm"

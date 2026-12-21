@@ -1,5 +1,5 @@
-// Package authuser returns the end user an access token belongs to, at
-// /auth/v1/{ref}/user, and lets them change their password.
+// Package authuser is the signed-in end user at /auth/v1/{ref}/user: their
+// account and profile, which they update, and their password.
 package authuser
 
 import (
@@ -25,6 +25,9 @@ func Show(r *web.Request) *web.Response {
 	}
 
 	user, err := endusers.Find(r, db, p.EndUser.ID)
+	if err == nil {
+		user, err = endusers.ForClient(r, db, user)
+	}
 	if err != nil {
 		return apierr.Response(err)
 	}
@@ -32,34 +35,49 @@ func Show(r *web.Request) *web.Response {
 	return web.JSON(user)
 }
 
-type passwordChange struct {
-	Password        string `json:"password"`
-	CurrentPassword string `json:"current_password"`
+type change struct {
+	Data            map[string]any `json:"data"`
+	Password        string         `json:"password"`
+	CurrentPassword string         `json:"current_password"`
 }
 
-// Update changes the user's password. That ends all of their sessions, so it
-// answers with a new session for the device that made the change.
+// Update changes the user's profile (data, with the same checks as a REST
+// update of their users row) and/or their password. A new password ends
+// all of their sessions, so it answers with a new session for the device
+// that made the change; otherwise it answers with the user.
 func Update(r *web.Request) *web.Response {
 	p := access.From(r)
 	if p.EndUser == nil || p.EndUser.Role == models.RoleService {
 		return unauthorized()
 	}
-	in, res := apierr.Decode[passwordChange](r)
+	in, res := apierr.Decode[change](r)
 	if res != nil {
 		return res
 	}
-	if in.Password == "" {
-		return access.Deny(http.StatusBadRequest, "send {\"password\": \"new\", \"current_password\": \"old\"}")
+	if in.Password == "" && in.Data == nil {
+		return access.Deny(http.StatusBadRequest, `send {"data": {"name": "..."}} to update the profile, or {"password": "new", "current_password": "old"} to change the password`)
 	}
 	db, err := projects.DB(r, p.Project)
 	if err != nil {
 		return apierr.Response(err)
 	}
 
+	user, err := endusers.UpdateProfile(r, db, p.EndUser.ID, in.Data, p.Actor("auth"))
+	if err != nil {
+		return apierr.Response(err)
+	}
+	if in.Password == "" {
+		user, err = endusers.ForClient(r, db, user)
+		if err != nil {
+			return apierr.Response(err)
+		}
+		return web.JSON(user)
+	}
+
 	if err := endusers.ChangePassword(r, db, p.EndUser.ID, in.CurrentPassword, in.Password); err != nil {
 		return apierr.Response(err)
 	}
-	user, err := endusers.Find(r, db, p.EndUser.ID)
+	user, err = endusers.Find(r, db, p.EndUser.ID)
 	if err != nil {
 		return apierr.Response(err)
 	}

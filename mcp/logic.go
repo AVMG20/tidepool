@@ -21,12 +21,13 @@ var hooksParam = object{
 		"before_select runs for every client read of the table (anon key and end users, never the service role): scope it with w.Where/w.Filter/w.Or or deny it with tidepool.Reject. " +
 		"Write phases: before_* runs in the write's transaction before the row is written (validate, tidepool.Reject, change w.New); " +
 		"after_* runs in the same transaction once the row is stored (w.New has its id; write to other tables with ctx.DB atomically, or Reject to roll everything back); " +
-		"on_* runs after commit, asynchronously (emails, ctx.Fetch; cannot reject).",
+		"on_* runs after commit, asynchronously (emails, ctx.Fetch; cannot reject). " +
+		`Storage: table "storage.<bucket>" (or "storage.*") with before_upload (w.New has bucket, name, size, content_type; tidepool.Reject refuses the file), on_upload or on_delete (async; on_delete's file is in w.Old).`,
 	"items": object{
 		"type": "object",
 		"properties": object{
-			"table": str(`Table name, or "*" for every table.`),
-			"event": object{"type": "string", "enum": functions.Events},
+			"table": str(`Table name, "*" for every table, or "storage.<bucket>" / "storage.*" for storage events.`),
+			"event": object{"type": "string", "enum": slices.Concat(functions.Events, functions.StorageEvents)},
 		},
 		"required": []string{"table", "event"},
 	},
@@ -175,7 +176,7 @@ var functionTools = []tool{
 			"query":    anyObject("Query parameters (name → value)."),
 			"headers":  anyObject("Request headers (name → value)."),
 			"body":     object{"description": "Request body: a JSON value, or a string sent as is."},
-			"event":    object{"type": "string", "enum": functions.Events, "description": "Test the Hook with a fake write instead of HTTP."},
+			"event":    object{"type": "string", "enum": slices.Concat(functions.Events, functions.StorageEvents), "description": "Test the Hook with a fake write instead of HTTP."},
 			"table":    str("Table of the fake write (default: the table of the function's hook for event)."),
 			"new":      anyObject("w.New of the fake write."),
 			"old":      anyObject("w.Old of the fake write."),

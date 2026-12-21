@@ -26,6 +26,7 @@ type ConnectionForm struct {
 	AuthorizeURL string   `json:"authorize_url"`
 	TokenURL     string   `json:"token_url"`
 	UserinfoURL  string   `json:"userinfo_url"`
+	TrustEmail   *bool    `json:"trust_email"`
 }
 
 func (f *ConnectionForm) Rules() validation.Rules {

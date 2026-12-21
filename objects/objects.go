@@ -22,9 +22,9 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 
-	"app/access"
 	"app/models"
 	"app/tursodb"
 )
@@ -40,14 +40,27 @@ var (
 type Store struct {
 	root   string
 	images *imageCache
+
+	// MaxUpload is the install's ceiling on a file's size, which no bucket
+	// may raise.
+	MaxUpload int64
+
+	// BeforeUpload, when set, runs once an upload is received and before it
+	// replaces anything; its error refuses the upload.
+	BeforeUpload func(ctx context.Context, ref string, obj Object, actor tursodb.Actor) error
+
+	// Changed, when set, hears of each stored ("on_upload") and deleted
+	// ("on_delete") file once it is done.
+	Changed func(ref, event string, obj Object, actor tursodb.Actor)
 }
 
 // NewStore keeps objects under dir/objects and image renders under
 // dir/cache/images, evicting renders once they take more than cacheBytes.
 func NewStore(dir string, cacheBytes int64) *Store {
 	return &Store{
-		root:   filepath.Join(dir, "objects"),
-		images: newImageCache(filepath.Join(dir, "cache", "images"), cacheBytes),
+		root:      filepath.Join(dir, "objects"),
+		images:    newImageCache(filepath.Join(dir, "cache", "images"), cacheBytes),
+		MaxUpload: DefaultMaxUploadBytes,
 	}
 }
 
@@ -61,28 +74,33 @@ type Object struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// BucketInput creates or changes a bucket. Nil fields keep their value.
+// BucketInput creates or changes a bucket. Nil fields keep their value;
+// Public true is the same as ReadAccess "public".
 type BucketInput struct {
-	Name             string    `json:"name"`
-	Public           *bool     `json:"public"`
-	FileSizeLimit    *int64    `json:"file_size_limit"`
-	AllowedMimeTypes *[]string `json:"allowed_mime_types"`
+	Name                   string    `json:"name"`
+	Public                 *bool     `json:"public"`
+	ReadAccess             *string   `json:"read_access"`
+	WriteAccess            *string   `json:"write_access"`
+	FileSizeLimit          Limit     `json:"file_size_limit"`
+	AllowedMimeTypes       *[]string `json:"allowed_mime_types"`
+	UserUploadsPerMinute   Limit     `json:"user_uploads_per_minute"`
+	BucketUploadsPerMinute Limit     `json:"bucket_uploads_per_minute"`
+	MaxObjectsPerUser      Limit     `json:"max_objects_per_user"`
+	MaxBytesPerUser        Limit     `json:"max_bytes_per_user"`
 }
 
-// CanRead reports whether the caller may read a bucket's objects: anyone for
-// a public bucket, otherwise a key with data:read that isn't the publishable
-// anon key (which ships in browsers, so it can't guard private files).
-func CanRead(p *access.Principal, b models.Bucket) bool {
-	return b.Public || (p != nil && hasKey(p) && p.Can(models.ScopeDataRead) && p.Role() != models.RoleAnon)
+// Upload is a file to store. Actor is who sends it: end users are held to
+// the bucket's per-user limits and recorded as the file's owner.
+type Upload struct {
+	Name        string
+	Body        io.Reader
+	ContentType string
+	Actor       tursodb.Actor
 }
 
-// CanWrite reports whether the caller may change a bucket's objects.
-func CanWrite(p *access.Principal) bool {
-	return p != nil && hasKey(p) && p.Can(models.ScopeDataWrite)
-}
-
-func hasKey(p *access.Principal) bool {
-	return p.User != nil || p.Token != nil || p.EndUser != nil
+// ValidBucketName reports whether name may name a bucket.
+func ValidBucketName(name string) bool {
+	return bucketName.MatchString(name)
 }
 
 // Buckets lists a project's buckets by name.
@@ -107,7 +125,7 @@ func (s *Store) CreateBucket(ctx context.Context, project *models.Project, in Bu
 		return models.Bucket{}, fmt.Errorf("%w: bucket %q already exists", tursodb.ErrInvalid, in.Name)
 	}
 
-	b := models.Bucket{ProjectID: project.ID, Name: in.Name}
+	b := models.Bucket{ProjectID: project.ID, Name: in.Name, ReadAccess: models.AccessOwner, WriteAccess: models.AccessOwner}
 	b.AllowedMimeTypes.V = []string{}
 	if err := apply(&b, in); err != nil {
 		return models.Bucket{}, err
@@ -135,6 +153,9 @@ func (s *Store) DeleteBucket(ctx context.Context, project *models.Project, name 
 	if err != nil {
 		return err
 	}
+	if _, err := model.Query[models.StorageObject]().WhereEq("bucket_id", b.ID).Delete(ctx); err != nil {
+		return err
+	}
 	if err := model.Delete(ctx, &b); err != nil {
 		return err
 	}
@@ -151,10 +172,46 @@ func (s *Store) RemoveProject(ref string) error {
 	return os.RemoveAll(filepath.Join(s.root, ref))
 }
 
-// Put stores body at name in the bucket, replacing any existing file and its
-// renders. contentType is what the client declared, if anything.
-func (s *Store) Put(ctx context.Context, project *models.Project, b models.Bucket, name string, body io.Reader, contentType string) (Object, error) {
-	dst, err := s.path(project.Ref, b.Name, name)
+// Put stores an upload in the bucket, replacing any existing file and its
+// renders, and records who uploaded it. End users are held to the bucket's
+// per-user limits, and BeforeUpload may refuse the file.
+func (s *Store) Put(ctx context.Context, project *models.Project, b models.Bucket, up Upload) (Object, error) {
+	if _, err := s.path(project.Ref, b.Name, up.Name); err != nil {
+		return Object{}, err
+	}
+	_, statErr := s.Stat(project.Ref, b.Name, up.Name)
+	replacing := statErr == nil
+	var prev *models.StorageObject
+	if o, err := model.Query[models.StorageObject]().WhereEq("bucket_id", b.ID).WhereEq("name", up.Name).First(ctx); err == nil {
+		prev = &o
+	}
+
+	obj, err := s.write(project.Ref, b, up, func(incoming Object) error {
+		if up.Actor.Role != models.RoleService && up.Actor.UserID != "" {
+			if err := checkUserLimits(ctx, b, up.Actor.UserID, replacing, prev, incoming.Size); err != nil {
+				return err
+			}
+		}
+		if s.BeforeUpload != nil {
+			return s.BeforeUpload(ctx, project.Ref, incoming, up.Actor)
+		}
+		return nil
+	})
+	if err != nil {
+		return obj, err
+	}
+	if err := record(ctx, b, up, prev, obj.Size); err != nil {
+		return obj, err
+	}
+	if s.Changed != nil {
+		s.Changed(project.Ref, "on_upload", obj, up.Actor)
+	}
+	return obj, nil
+}
+
+// write stores an upload on disk once check accepts the received file.
+func (s *Store) write(ref string, b models.Bucket, up Upload, check func(Object) error) (Object, error) {
+	dst, err := s.path(ref, b.Name, up.Name)
 	if err != nil {
 		return Object{}, err
 	}
@@ -169,32 +226,47 @@ func (s *Store) Put(ctx context.Context, project *models.Project, b models.Bucke
 		return Object{}, err
 	}
 	head := make([]byte, 512)
-	n, _ := io.ReadFull(body, head)
+	n, _ := io.ReadFull(up.Body, head)
 	head = head[:n]
-	src := io.MultiReader(bytes.NewReader(head), body)
-	if b.FileSizeLimit != nil {
-		src = io.LimitReader(src, *b.FileSizeLimit+1)
-	}
-	written, err := io.Copy(f, src)
+	limit := s.MaxFileSize(b)
+	written, err := io.Copy(f, io.LimitReader(io.MultiReader(bytes.NewReader(head), up.Body), limit+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return Object{}, err
 	}
-	if b.FileSizeLimit != nil && written > *b.FileSizeLimit {
-		return Object{}, ErrTooLarge
+	if written > limit {
+		return Object{}, fmt.Errorf("%w (%s at most)", ErrTooLarge, formatBytes(limit))
 	}
 
-	typ := detectType(name, contentType, head)
+	typ := detectType(up.Name, up.ContentType, head)
 	if !allowed(b.AllowedMimeTypes.V, typ) {
 		return Object{}, fmt.Errorf("%w (%s; it allows %s)", ErrMimeType, typ, strings.Join(b.AllowedMimeTypes.V, ", "))
+	}
+	if check != nil {
+		if err := check(Object{Bucket: b.Name, Name: up.Name, Size: written, ContentType: typ}); err != nil {
+			return Object{}, err
+		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return Object{}, err
 	}
-	s.images.forget(project.Ref, b.Name, name)
-	return s.Stat(project.Ref, b.Name, name)
+	s.images.forget(ref, b.Name, up.Name)
+	return s.Stat(ref, b.Name, up.Name)
+}
+
+// record keeps the stored file's size, and its uploader when it's new.
+func record(ctx context.Context, b models.Bucket, up Upload, prev *models.StorageObject, size int64) error {
+	if prev != nil {
+		_, err := model.Query[models.StorageObject]().WhereEq("id", prev.ID).Update(ctx, db.Values{"size": size})
+		return err
+	}
+	o := models.StorageObject{BucketID: b.ID, Name: up.Name, Size: size}
+	if up.Actor.UserID != "" {
+		o.OwnerID = &up.Actor.UserID
+	}
+	return model.Create(ctx, &o)
 }
 
 // Stat describes a stored file.
@@ -220,20 +292,27 @@ func (s *Store) File(ref, bucket, name string) (string, Object, error) {
 	return p, obj, nil
 }
 
-// Remove deletes a stored file and its renders.
-func (s *Store) Remove(ref, bucket, name string) error {
-	p, err := s.path(ref, bucket, name)
+// Remove deletes a stored file, its renders and its record.
+func (s *Store) Remove(ctx context.Context, project *models.Project, b models.Bucket, name string, actor tursodb.Actor) error {
+	obj, err := s.Stat(project.Ref, b.Name, name)
 	if err != nil {
 		return err
 	}
+	p, _ := s.path(project.Ref, b.Name, name)
 	if err := os.Remove(p); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%w: object %s/%s", tursodb.ErrNotFound, bucket, name)
+			return fmt.Errorf("%w: object %s/%s", tursodb.ErrNotFound, b.Name, name)
 		}
 		return err
 	}
-	s.images.forget(ref, bucket, name)
-	pruneEmpty(filepath.Dir(p), filepath.Join(s.root, ref, bucket))
+	s.images.forget(project.Ref, b.Name, name)
+	pruneEmpty(filepath.Dir(p), filepath.Join(s.root, project.Ref, b.Name))
+	if _, err := model.Query[models.StorageObject]().WhereEq("bucket_id", b.ID).WhereEq("name", name).Delete(ctx); err != nil {
+		return err
+	}
+	if s.Changed != nil {
+		s.Changed(project.Ref, "on_delete", obj, actor)
+	}
 	return nil
 }
 
@@ -308,17 +387,8 @@ func validName(name string) bool {
 }
 
 func apply(b *models.Bucket, in BucketInput) error {
-	if in.Public != nil {
-		b.Public = *in.Public
-	}
-	if in.FileSizeLimit != nil {
-		if *in.FileSizeLimit < 0 {
-			return fmt.Errorf("%w: file_size_limit must be positive", tursodb.ErrInvalid)
-		}
-		b.FileSizeLimit = in.FileSizeLimit
-		if *in.FileSizeLimit == 0 {
-			b.FileSizeLimit = nil
-		}
+	if err := applyAccess(b, in); err != nil {
+		return err
 	}
 	if in.AllowedMimeTypes != nil {
 		types := *in.AllowedMimeTypes

@@ -49,6 +49,7 @@ type ConnectionInput struct {
 	AuthorizeURL string   `json:"authorize_url"`
 	TokenURL     string   `json:"token_url"`
 	UserinfoURL  string   `json:"userinfo_url"`
+	TrustEmail   *bool    `json:"trust_email"`
 }
 
 // InputOf is a connection's current settings (without its secret), the
@@ -57,6 +58,7 @@ func InputOf(c models.OAuthConnection) ConnectionInput {
 	return ConnectionInput{
 		Provider: c.Provider, Slug: c.Slug, Name: c.Name, ClientID: c.ClientID, Scopes: c.Scopes.V,
 		Issuer: deref(c.Issuer), AuthorizeURL: deref(c.AuthorizeURL), TokenURL: deref(c.TokenURL), UserinfoURL: deref(c.UserinfoURL),
+		TrustEmail: &c.TrustEmail,
 	}
 }
 
@@ -143,6 +145,7 @@ func UpdateConnection(ctx context.Context, c *models.OAuthConnection, in Connect
 	values := db.Values{
 		"provider": next.Provider, "slug": next.Slug, "name": next.Name, "client_id": next.ClientID, "scopes": next.Scopes,
 		"issuer": next.Issuer, "authorize_url": next.AuthorizeURL, "token_url": next.TokenURL, "userinfo_url": next.UserinfoURL,
+		"trust_email": next.TrustEmail,
 	}
 	if strings.TrimSpace(in.ClientSecret) != "" {
 		values["client_secret"] = next.ClientSecret.Value
@@ -209,6 +212,12 @@ func fill(ctx context.Context, c *models.OAuthConnection, in ConnectionInput) er
 	}
 
 	c.Provider, c.Slug, c.Name, c.ClientID, c.Scopes = provider, slug, name, clientID, db.NewJSON(scopes)
+	switch {
+	case in.TrustEmail != nil:
+		c.TrustEmail = *in.TrustEmail
+	case c.ID == 0:
+		c.TrustEmail = provider != models.OAuthCustom
+	}
 	if secret != "" {
 		c.ClientSecret = crypt.NewEncrypted(secret)
 	}

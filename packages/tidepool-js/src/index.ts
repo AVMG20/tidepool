@@ -27,6 +27,8 @@ export interface TidepoolError {
     details?: unknown;
     /** For `validation_failed` (422): the failed rules, field by field. */
     fields?: Record<string, string[]>;
+    /** For `429 Too Many Requests`: seconds to wait before trying again (from `Retry-After`). */
+    retry_after?: number;
 }
 
 export interface Success<T> {
@@ -102,6 +104,7 @@ function pick(e: Partial<TidepoolError>): Partial<TidepoolError> {
     if (e.statement_index !== undefined) out.statement_index = e.statement_index;
     if (e.details !== undefined) out.details = e.details;
     if (e.fields !== undefined) out.fields = e.fields;
+    if (e.retry_after !== undefined) out.retry_after = e.retry_after;
     return out;
 }
 
@@ -119,6 +122,13 @@ function codeForStatus(status: number): string {
 
 /** Reads `{"error": {code, message}}` (or any other body) into a TidepoolError. */
 async function errorFrom(res: Response): Promise<Failure> {
+    const failure = await failureFrom(res);
+    const retryAfter = Number(res.headers.get('Retry-After'));
+    if (res.status === 429 && retryAfter > 0) failure.error.retry_after = retryAfter;
+    return failure;
+}
+
+async function failureFrom(res: Response): Promise<Failure> {
     const body = await readBody(res);
     if (body && typeof body === 'object' && 'error' in body) {
         const e = (body as { error: unknown }).error;
@@ -532,12 +542,45 @@ export interface SqlResult {
 // Auth
 // ---------------------------------------------------------------------------
 
-export interface User {
+/** An OAuth provider account connected to a user. */
+export interface UserIdentity {
+    provider: string;
+    /** The email the provider reported. */
+    email: string;
+    created_at: string;
+    last_sign_in_at: string | null;
+}
+
+/**
+ * The signed-in user: the auth fields below plus every column of their row in
+ * the project's `users` table that clients may read (`name`, `avatar_url` and
+ * whatever columns you add). Pass a type for your columns to get them typed:
+ * `(await tp.auth.getUser()).data.user as User<{ username: string | null }>`.
+ */
+export type User<Profile extends object = Record<string, unknown>> = Profile & {
     id: string;
     email: string;
-    data?: Record<string, unknown>;
     created_at?: string;
+    last_sign_in_at?: string | null;
+    /** When a provider the project trusts confirmed the email; null otherwise. */
+    email_confirmed_at?: string | null;
+    /** False for users who only sign in with OAuth: they can set a password without `currentPassword`. */
+    has_password?: boolean;
+    /** Connected OAuth providers. */
+    identities?: UserIdentity[];
+    /** Legacy free-form data, used only when the project has no `users` table of its own. */
+    data?: Record<string, unknown>;
     [key: string]: unknown;
+};
+
+/** OAuth options shared by `signInWithOAuth` and `linkIdentity`. */
+export interface OAuthOptions {
+    /** Where the user comes back with `?code=`; must be on the project's redirect allowlist. */
+    redirectTo?: string;
+    /** Extra scopes, space separated. */
+    scopes?: string;
+    /** Return the provider URL without navigating to it. */
+    skipBrowserRedirect?: boolean;
 }
 
 export interface Session {
@@ -669,7 +712,13 @@ export class AuthClient {
         return s && s.expires_at > now() ? s.access_token : null;
     }
 
-    /** Create a user with email and password. Signs the user in when the server returns a session. */
+    /**
+     * Create a user with email and password. `options.data` fills columns of
+     * their row in the `users` table (`name`, `avatar_url` and the columns you
+     * added); keys that aren't columns, or that end users may not set
+     * (read-only columns such as `role`), fail with a 400 and nothing is
+     * created. Signs the user in when the server returns a session.
+     */
     async signUp(credentials: {
         email: string;
         password: string;
@@ -712,25 +761,94 @@ export class AuthClient {
      */
     async signInWithOAuth(credentials: {
         provider: string;
-        options?: { redirectTo?: string; scopes?: string; skipBrowserRedirect?: boolean };
+        options?: OAuthOptions;
     }): Promise<Result<{ provider: string; url: string }>> {
-        const verifier = randomVerifier();
-        if (!this.storage) {
-            return fail({ code: 'no_storage', message: 'signInWithOAuth needs storage to keep the PKCE verifier until the user comes back' }, 0);
-        }
-        this.storage.setItem(this.verifierKey, verifier);
+        const challenge = await this.startPkce('signInWithOAuth');
+        if ('error' in challenge) return challenge;
         const query = new URLSearchParams({
             provider: credentials.provider,
-            code_challenge: await pkceChallenge(verifier),
+            code_challenge: challenge.value,
             code_challenge_method: 'S256',
         });
         const { redirectTo, scopes, skipBrowserRedirect } = credentials.options ?? {};
         if (redirectTo) query.set('redirect_to', redirectTo);
         if (scopes) query.set('scopes', scopes);
-        const url = `${this.keyHttp.url}/authorize?${query}`;
+        return this.go(credentials.provider, `${this.keyHttp.url}/authorize?${query}`, skipBrowserRedirect);
+    }
+
+    /**
+     * Connect another OAuth provider to the signed-in user, so they can sign
+     * in with it too. Works like `signInWithOAuth`: the user comes back to
+     * `redirectTo` with `?code=`, and `exchangeCodeForSession` gives a session
+     * for the same user. Fails with `identity_already_linked` (in the redirect
+     * URL) when that provider account belongs to another user.
+     */
+    async linkIdentity(
+        credentials: { provider: string } & OAuthOptions & { options?: OAuthOptions },
+    ): Promise<Result<{ provider: string; url: string }>> {
+        await this.prepare();
+        if (!this.current()) return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
+        const challenge = await this.startPkce('linkIdentity');
+        if ('error' in challenge) return challenge;
+        const opts = { ...credentials, ...credentials.options };
+        const res = await this.http.json<{ url: string }>('/user/identities', {
+            method: 'POST',
+            json: {
+                provider: credentials.provider,
+                redirect_to: opts.redirectTo,
+                scopes: opts.scopes,
+                code_challenge: challenge.value,
+                code_challenge_method: 'S256',
+            },
+        });
+        if (res.error) return res;
+        return this.go(credentials.provider, res.data.url, opts.skipBrowserRedirect);
+    }
+
+    /**
+     * Disconnect an OAuth provider from the signed-in user. Refused when it is
+     * their only way to sign in (no password and no other provider).
+     */
+    async unlinkIdentity(provider: string | { provider: string }): Promise<Result<{ user: User }>> {
+        await this.prepare();
+        if (!this.current()) return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
+        const name = typeof provider === 'string' ? provider : provider.provider;
+        const res = await this.http.json<User>(`/user/identities/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        if (res.error) return res;
+        this.updateStoredUser(res.data);
+        return ok({ user: res.data }, res.status);
+    }
+
+    private async startPkce(caller: string): Promise<{ value: string } | Failure> {
+        if (!this.storage) {
+            return fail(
+                {
+                    code: 'no_storage',
+                    message: `${caller} needs storage to keep the PKCE verifier until the user comes back`,
+                },
+                0,
+            );
+        }
+        const verifier = randomVerifier();
+        this.storage.setItem(this.verifierKey, verifier);
+        return { value: await pkceChallenge(verifier) };
+    }
+
+    private go(
+        provider: string,
+        url: string,
+        skipBrowserRedirect?: boolean,
+    ): Success<{ provider: string; url: string }> {
         const w = globalThis as { location?: { assign(url: string): void } };
         if (!skipBrowserRedirect && w.location) w.location.assign(url);
-        return ok({ provider: credentials.provider, url }, 200);
+        return ok({ provider, url }, 200);
+    }
+
+    private updateStoredUser(user: User): void {
+        if (!this.session) return;
+        this.session = { ...this.session, user };
+        this.save();
+        this.emit('USER_UPDATED');
     }
 
     /**
@@ -755,7 +873,11 @@ export class AuthClient {
         return `${this.storageKey}-code-verifier`;
     }
 
-    /** Fetch the signed-in user from the server (validates the access token). */
+    /**
+     * Fetch the signed-in user from the server (validates the access token).
+     * The user carries their `users` row: `user.name`, `user.avatar_url` and
+     * your own columns (hidden columns excepted), and their `identities`.
+     */
     async getUser(jwt?: string): Promise<Result<{ user: User }>> {
         if (!jwt) await this.prepare();
         const token = jwt ?? this.accessToken;
@@ -763,27 +885,54 @@ export class AuthClient {
         const res = await this.http.json<User | { user: User }>('/user', jwt ? { headers: { Authorization: `Bearer ${jwt}` } } : {});
         if (res.error) return res;
         const user = (res.data && 'user' in res.data ? res.data.user : res.data) as User;
-        if (!jwt && this.session) {
-            this.session = { ...this.session, user };
-            this.save();
-            this.emit('USER_UPDATED');
-        }
+        if (!jwt) this.updateStoredUser(user);
         return ok({ user }, res.status);
     }
 
     /**
-     * Change the signed-in user's password. The server ends all of the user's
-     * sessions, so other devices are signed out; this one gets a new session.
+     * Update the signed-in user.
+     *
+     * `data` updates their row in the `users` table, with the same checks as
+     * a REST update: unknown columns, read-only columns (such as `role`) and
+     * the fields Tidepool Auth keeps in sync fail with a 400, and rules and
+     * hooks apply.
+     *
+     * `password` changes the password; `currentPassword` is required unless
+     * the user has none yet (signed up with OAuth). The server then ends all
+     * of the user's sessions, so other devices are signed out, and this one
+     * gets a new session.
      */
-    async updateUser(attributes: { password: string; currentPassword: string }): Promise<Result<{ user: User; session: Session }>> {
+    async updateUser(attributes: {
+        data: Record<string, unknown>;
+    }): Promise<Result<{ user: User; session: Session | null }>>;
+    async updateUser(attributes: {
+        password: string;
+        currentPassword?: string;
+        data?: Record<string, unknown>;
+    }): Promise<Result<{ user: User; session: Session }>>;
+    async updateUser(attributes: {
+        password?: string;
+        currentPassword?: string;
+        data?: Record<string, unknown>;
+    }): Promise<Result<{ user: User; session: Session | null }>> {
+        await this.prepare();
         if (!this.current()) return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
-        const res = await this.http.json<TokenResponse>('/user', {
+        const res = await this.http.json<TokenResponse | User>('/user', {
             method: 'PUT',
-            json: { password: attributes.password, current_password: attributes.currentPassword },
+            json: {
+                data: attributes.data,
+                password: attributes.password,
+                current_password: attributes.currentPassword,
+            },
         });
         if (res.error) return res;
-        const session = this.store(res.data, 'USER_UPDATED');
-        return ok({ user: session.user, session }, res.status);
+        if ('access_token' in res.data) {
+            const session = this.store(res.data as TokenResponse, 'USER_UPDATED');
+            return ok({ user: session.user, session }, res.status);
+        }
+        const user = res.data as User;
+        this.updateStoredUser(user);
+        return ok({ user, session: this.current() }, res.status);
     }
 
     /**
@@ -1065,18 +1214,46 @@ export interface TransformOptions {
     fit?: 'cover' | 'contain' | 'fill';
 }
 
-export interface BucketOptions {
-    public?: boolean;
-    /** Largest accepted upload in bytes. */
+/**
+ * Who may download a bucket's files: anyone with the URL (`public`), any
+ * signed-in user, only the user whose id starts the path (`owner`:
+ * `${user.id}/...`), or only the service role.
+ */
+export type BucketReadAccess = 'public' | 'authenticated' | 'owner' | 'service';
+
+/** Who may upload, overwrite and delete files; `owner` means only under `${user.id}/`. */
+export type BucketWriteAccess = 'owner' | 'authenticated' | 'service';
+
+/** For each limit, `null` restores the default and `0` removes the limit. */
+export interface BucketLimits {
+    /** Largest accepted upload in bytes (default 50 MB). */
     file_size_limit?: number | null;
+    /** Uploads per signed-in user per minute (default 60). Deletes are limited alike. */
+    user_uploads_per_minute?: number | null;
+    /** Uploads per minute by all users together (default 1000). */
+    bucket_uploads_per_minute?: number | null;
+    /** Files each user may keep in the bucket (default 1000). */
+    max_objects_per_user?: number | null;
+    /** Bytes each user may keep in the bucket (default no limit). */
+    max_bytes_per_user?: number | null;
+}
+
+export interface BucketOptions extends BucketLimits {
+    /** Shorthand for `read_access: 'public'`. */
+    public?: boolean;
+    /** Default `owner`. */
+    read_access?: BucketReadAccess;
+    /** Default `owner`. */
+    write_access?: BucketWriteAccess;
     /** Accepted MIME types such as `image/png` or `image/*`. */
     allowed_mime_types?: string[] | null;
 }
 
-export interface Bucket {
+export interface Bucket extends BucketLimits {
     name: string;
     public: boolean;
-    file_size_limit?: number | null;
+    read_access?: BucketReadAccess;
+    write_access?: BucketWriteAccess;
     allowed_mime_types?: string[] | null;
     created_at?: string;
     [key: string]: unknown;
@@ -1213,9 +1390,11 @@ export class StorageClient {
     }
 
     /**
-     * Create a bucket (service key). Public buckets are readable without a
-     * key. Optionally cap the file size (bytes) and allowed MIME types
-     * (`image/*` style wildcards work).
+     * Create a bucket (service key). By default signed-in users read and
+     * write only their own folder, `${user.id}/...`; set `read_access` and
+     * `write_access` (or `public: true`) to open it up. Optionally cap the
+     * file size (bytes), allowed MIME types (`image/*` style wildcards work)
+     * and per-user limits.
      */
     async createBucket(name: string, options: BucketOptions = {}): Promise<Result<Bucket>> {
         return this.api.json<Bucket>('/buckets', {
@@ -1224,7 +1403,7 @@ export class StorageClient {
         });
     }
 
-    /** Change a bucket's visibility or limits (service key). */
+    /** Change a bucket's access rules or limits (service key). */
     async updateBucket(name: string, options: BucketOptions): Promise<Result<Bucket>> {
         return this.api.json<Bucket>(`/buckets/${encodeURIComponent(name)}`, { method: 'PATCH', json: options });
     }

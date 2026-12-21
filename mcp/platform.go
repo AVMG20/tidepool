@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -159,8 +160,8 @@ var platformTools = []tool{
 	},
 	{
 		name:        "create_user",
-		description: "Create an end user with an email and password (6-72 characters) and optional data. They can then sign in at POST /auth/v1/{ref}/token; issue_user_token gives you a session for them right away.",
-		params:      object{"email": str("Email address."), "password": str("Password."), "data": anyObject("Extra user data.")},
+		description: "Create an end user with an email and password (6-72 characters). data fills their row in the users table (any of its columns except the system ones: id, email, created_at, last_sign_in_at, email_confirmed_at). They can then sign in at POST /auth/v1/{ref}/token; issue_user_token gives you a session for them right away.",
+		params:      object{"email": str("Email address."), "password": str("Password."), "data": anyObject("Values for the users table's own columns, e.g. {\"name\": \"Ada\"}.")},
 		required:    []string{"email", "password"},
 		scope:       models.ScopeAuthAdmin,
 		run: func(c *call) (any, error) {
@@ -260,15 +261,10 @@ var platformTools = []tool{
 	},
 	{
 		name:        "create_bucket",
-		description: "Create a storage bucket. Objects in a public bucket can be read (and rendered) without a key.",
-		params: object{
-			"name":               str("Bucket name."),
-			"public":             boolean("Readable without a key (default false)."),
-			"file_size_limit":    integer("Maximum object size in bytes."),
-			"allowed_mime_types": stringList(`Allowed content types, e.g. ["image/*"] (default any).`),
-		},
-		required: []string{"name"},
-		scope:    models.ScopeDataWrite,
+		description: "Create a storage bucket with its own read and write rules. " + bucketRulesHelp,
+		params:      bucketParams(`Allowed content types, e.g. ["image/*"] (default any).`),
+		required:    []string{"name"},
+		scope:       models.ScopeDataWrite,
 		run: func(c *call) (any, error) {
 			var in objects.BucketInput
 			if err := c.decode(&in); err != nil {
@@ -279,15 +275,10 @@ var platformTools = []tool{
 	},
 	{
 		name:        "update_bucket",
-		description: "Change a bucket's public flag, size limit or allowed types.",
-		params: object{
-			"name":               str("Bucket name."),
-			"public":             boolean("Readable without a key."),
-			"file_size_limit":    integer("Maximum object size in bytes."),
-			"allowed_mime_types": stringList("Allowed content types."),
-		},
-		required: []string{"name"},
-		scope:    models.ScopeDataWrite,
+		description: "Change a bucket's read and write rules, limits or allowed types. Only the arguments you pass change. " + bucketRulesHelp,
+		params:      bucketParams("Allowed content types; [] allows any."),
+		required:    []string{"name"},
+		scope:       models.ScopeDataWrite,
 		run: func(c *call) (any, error) {
 			var in objects.BucketInput
 			if err := c.decode(&in); err != nil {
@@ -325,7 +316,7 @@ var platformTools = []tool{
 				return nil, err
 			}
 			store := services.From(c.ctx).Objects
-			if _, err := c.readableBucket(name); err != nil {
+			if _, err := c.readableBucket(name, ""); err != nil {
 				return nil, err
 			}
 			limit, err := c.int("limit", objects.MaxList)
@@ -369,14 +360,14 @@ var platformTools = []tool{
 				return nil, fmt.Errorf("pass the file as content (text) or content_base64")
 			}
 			store := services.From(c.ctx).Objects
-			b, err := store.Bucket(c.ctx, c.project, bucket)
+			b, err := c.writableBucket(bucket, path)
 			if err != nil {
-				return nil, fmt.Errorf("%w (see list_buckets or create_bucket)", err)
+				return nil, err
 			}
 			if err := quotas.CheckStorage(c.ctx, c.project); err != nil {
 				return nil, err
 			}
-			obj, err := store.Put(c.ctx, c.project, b, path, bytes.NewReader(body), c.optStr("content_type"))
+			obj, err := store.Put(c.ctx, c.project, b, objects.Upload{Name: path, Body: bytes.NewReader(body), ContentType: c.optStr("content_type"), Actor: c.principal.Actor("mcp")})
 			if err != nil {
 				return nil, err
 			}
@@ -395,7 +386,7 @@ var platformTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			if _, err := c.readableBucket(bucket); err != nil {
+			if _, err := c.readableBucket(bucket, path); err != nil {
 				return nil, err
 			}
 			file, obj, err := services.From(c.ctx).Objects.File(c.project.Ref, bucket, path)
@@ -434,7 +425,11 @@ var platformTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			if err := services.From(c.ctx).Objects.Remove(c.project.Ref, bucket, path); err != nil {
+			b, err := c.writableBucket(bucket, path)
+			if err != nil {
+				return nil, err
+			}
+			if err := services.From(c.ctx).Objects.Remove(c.ctx, c.project, b, path, c.principal.Actor("mcp")); err != nil {
 				return nil, err
 			}
 			return object{"deleted": bucket + "/" + path}, nil
@@ -459,7 +454,7 @@ var platformTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			b, err := c.readableBucket(bucket)
+			b, err := c.readableBucket(bucket, path)
 			if err != nil {
 				return nil, err
 			}
@@ -524,13 +519,46 @@ func featureParams() object {
 	return params
 }
 
-func (c *call) readableBucket(name string) (models.Bucket, error) {
+const bucketRulesHelp = `read_access: public (anyone with the URL), authenticated (any signed-in end user), owner (default; end users read only their own folder "{user_id}/..."), service (service key and dashboard only). ` +
+	`write_access (upload, overwrite, delete): owner (default; end users write only under "{user_id}/"), authenticated, service. The anon key never writes; the service role always can. ` +
+	`Limits for end users (null restores the default, 0 removes the limit): file_size_limit 50 MB (applies to everyone, capped by the install), user_uploads_per_minute 60, bucket_uploads_per_minute 1000 (deletes are limited at the same rates, counted apart), max_objects_per_user 1000, max_bytes_per_user none.`
+
+func bucketParams(typesHelp string) object {
+	limit := func(help string) object {
+		return object{"type": []string{"integer", "null"}, "minimum": 0, "description": help}
+	}
+	return object{
+		"name":                      str("Bucket name."),
+		"read_access":               object{"type": "string", "enum": models.ReadAccessRules, "description": "Who may download files (default owner)."},
+		"write_access":              object{"type": "string", "enum": models.WriteAccessRules, "description": "Who may upload, overwrite and delete files (default owner)."},
+		"public":                    boolean(`Shorthand for read_access "public".`),
+		"file_size_limit":           limit("Largest file in bytes (default 50 MB; 0 = the install's ceiling)."),
+		"allowed_mime_types":        stringList(typesHelp),
+		"user_uploads_per_minute":   limit("Uploads per end user per minute (default 60)."),
+		"bucket_uploads_per_minute": limit("Uploads per minute by all end users together (default 1000)."),
+		"max_objects_per_user":      limit("Files each end user may keep in the bucket (default 1000)."),
+		"max_bytes_per_user":        limit("Bytes each end user may keep in the bucket (default no limit)."),
+	}
+}
+
+func (c *call) readableBucket(name, path string) (models.Bucket, error) {
 	b, err := services.From(c.ctx).Objects.Bucket(c.ctx, c.project, name)
 	if err != nil {
 		return b, fmt.Errorf("%w (see list_buckets or create_bucket)", err)
 	}
-	if !objects.CanRead(c.principal, b) {
-		return b, fmt.Errorf("bucket %q is private: the anon key can only read public buckets", name)
+	if !objects.CanRead(c.principal, b, path) {
+		return b, errors.New(objects.Denial(c.principal, b, false))
+	}
+	return b, nil
+}
+
+func (c *call) writableBucket(name, path string) (models.Bucket, error) {
+	b, err := services.From(c.ctx).Objects.Bucket(c.ctx, c.project, name)
+	if err != nil {
+		return b, fmt.Errorf("%w (see list_buckets or create_bucket)", err)
+	}
+	if !objects.CanWrite(c.principal, b, path) {
+		return b, errors.New(objects.Denial(c.principal, b, true))
 	}
 	return b, nil
 }
@@ -547,7 +575,7 @@ func (c *call) objectPath() (string, string, error) {
 func objectURLs(c *call, b models.Bucket, path string) object {
 	base := openapi.BaseURL(c.ctx) + "/storage/v1/" + c.project.Ref
 	escaped := (&url.URL{Path: b.Name + "/" + path}).EscapedPath()
-	out := object{"url": base + "/object/" + escaped, "public": b.Public}
+	out := object{"url": base + "/object/" + escaped, "public": b.Public, "read_access": b.ReadAccess}
 
 	q := url.Values{}
 	for _, k := range []string{"width", "height", "quality"} {
@@ -566,7 +594,7 @@ func objectURLs(c *call, b models.Bucket, path string) object {
 	}
 	out["render_url"] = render
 	if !b.Public {
-		out["note"] = "private bucket: send Authorization: Bearer <key> (or ?apikey=) with a service key or a signed-in user's JWT; the anon key only reads public buckets"
+		out["note"] = "private bucket (read_access " + b.ReadAccess + "): send Authorization: Bearer <key> (or ?apikey=) with a service key or a signed-in user's JWT; the anon key only reads public buckets"
 	}
 	return out
 }

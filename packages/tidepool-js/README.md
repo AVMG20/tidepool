@@ -100,6 +100,7 @@ interface TidepoolError {
   statement_index?: number // SQL only
   details?: unknown        // SQL only: { results } of the statements that ran
   fields?: Record<string, string[]> // validation_failed only: messages per column
+  retry_after?: number     // 429 only: seconds to wait before trying again
 }
 ```
 
@@ -261,7 +262,7 @@ End users live in your project, separate from Tidepool accounts. Their access to
 const { data, error } = await tp.auth.signUp({
   email: 'ada@example.com',
   password: 'correct horse',               // 6-72 characters
-  options: { data: { name: 'Ada' } },       // stored on the user as `data`
+  options: { data: { name: 'Ada' } },       // fills columns of the users table
 })
 // data.session is set: sign-up signs the user in
 
@@ -270,6 +271,7 @@ await tp.auth.signInWithPassword({ email: 'ada@example.com', password: 'correct 
 const { data: { user } } = await tp.auth.getUser()        // asks the server
 const { data: { session } } = await tp.auth.getSession()  // local; refreshes an expired token first
 
+await tp.auth.updateUser({ data: { name: 'Ada Lovelace' } })                              // their users row
 await tp.auth.updateUser({ password: 'new password', currentPassword: 'correct horse' }) // ends other sessions
 await tp.auth.refreshSession()                              // refresh now (done automatically)
 await tp.auth.signOut()                                     // ends the session on the server
@@ -277,6 +279,27 @@ await tp.auth.signOut({ scope: 'global' })                  // ... on every devi
 ```
 
 After sign-in, every request (REST, storage, functions, realtime) uses the user's token. The session is kept in `localStorage` under `tidepool.auth.<ref>` and restored on the next page load; tabs stay in sync through `storage` events. Turn this off with `auth: { persistSession: false }`. The client refreshes the access token a minute before it expires, when a page loads with an expired one, and once after a 401 (then retries the request). Tabs take turns through Web Locks, so one refresh serves them all. Only a refused refresh (session expired, revoked or signed out elsewhere) signs the user out; network errors keep the session.
+
+### Profiles: the users table
+
+Every project has a `users` table with one row per end user, and you shape it like any other table in the Table Editor: add columns, defaults, rules, hidden and read-only flags, or foreign keys from other tables to `users.id`. New projects start with `name` and `avatar_url`.
+
+- `signUp({ options: { data } })` fills the new user's row. A key that isn't a column, or that end users may not set (a read-only column such as `role`), fails with a 400 and nothing is created.
+- `getUser()` (and `session.user`) returns the row merged into the user: `user.name`, `user.avatar_url`, your own columns. Hidden columns are left out.
+- `updateUser({ data })` updates the row with the same checks as a REST update (rules and hooks included), and keeps the session.
+- The row is also a normal table for REST and realtime: `tp.from('users').select()` returns only the signed-in user's own row (`id` is the owner column); the anon key sees none.
+
+`id`, `email`, `created_at`, `last_sign_in_at` and `email_confirmed_at` are kept in sync by Tidepool Auth: nobody can set them, and they can't be dropped, renamed or retyped. Rows are created on sign-up and deleted with the user, never through REST.
+
+```ts
+import type { User } from '@tidepool/js'
+
+type Profile = { name: string | null; username: string | null; role: string }
+const { data } = await tp.auth.getUser()
+const user = data.user as User<Profile>
+```
+
+The user also carries `has_password` (false for OAuth-only users), `email_confirmed_at` and `identities` (connected providers: `{ provider, email, created_at, last_sign_in_at }`).
 
 Listen for changes:
 
@@ -299,30 +322,49 @@ const code = new URLSearchParams(location.search).get('code')
 if (code) await tp.auth.exchangeCodeForSession(code)
 ```
 
-The client keeps a PKCE verifier in storage between the two calls, so OAuth sign-in needs storage (the default `localStorage`, or `auth.storage`).
+The client keeps a PKCE verifier in storage between the two calls, so OAuth sign-in needs storage (the default `localStorage`, or `auth.storage`). Provider sign-ins fill empty `name` and `avatar_url` columns from the provider profile.
+
+A signed-in user can connect more providers, and disconnect them:
+
+```ts
+await tp.auth.linkIdentity({ provider: 'google', redirectTo: 'https://app.example.com/auth/callback' })
+// back on /auth/callback: exchangeCodeForSession(code), as above; it's the same user
+
+await tp.auth.unlinkIdentity('google') // refused when it's their only way to sign in
+```
+
+An OAuth sign-in never joins an account that has a password, even with the same email: the user is sent back to `redirectTo` with `?error=account_exists`, signs in with their password, and calls `linkIdentity`. It joins an OAuth-only account with the same verified email only when the project's connection trusts provider emails (on by default for GitHub, Google and Discord). Other errors in the redirect: `identity_already_linked` (that provider account belongs to another user), `email_not_verified`, `access_denied`. OAuth-only users set a first password with `updateUser({ password })`, without `currentPassword`.
 
 ## Storage
 
 ```ts
 const avatars = tp.storage.from('avatars')
+const { data: { user } } = await tp.auth.getUser()
 
-// upload (replaces an existing file at the same path)
-const { data, error } = await avatars.upload('users/42.png', file, { contentType: 'image/png' })
+// upload into the user's own folder (replaces an existing file at the same path)
+const { data, error } = await avatars.upload(`${user.id}/avatar.png`, file, { contentType: 'image/png' })
 
 // download as a Blob
-const { data: blob } = await avatars.download('users/42.png')
+const { data: blob } = await avatars.download(`${user.id}/avatar.png`)
 
 // a resized copy
-const { data: thumb } = await avatars.download('users/42.png', { transform: { width: 128, format: 'webp' } })
+const { data: thumb } = await avatars.download(`${user.id}/avatar.png`, { transform: { width: 128, format: 'webp' } })
 
 // delete
-await avatars.remove(['users/42.png'])
+await avatars.remove([`${user.id}/avatar.png`])
 
 // list (service key: uses the management API)
-const { data: files } = await avatars.list('users/')
+const { data: files } = await avatars.list(`${user.id}/`)
 ```
 
-`upload` accepts a `Blob`/`File`, `ArrayBuffer`, typed array or string. The content type comes from `contentType`, the Blob's type, or is sniffed by the server. Buckets can cap the file size and the MIME types they accept.
+By default a signed-in user may only read and write files under their own folder, `${user.id}/...`; anything else is a `403`. A bucket can instead let any signed-in user (`authenticated`) or only the service key (`service`) read or write, and `public` buckets are readable by anyone with the URL. The anon key never uploads or deletes.
+
+`upload` accepts a `Blob`/`File`, `ArrayBuffer`, typed array or string. The content type comes from `contentType`, the Blob's type, or is sniffed by the server. Buckets can cap the file size and the MIME types they accept, and limit each user's uploads per minute and files kept. Going too fast returns `429` with `error.retry_after` in seconds:
+
+```ts
+const { error } = await avatars.upload(`${user.id}/avatar.png`, file)
+if (error?.status === 429) setTimeout(retry, error.retry_after! * 1000)
+```
 
 ### Public URLs and transforms
 
@@ -349,11 +391,11 @@ Rendered variants are cached on the server. `getPublicUrl` builds a URL without 
 
 ### Buckets
 
-Bucket management goes through the management API and needs a service key:
+Bucket management goes through the management API and needs a service key. `read_access` is `public`, `authenticated`, `owner` (default) or `service`; `write_access` is `owner` (default), `authenticated` or `service`. Limits (`null` restores the default, `0` removes it): `file_size_limit` 50 MB, `user_uploads_per_minute` 60, `bucket_uploads_per_minute` 1000, `max_objects_per_user` 1000, `max_bytes_per_user` none.
 
 ```ts
-await tp.storage.createBucket('avatars', { public: true, file_size_limit: 5_000_000, allowed_mime_types: ['image/*'] })
-await tp.storage.updateBucket('avatars', { public: false })
+await tp.storage.createBucket('avatars', { read_access: 'public', write_access: 'owner', file_size_limit: 5_000_000, allowed_mime_types: ['image/*'] })
+await tp.storage.updateBucket('avatars', { read_access: 'authenticated', user_uploads_per_minute: 10 })
 await tp.storage.listBuckets()
 await tp.storage.deleteBucket('avatars')
 ```

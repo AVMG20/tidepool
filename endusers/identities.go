@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,25 +26,55 @@ import (
 // the app stays valid.
 const AuthCodeTTL = 5 * time.Minute
 
-// ErrEmailNotVerified means a provider didn't vouch for the user's email
-// address, so it can neither start an account nor be linked to one.
-var ErrEmailNotVerified = errors.New("the provider did not return a verified email address")
+var (
+	// ErrEmailNotVerified means a provider didn't vouch for the user's
+	// email address, so it can't start an account.
+	ErrEmailNotVerified = errors.New("the provider did not return a verified email address")
 
-// Identity is who a provider says the user is.
+	// ErrAccountExists means an OAuth sign-in's email belongs to an account
+	// it may not join on its own: the account has a password, or the
+	// provider isn't trusted to vouch for emails. Its owner signs in the
+	// usual way and connects the provider from there (LinkIdentity).
+	ErrAccountExists = errors.New("an account with this email address already exists; sign in to it, then connect this provider from your account")
+
+	// ErrIdentityTaken means the provider account is connected to another user.
+	ErrIdentityTaken = errors.New("this provider account is already connected to another user")
+)
+
+// Identity is who a provider says the user is. TrustEmail says whether the
+// connection is trusted to vouch for email addresses, so a verified email
+// can confirm the user's and join an OAuth-only account that has it.
 type Identity struct {
 	Provider       string
 	ProviderUserID string
 	Email          string
 	EmailVerified  bool
+	TrustEmail     bool
 	Data           map[string]any
 }
 
+// confirmsEmail reports whether the identity confirms the email address.
+func (id Identity) confirmsEmail(email string) bool {
+	return id.TrustEmail && id.EmailVerified && email != "" && strings.EqualFold(strings.TrimSpace(id.Email), email)
+}
+
+// LinkedIdentity is a provider a user can sign in with.
+type LinkedIdentity struct {
+	Provider     string  `json:"provider"`
+	Email        string  `json:"email"`
+	CreatedAt    string  `json:"created_at"`
+	LastSignInAt *string `json:"last_sign_in_at"`
+}
+
 // SignInWithIdentity returns the user an identity belongs to. An identity
-// seen before signs in its user. A new one is linked to the user with the
-// same email address, but only when the provider verified that address;
-// since Tidepool never verified the address of a password sign-up, linking
-// removes that password and ends its sessions, so whoever chose it can't keep
-// using the account. Otherwise a new user is created without a password.
+// seen before signs in its user. A new one needs a verified email: with no
+// account for it, it creates one without a password. An account that has
+// the email joins the identity only when it has no password (it signs in
+// with other providers only) and the provider is trusted with emails;
+// otherwise it's ErrAccountExists. A password account never gets an
+// identity by email alone: Tidepool doesn't verify the emails of password
+// sign-ups, so whoever registered first could be anyone. Its owner signs
+// in and connects the provider with LinkIdentity.
 func SignInWithIdentity(ctx context.Context, db *tursodb.DB, id Identity) (User, error) {
 	if err := ensureIdentities(ctx, db); err != nil {
 		return User{}, err
@@ -55,8 +86,7 @@ func SignInWithIdentity(ctx context.Context, db *tursodb.DB, id Identity) (User,
 	email := strings.ToLower(strings.TrimSpace(id.Email))
 
 	for range 2 {
-		var userID string
-		err := db.SQL.QueryRowContext(ctx, `SELECT user_id FROM _tp_identities WHERE provider = ? AND provider_user_id = ?`, id.Provider, id.ProviderUserID).Scan(&userID)
+		userID, err := identityOwner(ctx, db, id)
 		if err == nil {
 			u, err := Find(ctx, db, userID)
 			if errors.Is(err, tursodb.ErrNotFound) {
@@ -66,12 +96,7 @@ func SignInWithIdentity(ctx context.Context, db *tursodb.DB, id Identity) (User,
 			if err != nil {
 				return User{}, err
 			}
-			at := now()
-			if _, err := db.SQL.ExecContext(ctx, `UPDATE _tp_identities SET email = ?, data = ?, last_sign_in_at = ? WHERE provider = ? AND provider_user_id = ?`,
-				email, string(raw), at, id.Provider, id.ProviderUserID); err != nil {
-				return User{}, err
-			}
-			return touch(ctx, db, u.ID, at)
+			return signInIdentity(ctx, db, u, id, raw)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return User{}, err
@@ -83,29 +108,157 @@ func SignInWithIdentity(ctx context.Context, db *tursodb.DB, id Identity) (User,
 		u, err := byEmail(ctx, db, email)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			if u, err = createPasswordless(ctx, db, email, raw); err != nil {
+			if u, err = createPasswordless(ctx, db, email, id, raw); err != nil {
 				return User{}, err
 			}
 		case err != nil:
 			return User{}, err
-		default:
-			if err := dropPassword(ctx, db, u.ID); err != nil {
-				return User{}, err
-			}
+		case u.HasPassword || !id.TrustEmail:
+			return User{}, ErrAccountExists
 		}
 
-		at := now()
-		_, err = db.SQL.ExecContext(ctx, `INSERT INTO _tp_identities (id, user_id, provider, provider_user_id, email, data, created_at, last_sign_in_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			uuid.NewString(), u.ID, id.Provider, id.ProviderUserID, email, string(raw), at, at)
-		if err != nil && strings.Contains(err.Error(), "UNIQUE") {
-			continue // a concurrent sign-in linked it first
-		}
-		if err != nil {
+		if err := addIdentity(ctx, db, u.ID, id, email, raw); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				continue // a concurrent sign-in linked it first
+			}
 			return User{}, err
 		}
-		return touch(ctx, db, u.ID, at)
+		return signInIdentity(ctx, db, u, id, raw)
 	}
 	return User{}, errors.New("the identity changed while signing in; try again")
+}
+
+// LinkIdentity connects a provider account to a signed-in user, whatever
+// its email, so they can sign in with it too. A user connects one account
+// per provider.
+func LinkIdentity(ctx context.Context, db *tursodb.DB, userID string, id Identity) (User, error) {
+	if err := ensureIdentities(ctx, db); err != nil {
+		return User{}, err
+	}
+	u, err := Find(ctx, db, userID)
+	if err != nil {
+		return User{}, err
+	}
+	raw, err := json.Marshal(orEmpty(id.Data))
+	if err != nil {
+		return User{}, err
+	}
+	owner, err := identityOwner(ctx, db, id)
+	switch {
+	case err == nil && owner != userID:
+		return User{}, ErrIdentityTaken
+	case err == nil:
+		return signInIdentity(ctx, db, u, id, raw)
+	case !errors.Is(err, sql.ErrNoRows):
+		return User{}, err
+	}
+	for _, linked := range u.Identities {
+		if linked.Provider == id.Provider {
+			return User{}, fmt.Errorf("%w: you already connected a %s account; disconnect it first", tursodb.ErrInvalid, id.Provider)
+		}
+	}
+	if err := addIdentity(ctx, db, u.ID, id, strings.ToLower(strings.TrimSpace(id.Email)), raw); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return User{}, ErrIdentityTaken
+		}
+		return User{}, err
+	}
+	return signInIdentity(ctx, db, u, id, raw)
+}
+
+// UnlinkIdentity disconnects a provider from the user. The user must keep
+// a way to sign in: a password or another provider.
+func UnlinkIdentity(ctx context.Context, db *tursodb.DB, userID, provider string) (User, error) {
+	if err := ensureIdentities(ctx, db); err != nil {
+		return User{}, err
+	}
+	u, err := Find(ctx, db, userID)
+	if err != nil {
+		return User{}, err
+	}
+	if !slices.ContainsFunc(u.Identities, func(l LinkedIdentity) bool { return l.Provider == provider }) {
+		return User{}, fmt.Errorf("%w: %s is not connected to this user", tursodb.ErrNotFound, provider)
+	}
+	if !u.HasPassword && len(u.Identities) == 1 {
+		return User{}, fmt.Errorf("%w: %s is the only way this user signs in; set a password or connect another provider first", tursodb.ErrInvalid, provider)
+	}
+	if _, err := db.SQL.ExecContext(ctx, `DELETE FROM _tp_identities WHERE user_id = ? AND provider = ?`, userID, provider); err != nil {
+		return User{}, err
+	}
+	return Find(ctx, db, userID)
+}
+
+func identityOwner(ctx context.Context, db *tursodb.DB, id Identity) (string, error) {
+	var userID string
+	err := db.SQL.QueryRowContext(ctx, `SELECT user_id FROM _tp_identities WHERE provider = ? AND provider_user_id = ?`, id.Provider, id.ProviderUserID).Scan(&userID)
+	return userID, err
+}
+
+func addIdentity(ctx context.Context, db *tursodb.DB, userID string, id Identity, email string, raw []byte) error {
+	at := now()
+	_, err := db.SQL.ExecContext(ctx, `INSERT INTO _tp_identities (id, user_id, provider, provider_user_id, email, data, created_at, last_sign_in_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		uuid.NewString(), userID, id.Provider, id.ProviderUserID, email, string(raw), at, at)
+	return err
+}
+
+// signInIdentity records a sign-in with an identity: its latest email and
+// profile, the user's sign-in time, their email's confirmation when the
+// provider vouches for it, and profile columns still empty.
+func signInIdentity(ctx context.Context, db *tursodb.DB, u User, id Identity, raw []byte) (User, error) {
+	at := now()
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE _tp_identities SET email = ?, data = ?, last_sign_in_at = ? WHERE provider = ? AND provider_user_id = ?`,
+		strings.ToLower(strings.TrimSpace(id.Email)), string(raw), at, id.Provider, id.ProviderUserID); err != nil {
+		return User{}, err
+	}
+	if u.EmailConfirmedAt == nil && id.confirmsEmail(u.Email) {
+		if _, err := db.SQL.ExecContext(ctx, `UPDATE _tp_users SET email_confirmed_at = ? WHERE id = ?`, at, u.ID); err != nil {
+			return User{}, err
+		}
+		if err := syncProfile(ctx, db, u.ID, map[string]any{"email_confirmed_at": at}); err != nil {
+			return User{}, err
+		}
+	}
+	fillFromProvider(ctx, db, u.ID, id.Data)
+	return touch(ctx, db, u.ID, at)
+}
+
+// withIdentities reads the users' identities.
+func withIdentities(ctx context.Context, db *tursodb.DB, users []User) error {
+	if len(users) == 0 {
+		return nil
+	}
+	if err := ensureIdentities(ctx, db); err != nil {
+		return err
+	}
+	where, args := `user_id = ?`, []any{users[0].ID}
+	if len(users) > 1 {
+		where, args = `1`, nil
+	}
+	rows, err := db.SQL.QueryContext(ctx, `SELECT user_id, provider, email, created_at, last_sign_in_at FROM _tp_identities WHERE `+where+` ORDER BY created_at`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	index := make(map[string]int, len(users))
+	for i, u := range users {
+		index[u.ID] = i
+		users[i].Identities = []LinkedIdentity{}
+	}
+	for rows.Next() {
+		var userID string
+		var l LinkedIdentity
+		var last sql.NullString
+		if err := rows.Scan(&userID, &l.Provider, &l.Email, &l.CreatedAt, &last); err != nil {
+			return err
+		}
+		if last.Valid {
+			l.LastSignInAt = &last.String
+		}
+		if i, ok := index[userID]; ok {
+			users[i].Identities = append(users[i].Identities, l)
+		}
+	}
+	return rows.Err()
 }
 
 // Providers returns the providers each user has signed in with.
@@ -197,45 +350,46 @@ func Challenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func createPasswordless(ctx context.Context, db *tursodb.DB, email string, data []byte) (User, error) {
+// createPasswordless adds a user who signs in with providers only, with
+// their profile row filled from the provider.
+func createPasswordless(ctx context.Context, db *tursodb.DB, email string, id Identity, data []byte) (User, error) {
 	if _, err := cleanEmail(email); err != nil {
 		return User{}, err
 	}
-	id := uuid.NewString()
-	_, err := db.SQL.ExecContext(ctx, `INSERT INTO _tp_users (id, email, password_hash, data, created_at) VALUES (?, ?, '', ?, ?)`, id, email, string(data), now())
+	profiles, err := profileTable(ctx, db)
+	if err != nil {
+		return User{}, err
+	}
+	u := User{ID: uuid.NewString(), Email: email, CreatedAt: now()}
+	if id.confirmsEmail(email) {
+		u.EmailConfirmedAt = &u.CreatedAt
+	}
+	err = db.Transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO _tp_users (id, email, password_hash, data, created_at, email_confirmed_at) VALUES (?, ?, '', ?, ?, ?)`,
+			u.ID, email, string(data), u.CreatedAt, u.EmailConfirmedAt)
+		if err != nil {
+			return err
+		}
+		return insertProfile(ctx, db, profiles, u, nil, "oauth")
+	})
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return byEmail(ctx, db, email)
 	}
 	if err != nil {
 		return User{}, err
 	}
-	return Find(ctx, db, id)
+	return Find(ctx, db, u.ID)
 }
 
-func dropPassword(ctx context.Context, db *tursodb.DB, userID string) error {
-	res, err := db.SQL.ExecContext(ctx, `UPDATE _tp_users SET password_hash = '' WHERE id = ? AND password_hash <> ''`, userID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		_, err = SignOutEverywhere(ctx, db, userID, "")
-	}
-	return err
-}
-
+// touch records a sign-in.
 func touch(ctx context.Context, db *tursodb.DB, userID, at string) (User, error) {
 	if _, err := db.SQL.ExecContext(ctx, `UPDATE _tp_users SET last_sign_in_at = ? WHERE id = ?`, at, userID); err != nil {
 		return User{}, err
 	}
-	return Find(ctx, db, userID)
-}
-
-func deleteIdentities(ctx context.Context, db *tursodb.DB, userID string) error {
-	if err := ensureIdentities(ctx, db); err != nil {
-		return err
+	if err := syncProfile(ctx, db, userID, map[string]any{"last_sign_in_at": at}); err != nil {
+		return User{}, err
 	}
-	_, err := db.SQL.ExecContext(ctx, `DELETE FROM _tp_identities WHERE user_id = ?`, userID)
-	return err
+	return Find(ctx, db, userID)
 }
 
 func orEmpty(data map[string]any) map[string]any {

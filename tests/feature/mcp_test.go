@@ -267,9 +267,16 @@ func TestMCPChecksTokensAndScopes(t *testing.T) {
 		t.Fatalf("want 2 projects, got %v", list)
 	}
 	account.ok("create_table", map[string]any{"project": ref, "name": "notes", "columns": []map[string]any{{"name": "body", "type": "text"}}})
-	if tables := account.ok("list_tables", map[string]any{"project": ref}).([]any); len(tables) != 1 {
+	if tables := account.ok("list_tables", map[string]any{"project": ref}).([]any); len(tables) != 2 {
 		t.Fatalf("want the new table, got %v", tables)
 	}
+	if text, failed := account.call("drop_column", map[string]any{"project": ref, "table": "users", "column": "email"}); !failed || !strings.Contains(text, "kept in sync by Tidepool Auth") {
+		t.Fatalf("system columns of users are locked, got %s", text)
+	}
+	if text, failed := account.call("delete_rows", map[string]any{"project": ref, "table": "users", "filters": []map[string]any{{"column": "email", "op": "eq", "value": "x@example.com"}}}); !failed || !strings.Contains(text, "deleted with their end user") {
+		t.Fatalf("users rows are deleted with their user, got %s", text)
+	}
+	account.ok("add_column", map[string]any{"project": ref, "table": "users", "column": map[string]any{"name": "nickname", "type": "text"}})
 	if text, failed := account.call("list_tables", map[string]any{"project": "nosuchproject"}); !failed || !strings.Contains(text, "list_projects") {
 		t.Fatalf("unknown projects should point at list_projects, got %s", text)
 	}

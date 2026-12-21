@@ -17,6 +17,7 @@ import (
 	"app/database/migrations"
 	"app/database/schema"
 	"app/database/seeders"
+	"app/endusers"
 	"app/jobs"
 	"app/listeners"
 	"app/models"
@@ -66,13 +67,15 @@ func Options() laravel.Options {
 		Jobs:      jobs.All,
 		Ticks:     ticks,
 
-		// quotas and projects build on services, so the functions runtime
-		// gets its quota check, and table renames their follow-up, here
-		// rather than in services.New.
+		// quotas, projects and endusers build on services, so the functions
+		// runtime gets its quota check, table renames their follow-up and
+		// project databases their users table here rather than in
+		// services.New.
 		Services: laravel.BuildServices(func(env *config.Env, app *laravel.App) services.Services {
 			s := services.New(env, app)
 			s.Functions.CheckStorage = quotas.CheckStorage
 			s.Turso.OnTableRename(projects.RenameTableReferences)
+			s.Turso.OnOpen(endusers.EnsureProfiles)
 			return s
 		}),
 	}

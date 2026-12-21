@@ -14,7 +14,9 @@ import {
     Rows3,
     Table2,
     TextCursorInput,
+    Sparkles,
     Trash2,
+    UsersRound,
     Zap,
 } from '@lucide/vue';
 import type { QueryBuilder } from '@tidepool/js';
@@ -32,7 +34,15 @@ import RowSheet from '@/components/table-editor/RowSheet.vue';
 import RowsGrid from '@/components/table-editor/RowsGrid.vue';
 import SortPopover from '@/components/table-editor/SortPopover.vue';
 import TableList from '@/components/table-editor/TableList.vue';
-import { isEditable, primaryKey, type FilterRule, type RowData, type SortRule } from '@/components/table-editor/editor';
+import {
+    COMMON_USER_FIELDS,
+    isEditable,
+    isUsersTable,
+    primaryKey,
+    type FilterRule,
+    type RowData,
+    type SortRule,
+} from '@/components/table-editor/editor';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -87,6 +97,13 @@ const pk = computed(() => (table.value ? primaryKey(table.value) : []));
 const editable = computed(() => !!table.value && isEditable(table.value));
 const schemaEditable = computed(() => !!table.value && table.value.type !== 'view');
 const isView = computed(() => table.value?.type === 'view');
+// The users table's rows come and go with end users, so it has no insert,
+// delete, rename or drop; its columns are edited like any other table's.
+const usersTable = computed(() => !!table.value && isUsersTable(table.value));
+const missingUserFields = computed(() =>
+    COMMON_USER_FIELDS.filter((f) => !table.value?.columns.some((c) => c.name === f.name)),
+);
+const addingFields = ref(false);
 const pageCount = computed(() => (total.value === null ? null : Math.max(1, Math.ceil(total.value / pageSize.value))));
 const from = computed(() => (rows.value.length ? pageIndex.value * pageSize.value + 1 : 0));
 
@@ -412,6 +429,30 @@ async function dropTable() {
     router.visit(`/project/${ref_.value}/editor`, { replace: true });
 }
 
+async function addCommonFields() {
+    const fields = missingUserFields.value;
+    if (!fields.length) return;
+    const ok = await confirm({
+        title: 'Add common profile fields?',
+        description: `Adds ${fields.map((f) => f.name).join(', ')} to users. role is read-only for end users and defaults to 'member'; username is unique. You can change or drop any of them later.`,
+        confirmText: `Add ${pluralize(fields.length, 'column')}`,
+    });
+    if (!ok) return;
+    addingFields.value = true;
+    const added: string[] = [];
+    for (const field of fields) {
+        const res = await api.post<Table>('/tables/users/columns', field);
+        if (res.error) {
+            toast.error(`Could not add ${field.name}`, { description: res.error.message });
+            break;
+        }
+        added.push(field.name);
+    }
+    addingFields.value = false;
+    if (added.length) toast.success(`Added ${added.join(', ')}`);
+    router.reload({ only: ['tables', 'table'] });
+}
+
 function showRow(row: RowData) {
     openRow.value = row;
     rowOpen.value = true;
@@ -481,7 +522,10 @@ function newRow() {
             <!-- Toolbar -->
             <div class="flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b bg-background px-3 py-1.5">
                 <div class="mr-1 flex min-w-0 items-center gap-2">
-                    <component :is="isView ? Eye : Table2" class="size-4 shrink-0 text-muted-foreground" />
+                    <component
+                        :is="isView ? Eye : usersTable ? UsersRound : Table2"
+                        class="size-4 shrink-0 text-muted-foreground"
+                    />
                     <h1 class="truncate font-mono text-sm font-medium">{{ table.name }}</h1>
                     <span v-if="isView" class="rounded border px-1 text-[10px] text-muted-foreground">view · read-only</span>
                     <DropdownMenu>
@@ -492,17 +536,21 @@ function newRow() {
                             <DropdownMenuItem @select="copy(table.name, 'Table name copied')"><Copy /> Copy name</DropdownMenuItem>
                             <DropdownMenuItem @select="definitionOpen = true"><Code2 /> View definition</DropdownMenuItem>
                             <DropdownMenuItem as-child>
-                                <Link :href="`/project/${ref_}/docs/table-${encodeURIComponent(table.name)}`"><BookOpen /> API docs</Link>
+                                <Link :href="`/project/${ref_}/docs/table-${encodeURIComponent(table.name)}`"><BookOpen /> API reference</Link>
                             </DropdownMenuItem>
                             <template v-if="schemaEditable">
                                 <DropdownMenuSeparator />
-                                <DropdownMenuItem @select="renameTableOpen = true"><TextCursorInput /> Rename table</DropdownMenuItem>
+                                <DropdownMenuItem v-if="!usersTable" @select="renameTableOpen = true">
+                                    <TextCursorInput /> Rename table
+                                </DropdownMenuItem>
                                 <DropdownMenuItem @select="addColumn"><Plus /> Add column</DropdownMenuItem>
                             </template>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem class="text-destructive focus:text-destructive" @select="dropTable">
-                                <Trash2 /> Drop {{ isView ? 'view' : 'table' }}
-                            </DropdownMenuItem>
+                            <template v-if="!usersTable">
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem class="text-destructive focus:text-destructive" @select="dropTable">
+                                    <Trash2 /> Drop {{ isView ? 'view' : 'table' }}
+                                </DropdownMenuItem>
+                            </template>
                         </DropdownMenuContent>
                     </DropdownMenu>
                 </div>
@@ -537,12 +585,33 @@ function newRow() {
                 <SortPopover v-model="sorts" :columns="table.columns" />
                 <template v-if="editable">
                     <div class="h-5 w-px bg-border" />
-                    <Button size="sm" @click="newRow"><Plus /> Insert row</Button>
-                    <Button v-if="schemaEditable" variant="outline" size="sm" @click="addColumn"><Plus /> Column</Button>
+                    <Button v-if="!usersTable" size="sm" @click="newRow"><Plus /> Insert row</Button>
+                    <Button
+                        v-if="schemaEditable"
+                        :variant="usersTable ? 'default' : 'outline'"
+                        size="sm"
+                        @click="addColumn"
+                    >
+                        <Plus /> Column
+                    </Button>
+                    <Button
+                        v-if="usersTable && missingUserFields.length"
+                        variant="outline"
+                        size="sm"
+                        :disabled="addingFields"
+                        @click="addCommonFields"
+                    >
+                        <Sparkles /> Add common fields
+                    </Button>
                 </template>
                 </template>
                 <div v-if="view === 'data'" class="ml-auto flex items-center gap-1.5">
-                    <Button v-if="selectedRows.length" variant="destructive" size="sm" @click="deleteRows(selectedRows)">
+                    <Button
+                        v-if="selectedRows.length && !usersTable"
+                        variant="destructive"
+                        size="sm"
+                        @click="deleteRows(selectedRows)"
+                    >
                         <Trash2 /> Delete {{ pluralize(selectedRows.length, 'row') }}
                     </Button>
                     <Tooltip>
@@ -563,6 +632,13 @@ function newRow() {
             />
 
             <template v-else>
+            <p v-if="usersTable" class="shrink-0 border-b bg-info/10 px-3 py-1.5 text-xs text-muted-foreground">
+                <span class="font-medium text-foreground">One row per end user.</span>
+                Add columns for profile fields: sign-up data, <code class="font-mono">getUser</code> and
+                <code class="font-mono">updateUser</code> use them. Columns with a lock are kept in sync by Auth. End
+                users read and update only their own row; rows are added on sign-up and deleted with the user on the
+                <Link :href="`/project/${ref_}/auth`" class="text-brand-text hover:underline">Auth page</Link>.
+            </p>
             <p v-if="!editable && !isView" class="shrink-0 border-b bg-warning/10 px-3 py-1.5 text-xs text-warning">
                 This table has no primary key, so rows can't be edited here. Use the SQL editor, or recreate it with a primary key.
             </p>
@@ -603,6 +679,17 @@ function newRow() {
                             compact
                         >
                             <Button variant="outline" size="sm" @click="filters = []">Clear filters</Button>
+                        </EmptyState>
+                        <EmptyState
+                            v-else-if="usersTable"
+                            :icon="UsersRound"
+                            title="No users yet"
+                            description="A row appears here when someone signs up, or when you add a user on the Auth page."
+                            compact
+                        >
+                            <Button variant="outline" size="sm" as-child>
+                                <Link :href="`/project/${ref_}/auth`">Open Auth</Link>
+                            </Button>
                         </EmptyState>
                         <EmptyState
                             v-else

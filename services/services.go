@@ -53,10 +53,14 @@ func New(env *config.Env, app *laravel.App) Services {
 	runtime.AppKey = env.String("APP_KEY", "")
 	turso.OnWrite(runtime.Write)
 	turso.OnRead(runtime.Read)
+	store := objects.NewStore(storage, int64(env.Int("TIDEPOOL_IMAGE_CACHE_BYTES", 1<<30)))
+	store.MaxUpload = int64(env.Int("TIDEPOOL_MAX_UPLOAD_BYTES", objects.DefaultMaxUploadBytes))
+	store.BeforeUpload = runtime.BeforeUpload
+	store.Changed = runtime.StorageChanged
 
 	return Services{
 		Turso:     turso,
-		Objects:   objects.NewStore(storage, int64(env.Int("TIDEPOOL_IMAGE_CACHE_BYTES", 1<<30))),
+		Objects:   store,
 		Backups:   backups.NewStore(filepath.Join(storage, "backups"), turso),
 		Admins:    env.List("TIDEPOOL_ADMIN_EMAILS"),
 		Quota:     NewQuota(int64(env.Int("TIDEPOOL_DEFAULT_QUOTA_BYTES", 5<<30)), env.Int("TIDEPOOL_DEFAULT_MAX_PROJECTS", 100)),

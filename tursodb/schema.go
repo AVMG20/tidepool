@@ -29,6 +29,7 @@ type Column struct {
 	Owner      bool       `json:"owner"`     // the end user a row belongs to: set on client inserts, scopes client reads and writes
 	Rules      []string   `json:"rules"`     // validation rules for every data-plane write, see Rules
 	Auto       Auto       `json:"auto"`      // created or updated: set by Tidepool, see Auto
+	System     bool       `json:"system"`    // kept in sync by Tidepool Auth: locked, see HasSystemColumns
 }
 
 type Reference struct {
@@ -253,6 +254,10 @@ type ColumnDef struct {
 	ReadOnly   bool       `json:"read_only,omitempty"`
 	Owner      bool       `json:"owner,omitempty"`
 	Rules      []string   `json:"rules,omitempty"`
+
+	// System marks a column Tidepool Auth keeps in sync. Only Tidepool
+	// itself creates them, so it never comes from JSON.
+	System bool `json:"-"`
 }
 
 // UnmarshalJSON also takes a number or a boolean as the default, the way
@@ -356,6 +361,9 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 func (d *DB) DropTable(ctx context.Context, name string) error {
 	t, err := d.Table(ctx, name)
 	if err != nil {
+		return err
+	}
+	if err := lockedTable(t, "dropped"); err != nil {
 		return err
 	}
 	kind := "TABLE"
@@ -463,7 +471,11 @@ func (d *DB) RenameTable(ctx context.Context, from, to string) error {
 	if err := checkIdent("table", to); err != nil {
 		return err
 	}
-	if _, err := d.Table(ctx, from); err != nil {
+	t, err := d.Table(ctx, from)
+	if err != nil {
+		return err
+	}
+	if err := lockedTable(t, "renamed"); err != nil {
 		return err
 	}
 	if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(from)+" RENAME TO "+quote(to)); err != nil {
@@ -483,6 +495,9 @@ func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table
 		return nil, err
 	}
 	col = automatic(col, "")
+	if err := reservedColumn(t, col); err != nil {
+		return nil, err
+	}
 	if err := checkOwner(table, append(t.defs(), col)); err != nil {
 		return nil, err
 	}
@@ -523,6 +538,12 @@ func (d *DB) RenameColumn(ctx context.Context, table, from, to string) (*Table, 
 	if t.Column(from) == nil {
 		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, from, table)
 	}
+	if err := lockedColumn(t, t.Column(from), "renamed"); err != nil {
+		return nil, err
+	}
+	if err := reservedColumn(t, ColumnDef{Name: to}); err != nil {
+		return nil, err
+	}
 	if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+quote(table)+" RENAME COLUMN "+quote(from)+" TO "+quote(to)); err != nil {
 		return nil, err
 	}
@@ -541,6 +562,9 @@ func (d *DB) DropColumn(ctx context.Context, table, name string) (*Table, error)
 	c := t.Column(name)
 	if c == nil {
 		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, name, table)
+	}
+	if err := lockedColumn(t, c, "dropped"); err != nil {
+		return nil, err
 	}
 	if c.PrimaryKey || c.Unique || inIndex(t, name) {
 		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
@@ -575,8 +599,21 @@ func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef)
 	if current == nil {
 		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, name, table)
 	}
+	if err := lockedColumn(t, current, "changed"); err != nil {
+		return nil, err
+	}
 	if col.Name == "" {
 		col.Name = name
+	}
+	if col.Name != name {
+		if err := reservedColumn(t, ColumnDef{Name: col.Name}); err != nil {
+			return nil, err
+		}
+	}
+	if col.Owner && !current.Owner {
+		if err := reservedColumn(t, ColumnDef{Name: col.Name, Owner: true}); err != nil {
+			return nil, err
+		}
 	}
 	col = automatic(col, current.Auto)
 	others := slices.DeleteFunc(t.defs(), func(def ColumnDef) bool { return def.Name == name })
@@ -782,7 +819,7 @@ func rowsDontFit(table, tmp string, err error) error {
 // Def is the column's definition as it stands, to change some of its fields
 // with AlterColumn.
 func (c Column) Def() ColumnDef {
-	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References, Hidden: c.Hidden, ReadOnly: c.ReadOnly, Owner: c.Owner, Rules: c.Rules}
+	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References, Hidden: c.Hidden, ReadOnly: c.ReadOnly, Owner: c.Owner, Rules: c.Rules, System: c.System}
 	if c.Default != nil {
 		// SQLite reports the default as written in the CREATE statement:
 		// literals and parenthesized expressions round-trip as they are.
