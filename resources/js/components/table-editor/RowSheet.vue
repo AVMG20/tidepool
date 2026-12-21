@@ -48,6 +48,7 @@ watch(
 
 function placeholder(c: Column) {
     if (!isInsert.value) return undefined;
+    if (c.auto) return 'Set automatically';
     if (c.primary_key && c.kind === 'integer' && c.default === null) return 'Generated automatically';
     const d = friendlyDefault(c.default);
     return d !== null ? `Default: ${d}` : c.not_null ? 'Required' : 'NULL';
@@ -168,7 +169,7 @@ const restFilter = computed(() =>
                                     <span v-if="c.references" class="font-mono text-[10px] text-muted-foreground">→ {{ c.references.table }}.{{ c.references.column }}</span>
                                     <span v-if="c.not_null && !c.primary_key" class="text-[10px] text-muted-foreground">required</span>
                                     <button
-                                        v-if="!readonly && !c.not_null && values[c.name] !== null"
+                                        v-if="!readonly && !c.auto && !c.not_null && values[c.name] !== null"
                                         type="button"
                                         class="ml-auto text-[11px] text-muted-foreground hover:text-foreground"
                                         @click="setValue(c, null)"
@@ -181,11 +182,14 @@ const restFilter = computed(() =>
                                     :id="`row-${c.name}`"
                                     :model-value="values[c.name] ?? null"
                                     :column="c"
-                                    :disabled="readonly"
+                                    :disabled="readonly || !!c.auto"
                                     :placeholder="placeholder(c)"
                                     @update:model-value="setValue(c, $event)"
                                 />
                                 <p v-if="errors[c.name]" class="text-xs text-destructive" role="alert">{{ errors[c.name] }}</p>
+                                <p v-else-if="c.auto" class="text-[11px] text-subtle-foreground">
+                                    {{ c.auto === 'updated' ? 'Set automatically on insert and on every update.' : 'Set automatically on insert.' }}
+                                </p>
                                 <p v-else-if="c.rules?.length && !readonly" class="truncate font-mono text-[11px] text-subtle-foreground" :title="c.rules.join(' · ')">
                                     {{ c.rules.join(' · ') }}
                                 </p>

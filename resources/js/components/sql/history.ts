@@ -7,6 +7,8 @@ export interface HistoryEntry {
     durationMs: number;
     ok: boolean;
     statements: number;
+    /** Statements that ran before a failure (only set when ok is false). */
+    succeeded?: number;
     rows?: number;
     error?: string;
 }

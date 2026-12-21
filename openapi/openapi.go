@@ -227,6 +227,12 @@ func rowSchema(t tursodb.Table, insert bool) object {
 		}
 		s := columnSchema(c)
 		constrain(s, c)
+		switch c.Auto {
+		case tursodb.AutoCreated:
+			s["description"] = s["description"].(string) + ", set when the row is created"
+		case tursodb.AutoUpdated:
+			s["description"] = s["description"].(string) + ", set when the row is created and on every update"
+		}
 		if c.ReadOnly {
 			s["readOnly"] = true
 			s["description"] = s["description"].(string) + ", read-only (set by hooks or the service role)"

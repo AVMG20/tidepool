@@ -53,7 +53,8 @@ export function isEditable(table: Table): boolean {
 }
 
 /** Turns a column's stored SQL default into the friendly form the API accepts. */
-export function friendlyDefault(value: string | null | undefined): string | null {
+export function friendlyDefault(value: string | null | undefined, auto?: Column['auto']): string | null {
+    if (auto) return `${auto}()`;
     if (value === null || value === undefined) return null;
     const v = value.trim().replace(/^\((.*)\)$/s, '$1').trim();
     if (/strftime\(.*'now'\)/i.test(v) || /^current_timestamp$/i.test(v) || /date\('now'\)/i.test(v)) return 'now()';
@@ -64,7 +65,7 @@ export function friendlyDefault(value: string | null | undefined): string | null
 
 /** Columns that the database fills in when an insert leaves them out. */
 export function isAutoFilled(c: Column): boolean {
-    return c.default !== null || (c.primary_key && c.kind === 'integer');
+    return !!c.auto || c.default !== null || (c.primary_key && c.kind === 'integer');
 }
 
 /** Converts what the user typed into the JSON value the REST API expects. Throws with a message on bad input. */
@@ -151,22 +152,24 @@ export function toDef(c: Column): ColumnDef {
         type: c.kind,
         dimensions: c.kind === 'vector' ? c.dimensions : undefined,
         not_null: c.not_null,
-        default: friendlyDefault(c.default),
+        default: friendlyDefault(c.default, c.auto),
         primary_key: c.primary_key,
         unique: c.unique,
         references: c.references,
     };
 }
 
-export const DEFAULT_PRESETS: { label: string; value: string; kinds?: Kind[] }[] = [
-    { label: 'now()', value: 'now()', kinds: ['datetime', 'date', 'text'] },
+export const DEFAULT_PRESETS: { label: string; value: string; kinds?: Kind[]; hint?: string }[] = [
+    { label: 'NULL', value: 'null' },
+    { label: 'now()', value: 'now()', kinds: ['datetime', 'date', 'text'], hint: 'The time of the insert, unless the client sends a value.' },
+    { label: 'created()', value: 'created()', kinds: ['datetime', 'date'], hint: 'Set on insert. Clients cannot change it.' },
+    { label: 'updated()', value: 'updated()', kinds: ['datetime', 'date'], hint: 'Set on insert and on every update. Clients cannot change it.' },
     { label: 'uuid()', value: 'uuid()', kinds: ['uuid', 'text'] },
     { label: 'true', value: 'true', kinds: ['boolean'] },
     { label: 'false', value: 'false', kinds: ['boolean'] },
     { label: '0', value: '0', kinds: ['integer', 'real', 'numeric'] },
     { label: "'{}'", value: '{}', kinds: ['json'] },
     { label: "'[]'", value: '[]', kinds: ['json'] },
-    { label: 'NULL', value: 'null' },
 ];
 
 export const ON_DELETE = ['NO ACTION', 'CASCADE', 'SET NULL', 'RESTRICT', 'SET DEFAULT'];

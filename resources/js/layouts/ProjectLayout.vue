@@ -54,7 +54,7 @@ useStatusToast();
             </div>
             <template v-for="(group, g) in projectNav" :key="g">
                 <div v-if="g > 0" class="my-1 h-px w-6 bg-border" />
-                <Tooltip v-for="item in group" :key="item.key">
+                <Tooltip v-for="item in group" :key="item.key" :delay-duration="0">
                     <TooltipTrigger as-child>
                         <Link
                             :href="href(item.path)"

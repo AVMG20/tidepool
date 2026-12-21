@@ -339,7 +339,7 @@
     @apply pointer-events-none absolute top-2 right-16 font-mono text-[10px] tracking-wider text-subtle-foreground uppercase;
 }
 .prose-tp .code-block .code-copy {
-    @apply absolute top-1.5 right-1.5 cursor-pointer rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100;
+    @apply absolute top-1.5 right-1.5 cursor-pointer rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-muted-foreground opacity-60 transition-opacity hover:text-foreground hover:opacity-100 focus-visible:opacity-100;
 }
 .prose-tp .code-block:hover .code-copy {
     @apply opacity-100;

@@ -49,7 +49,7 @@ const groups: { label: string; items: DocLink[] }[] = [
     },
     {
         label: 'Operate',
-        items: [{ slug: 'self-hosting', title: 'Admin & self-hosting' }],
+        items: [{ slug: 'self-hosting', title: 'Self-hosting' }],
     },
 ];
 
@@ -204,7 +204,7 @@ function scrollToHeading(id: string) {
                         <nav
                             v-if="outline.length"
                             aria-label="Table of contents"
-                            class="mt-8 rounded-lg border bg-card/60 px-5 py-4"
+                            class="mt-8 rounded-lg border bg-card/60 px-5 py-4 xl:hidden"
                         >
                             <ul class="columns-1 gap-x-10 text-sm sm:columns-2">
                                 <li v-for="group in outline" :key="group.entry.id" class="break-inside-avoid py-1">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { ChevronRight, Eye, EyeOff, Zap, Fingerprint, Lock, KeyRound, Link2, ListTree, MoreHorizontal, Plus, ShieldCheck, Table2, Trash2 } from '@lucide/vue';
+import { ChevronRight, Eye, EyeOff, Zap, Fingerprint, Lock, KeyRound, Link2, ListTree, MoreHorizontal, Plus, ShieldCheck, Clock, Table2, Trash2 } from '@lucide/vue';
 import { ref } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import TypeBadge from '@/components/TypeBadge.vue';
@@ -91,6 +91,12 @@ const showSql = ref(false);
                         class="inline-flex items-center gap-0.5 rounded border px-1 text-[10px] text-muted-foreground"
                         title="Read-only for clients: only hooks and the service role can set it"
                         ><Lock class="size-2.5" /> read-only</span
+                    >
+                    <span
+                        v-if="c.auto"
+                        class="inline-flex items-center gap-0.5 rounded border px-1 text-[10px] text-muted-foreground"
+                        :title="c.auto === 'updated' ? 'Set on insert and on every update' : 'Set on insert'"
+                        ><Clock class="size-2.5" /> {{ c.auto === 'updated' ? 'auto-updated' : 'auto-created' }}</span
                     >
                     <Tooltip v-if="c.rules?.length">
                         <TooltipTrigger as-child>

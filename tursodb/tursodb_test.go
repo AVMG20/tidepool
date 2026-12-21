@@ -29,7 +29,7 @@ func TestDataPlane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(posts.Columns) != 6 || posts.Column("embedding").Dimensions != 3 {
+	if len(posts.Columns) != 7 || posts.Column("embedding").Dimensions != 3 {
 		t.Fatalf("unexpected columns: %+v", posts.Columns)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Actor is who makes a request: the service role (full access), anon (public
@@ -228,8 +229,12 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 
 		var names, marks []string
 		var args []any
+		now := time.Now().UTC()
 		for _, c := range t.Columns {
 			v, ok := w.New[c.Name]
+			if !ok && c.Auto != "" {
+				v, ok = stamp(c.Kind, now), true
+			}
 			if !ok {
 				continue
 			}
@@ -320,7 +325,7 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 			return nil, invalid
 		}
 
-		var sets []string
+		sets := touched(t, w.New, values, actor)
 		var args []any
 		for _, c := range t.Columns {
 			v, ok := w.New[c.Name]

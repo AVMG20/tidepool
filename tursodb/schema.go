@@ -23,6 +23,7 @@ type Column struct {
 	Hidden     bool       `json:"hidden"`    // never shown to clients
 	ReadOnly   bool       `json:"read_only"` // clients can't set it; hooks and the service role can
 	Rules      []string   `json:"rules"`     // validation rules for every data-plane write, see Rules
+	Auto       Auto       `json:"auto"`      // created or updated: set by Tidepool, see Auto
 }
 
 type Reference struct {
@@ -268,8 +269,15 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 		cols = append([]ColumnDef{{Name: "id", Type: KindInteger, PrimaryKey: true}}, cols...)
 	}
 	if def.Timestamps && !hasColumn(cols, "created_at") {
-		now := "now()"
-		cols = append(cols, ColumnDef{Name: "created_at", Type: KindDatetime, NotNull: true, Default: &now})
+		created := "created()"
+		cols = append(cols, ColumnDef{Name: "created_at", Type: KindDatetime, NotNull: true, Default: &created})
+	}
+	if def.Timestamps && !hasColumn(cols, "updated_at") {
+		updated := "updated()"
+		cols = append(cols, ColumnDef{Name: "updated_at", Type: KindDatetime, NotNull: true, Default: &updated})
+	}
+	for i := range cols {
+		cols[i] = automatic(cols[i], "")
 	}
 
 	ddl, err := createSQL(def.Name, cols)
@@ -327,7 +335,9 @@ func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table
 	if _, err := d.Table(ctx, table); err != nil {
 		return nil, err
 	}
-	if col.PrimaryKey || col.Unique {
+	col = automatic(col, "")
+	// SQLite can only add a column with a constant default in place.
+	if col.PrimaryKey || col.Unique || (col.Default != nil && strings.HasPrefix(DefaultSQL(col.Type, *col.Default), "(")) {
 		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
 			return append(defs, col)
 		}); err != nil {
@@ -408,12 +418,14 @@ func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef)
 	if err != nil {
 		return nil, err
 	}
-	if t.Column(name) == nil {
+	current := t.Column(name)
+	if current == nil {
 		return nil, fmt.Errorf("%w: column %q does not exist on %s", ErrNotFound, name, table)
 	}
 	if col.Name == "" {
 		col.Name = name
 	}
+	col = automatic(col, current.Auto)
 	// Renaming first lets SQLite rewrite the indexes and foreign keys that
 	// mention the column, which the rebuild then recreates as they are.
 	if col.Name != name {
@@ -585,6 +597,10 @@ func (c Column) Def() ColumnDef {
 		raw := "(" + *c.Default + ")"
 		def.Default = &raw
 	}
+	if c.Auto != "" {
+		raw := string(c.Auto) + "()"
+		def.Default = &raw
+	}
 	return def
 }
 
@@ -629,6 +645,9 @@ func columnSQL(c ColumnDef) (string, error) {
 	}
 	if err := CheckRules(c.Rules); err != nil {
 		return "", err
+	}
+	if c.auto() != "" && c.Type != KindDatetime && c.Type != KindDate {
+		return "", fmt.Errorf("%w: column %s: created() and updated() are for datetime and date columns", ErrInvalid, c.Name)
 	}
 	typ, err := DeclaredType(c.Type, c.Dimensions)
 	if err != nil {
@@ -676,7 +695,7 @@ func columnSQL(c ColumnDef) (string, error) {
 func DefaultSQL(kind Kind, v string) string {
 	t := strings.TrimSpace(v)
 	switch strings.ToLower(t) {
-	case "now()", "current_timestamp":
+	case "now()", "current_timestamp", "created()", "updated()":
 		if kind == KindDate {
 			return "(date('now'))"
 		}

@@ -4,6 +4,12 @@ export interface ConnectInfo {
     url: string;
     ref: string;
     anonKey: string;
+    /** A real table to use in examples; without one, examples show a placeholder. */
+    table?: string | null;
+}
+
+function from(info: ConnectInfo): string {
+    return info.table ? `'${info.table}'` : `'your_table' /* replace with one of your tables */`;
 }
 
 export const npmInstall = 'npm install @tidepool/js';
@@ -14,7 +20,8 @@ TIDEPOOL_REF=${ref}
 TIDEPOOL_ANON_KEY=${anonKey || 'tp_anon_...'}`;
 }
 
-export function jsClient({ url, ref, anonKey }: ConnectInfo): string {
+export function jsClient(info: ConnectInfo): string {
+    const { url, ref, anonKey } = info;
     return `import { createClient } from '@tidepool/js'
 
 const tp = createClient(
@@ -23,20 +30,21 @@ const tp = createClient(
   '${anonKey || 'tp_anon_...'}'
 )
 
-const { data, error } = await tp.from('todos').select('*').limit(10)`;
+const { data, error } = await tp.from(${from(info)}).select('*').limit(10)`;
 }
 
-export function esmImport({ url, ref, anonKey }: ConnectInfo): string {
+export function esmImport(info: ConnectInfo): string {
+    const { url, ref, anonKey } = info;
     return `<script type="module">
   import { createClient } from '${url}/sdk/tidepool.js'
 
   const tp = createClient('${url}', '${ref}', '${anonKey || 'tp_anon_...'}')
-  const { data } = await tp.from('todos').select('*')
+  const { data } = await tp.from(${from(info)}).select('*')
   console.log(data)
 </script>`;
 }
 
-export function curlSelect({ url, ref, anonKey }: ConnectInfo, table = 'todos'): string {
+export function curlSelect({ url, ref, anonKey, table: own }: ConnectInfo, table = own ?? '<table>'): string {
     return `curl '${url}/rest/v1/${ref}/${table}?select=*&limit=10' \\
   -H "Authorization: Bearer ${anonKey || 'tp_anon_...'}"`;
 }

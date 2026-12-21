@@ -58,7 +58,7 @@ export const tidepoolTheme = EditorView.theme({
         textDecoration: 'underline wavy var(--destructive)',
         textUnderlineOffset: '3px',
     },
-    '.cm-placeholder': { color: 'var(--subtle-foreground)' },
+    '.cm-placeholder': { color: 'var(--subtle-foreground)', fontStyle: 'italic' },
 });
 
 const highlightStyle = HighlightStyle.define([

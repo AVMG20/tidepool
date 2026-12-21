@@ -11,6 +11,7 @@ import {
     Loader2,
     Lock,
     ShieldCheck,
+    Clock,
     LockOpen,
     Maximize2,
     Pencil,
@@ -125,7 +126,7 @@ function focusCell(r: number, c: number) {
 function startEdit(r: number, c: number, initial?: string) {
     const col = props.columns[c];
     const row = props.rows[r];
-    if (!props.editable || !col || !row) return;
+    if (!props.editable || !col || !row || col.auto) return;
     if (col.kind === 'boolean') return toggleBool(r, c);
     if (col.kind === 'blob') return;
     active.value = { r, c };
@@ -192,7 +193,7 @@ function toggleBool(r: number, c: number) {
 function setNull(r: number, c: number) {
     const col = props.columns[c]!;
     const row = props.rows[r]!;
-    if (!props.editable || col.not_null || row[col.name] === null) return;
+    if (!props.editable || col.auto || col.not_null || row[col.name] === null) return;
     emit('save', row, col, null, () => undefined);
 }
 
@@ -311,6 +312,14 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                         <span class="flex shrink-0 text-muted-foreground"><Lock class="size-3" aria-label="Read-only for clients" /></span>
                                     </TooltipTrigger>
                                     <TooltipContent>Read-only for clients: only hooks and the service role can set it</TooltipContent>
+                                </Tooltip>
+                                <Tooltip v-if="col.auto">
+                                    <TooltipTrigger as-child>
+                                        <span class="flex shrink-0 text-muted-foreground"><Clock class="size-3" :aria-label="col.auto === 'updated' ? 'Auto-updated' : 'Set on insert'" /></span>
+                                    </TooltipTrigger>
+                                    <TooltipContent>
+                                        {{ col.auto === 'updated' ? 'Auto-updated: set on insert and on every update' : 'Set automatically on insert' }}
+                                    </TooltipContent>
                                 </Tooltip>
                                 <Tooltip v-if="col.rules?.length">
                                     <TooltipTrigger as-child>

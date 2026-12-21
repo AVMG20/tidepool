@@ -77,6 +77,7 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("- `GET /rest/v1/%s/{table}/nearest?column=embedding&vector=[...]&k=10&metric=cosine`: vector search, rows get `_distance`.", ref)
 	w("- Errors: `{\"error\": {\"code\", \"message\"}}`. A hook that rejects a write returns its own status and message.")
 	w("- Column access: clients (the anon key and end users) never see `hidden` columns and get 400 when they select, filter or order on one; they can't set `read_only` columns (400 `read_only_column`), which before hooks and the service role fill in instead.")
+	w("- Timestamps: a datetime column with default `created()` is set on insert; one with `updated()` is set on insert and refreshed on every REST, MCP or function update (not by raw SQL). Clients can't set either. `timestamps: true` on a new table adds `created_at` and `updated_at`.")
 	w("- Validation: columns may carry Laravel-style rules (`required`, `max:120`, `email`, `in:a,b`, `unique`, `exists:table,column`, ...), checked on every insert and update after before hooks. A failing write answers 422 `{\"error\": {\"code\": \"validation_failed\", \"message\", \"fields\": {\"title\": [\"The title field is required.\"]}, \"row\"?}}` (`row` is the index in a bulk insert).")
 	w("")
 
@@ -184,7 +185,12 @@ func notes(c tursodb.Column) string {
 	if c.Unique {
 		n = append(n, "unique")
 	}
-	if c.Default != nil {
+	switch {
+	case c.Auto == tursodb.AutoCreated:
+		n = append(n, "set on insert")
+	case c.Auto == tursodb.AutoUpdated:
+		n = append(n, "set on insert and every update")
+	case c.Default != nil:
 		n = append(n, "default "+*c.Default)
 	}
 	if c.References != nil {

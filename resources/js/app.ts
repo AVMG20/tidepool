@@ -16,7 +16,7 @@ void createInertiaApp({
     setup({ el, App, props, plugin }) {
         createApp({
             render: () =>
-                h(TooltipProvider, { delayDuration: 250 }, () =>
+                h(TooltipProvider, { delayDuration: 150 }, () =>
                     h(Fragment, [
                         h(App, props),
                         h(Toaster, { theme: theme.value, position: 'bottom-right', closeButton: true }),

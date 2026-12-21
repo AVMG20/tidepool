@@ -1,0 +1,101 @@
+package tursodb
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestTimestampsAreSetAndRefreshed(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(t.TempDir())
+	defer m.Close()
+	db, err := m.Create(ctx, "stamps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	posts, err := db.CreateTable(ctx, TableDef{Name: "posts", Timestamps: true, Columns: []ColumnDef{{Name: "title", Type: KindText}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, updated := posts.Column("created_at"), posts.Column("updated_at")
+	if created == nil || updated == nil || created.Auto != AutoCreated || updated.Auto != AutoUpdated || !updated.ReadOnly || !updated.NotNull {
+		t.Fatalf("timestamps should add created_at and updated_at: %+v", posts.Columns)
+	}
+	if _, err := db.CreateTable(ctx, TableDef{Name: "comments", Columns: []ColumnDef{{Name: "post_id", Type: KindInteger}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	service := Actor{Role: "service"}
+	rows, err := db.Insert(ctx, "posts", []map[string]any{{"title": "Hello"}}, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := rows[0]
+	if first["created_at"] == nil || first["created_at"] != first["updated_at"] {
+		t.Fatalf("both timestamps should be set on insert: %v", first)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	rows, err = db.Update(ctx, "posts", []Filter{{Column: "id", Op: "eq", Value: 1}}, map[string]any{"title": "Edited"}, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[0]["created_at"] != first["created_at"] || rows[0]["updated_at"].(string) <= first["updated_at"].(string) {
+		t.Fatalf("an update should bump updated_at only: before %v, after %v", first, rows[0])
+	}
+
+	client := Actor{Role: "authenticated"}
+	var readOnly *ReadOnlyError
+	if _, err := db.Update(ctx, "posts", []Filter{{Column: "id", Op: "eq", Value: 1}}, map[string]any{"updated_at": "2000-01-01T00:00:00Z"}, client); !errors.As(err, &readOnly) {
+		t.Fatalf("a client must not set updated_at, got %v", err)
+	}
+	rows, err = db.Update(ctx, "posts", []Filter{{Column: "id", Op: "eq", Value: 1}}, map[string]any{"updated_at": "2000-01-01T00:00:00Z"}, service)
+	if err != nil || rows[0]["updated_at"] != "2000-01-01T00:00:00Z" {
+		t.Fatalf("the service role may set updated_at explicitly: %v %v", rows, err)
+	}
+
+	def := updated.Def()
+	def.Name = "modified"
+	if _, err := db.AlterColumn(ctx, "posts", "updated_at", def); err != nil {
+		t.Fatal(err)
+	}
+	posts, err = db.RenameColumn(ctx, "posts", "modified", "edited_at")
+	if err != nil || posts.Column("edited_at").Auto != AutoUpdated || !posts.Column("edited_at").ReadOnly {
+		t.Fatalf("a renamed updated() column should keep refreshing: %v %+v", err, posts)
+	}
+
+	m.OnWrite(func(ctx context.Context, w *Write) error {
+		if w.Table.Name == "comments" && w.Phase == "after" && w.Op == "insert" {
+			_, err := db.Update(ctx, "posts", []Filter{{Column: "id", Op: "eq", Value: w.New["post_id"]}}, map[string]any{}, w.Actor)
+			return err
+		}
+		return nil
+	})
+	if _, err := db.Insert(ctx, "comments", []map[string]any{{"post_id": 1}}, client); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := db.Select(ctx, "posts", Query{})
+	if err != nil || got[0]["edited_at"] == "2000-01-01T00:00:00Z" {
+		t.Fatalf("a hook's nested update should bump the timestamp: %v %v", got, err)
+	}
+
+	stamps, err := db.AddColumn(ctx, "posts", ColumnDef{Name: "published_at", Type: KindDatetime, Default: ptr("created()")})
+	if err != nil || stamps.Column("published_at").Auto != AutoCreated {
+		t.Fatalf("an existing table should take a created() column: %v", err)
+	}
+	if rows, _, _ := db.Select(ctx, "posts", Query{}); rows[0]["published_at"] == nil {
+		t.Fatal("existing rows should get the time the column was added")
+	}
+	if _, err := db.AddColumn(ctx, "posts", ColumnDef{Name: "n", Type: KindInteger, Default: ptr("updated()")}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("updated() needs a datetime column, got %v", err)
+	}
+	posts, err = db.SetColumnAccess(ctx, "posts", "edited_at", nil, new(bool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts, _ = db.AlterColumn(ctx, "posts", "edited_at", posts.Column("edited_at").Def()); posts.Column("edited_at").ReadOnly {
+		t.Fatal("turning read_only off on an automatic column should stick")
+	}
+}

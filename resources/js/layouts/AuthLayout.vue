@@ -11,8 +11,8 @@ defineProps<{ title: string; description?: string }>();
 useStatusToast();
 
 const sample = `const { data } = await tp
-  .from('documents')
-  .nearest('embedding', queryVector, { k: 5 })`;
+  .from('docs')
+  .nearest('embedding', vec, { k: 5 })`;
 </script>
 
 <template>
@@ -49,7 +49,7 @@ const sample = `const { data } = await tp
                         <Check class="size-4 text-brand-text" /> {{ item }}
                     </li>
                 </ul>
-                <CodeBlock :code="sample" language="typescript" title="search.ts" />
+                <CodeBlock :code="sample" language="typescript" title="search.ts" wrap />
             </div>
         </aside>
     </div>

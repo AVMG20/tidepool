@@ -10,6 +10,7 @@ import {
     Table2,
     Trash2,
     XCircle,
+    CircleAlert,
 } from '@lucide/vue';
 import { computed, nextTick, ref } from 'vue';
 import TypeBadge from '@/components/TypeBadge.vue';
@@ -243,13 +244,19 @@ function firstLine(sql: string) {
                             :title="h.error ?? h.sql"
                             @click="emit('history', h)"
                         >
-                            <XCircle v-if="!h.ok" class="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                            <CircleAlert
+                                v-if="!h.ok && (h.succeeded ?? 0) > 0"
+                                class="mt-0.5 size-3.5 shrink-0 text-warning"
+                                :aria-label="`${h.succeeded} of ${h.statements} statements ran`"
+                            />
+                            <XCircle v-else-if="!h.ok" class="mt-0.5 size-3.5 shrink-0 text-destructive" aria-label="Failed" />
                             <History v-else class="mt-0.5 size-3.5 shrink-0 text-subtle-foreground" />
                             <span class="flex min-w-0 flex-col">
                                 <span class="truncate font-mono text-[11px] text-foreground/80">{{ firstLine(h.sql) }}</span>
                                 <span class="text-[10px] text-subtle-foreground">
                                     {{ timeAgo(h.at) }} · {{ formatDuration(h.durationMs) }}
                                     <template v-if="h.rows !== undefined"> · {{ h.rows }} rows</template>
+                                    <span v-if="!h.ok && (h.succeeded ?? 0) > 0" class="text-warning"> · {{ h.succeeded }}/{{ h.statements }} ran</span>
                                 </span>
                             </span>
                         </button>

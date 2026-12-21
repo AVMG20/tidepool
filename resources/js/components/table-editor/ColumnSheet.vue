@@ -36,6 +36,7 @@ const form = reactive({
 });
 const saving = ref(false);
 const error = ref<string | null>(null);
+const rulesEditor = ref<InstanceType<typeof RulesEditor> | null>(null);
 const api = useApi();
 const editing = computed(() => props.column !== null);
 
@@ -48,7 +49,7 @@ watch(
         form.name = c?.name ?? '';
         form.type = c?.kind ?? 'text';
         form.dimensions = c?.dimensions || 384;
-        form.default = friendlyDefault(c?.default) ?? '';
+        form.default = friendlyDefault(c?.default, c?.auto) ?? '';
         form.not_null = c?.not_null ?? false;
         form.unique = c?.unique ?? false;
         form.refTable = c?.references?.table ?? NONE;
@@ -73,6 +74,11 @@ watch(
     },
 );
 const presets = computed(() => DEFAULT_PRESETS.filter((p) => !p.kinds || p.kinds.includes(form.type)));
+const defaultHint = computed(
+    () =>
+        DEFAULT_PRESETS.find((p) => p.value === form.default.trim())?.hint ??
+        'now() and uuid() are evaluated per row. Wrap raw SQL in parentheses.',
+);
 
 function definition(): ColumnDef {
     return {
@@ -102,7 +108,7 @@ function changes(c: Column, def: ColumnDef): Partial<ColumnDef> {
     }
     if (def.not_null !== c.not_null) out.not_null = def.not_null;
     if (def.unique !== c.unique) out.unique = def.unique;
-    if ((def.default ?? null) !== friendlyDefault(c.default)) out.default = def.default ?? null;
+    if ((def.default ?? null) !== friendlyDefault(c.default, c.auto)) out.default = def.default ?? null;
     const before = c.references ? `${c.references.table}.${c.references.column}.${(c.references.on_delete ?? '').toUpperCase()}` : '';
     const after = def.references ? `${def.references.table}.${def.references.column}.${(def.references.on_delete ?? '').toUpperCase()}` : '';
     if (before.replace(/NO ACTION$/, '') !== after.replace(/NO ACTION$/, '')) out.references = def.references ?? null;
@@ -119,6 +125,11 @@ function flagChanges(c: Column, def: ColumnDef): Pick<ColumnDef, 'hidden' | 'rea
 }
 
 async function submit() {
+    const pendingError = rulesEditor.value?.commitPending() ?? null;
+    if (pendingError) {
+        error.value = pendingError;
+        return;
+    }
     const def = definition();
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(def.name)) {
         error.value = 'Column names use letters, digits and underscores, starting with a letter or underscore.';
@@ -131,6 +142,7 @@ async function submit() {
         const body = changes(props.column, def);
         const flags = flagChanges(props.column, def);
         if (!Object.keys(body).length && !Object.keys(flags).length) {
+            toast.info('No changes to save');
             open.value = false;
             return;
         }
@@ -166,7 +178,7 @@ async function submit() {
         error.value = res.error.message;
         return;
     }
-    toast.success(props.column ? `Updated column ${def.name}` : `Added column ${def.name}`);
+    toast.success(props.column ? 'Column updated' : `Added column ${def.name}`, { description: props.column ? def.name : undefined });
     open.value = false;
     router.reload({ only: ['tables', 'table'] });
 }
@@ -217,17 +229,24 @@ async function submit() {
                         <Input id="col-dims" v-model.number="form.dimensions" type="number" min="1" max="65536" class="font-mono" />
                     </Field>
 
-                    <Field label="Default value" for="col-default" optional hint="now() and uuid() are evaluated per row. Wrap raw SQL in parentheses.">
-                        <Input id="col-default" v-model="form.default" class="font-mono" placeholder="NULL" autocomplete="off" />
-                        <div class="flex flex-wrap gap-1">
+                    <Field label="Default value" for="col-default" optional :hint="defaultHint">
+                        <Input id="col-default" v-model="form.default" class="font-mono" placeholder="None (NULL)" autocomplete="off" />
+                        <div class="flex flex-wrap gap-1" role="group" aria-label="Default presets">
                             <button
                                 v-for="p in presets"
                                 :key="p.value"
                                 type="button"
-                                class="rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                                :title="p.hint"
+                                :aria-pressed="form.default === (p.value === 'null' ? '' : p.value)"
+                                :class="
+                                    cn(
+                                        'rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground',
+                                        form.default === (p.value === 'null' ? '' : p.value) && 'border-brand/50 bg-brand/10 text-brand-text',
+                                    )
+                                "
                                 @click="form.default = p.value === 'null' ? '' : p.value"
                             >
-                                {{ p.label }}
+                                {{ p.value === 'null' ? 'none' : p.label }}
                             </button>
                         </div>
                     </Field>
@@ -308,7 +327,7 @@ async function submit() {
                         <p class="-mt-1 text-xs text-muted-foreground">
                             Laravel-style rules, checked on every insert and update from REST, MCP and functions, after before hooks. Raw SQL skips them.
                         </p>
-                        <RulesEditor v-model="form.rules" :kind="form.type" :tables="refTables" />
+                        <RulesEditor ref="rulesEditor" v-model="form.rules" :kind="form.type" :tables="refTables" />
                     </fieldset>
 
                     <p v-if="error" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">

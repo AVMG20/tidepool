@@ -9,6 +9,8 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/middleware"
 	"go.laravel.com/web"
+	"os"
+	"strings"
 
 	"app/admin"
 	"app/commands"
@@ -34,6 +36,10 @@ func Options() laravel.Options {
 			Health:   "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			if proxies := os.Getenv("TRUSTED_PROXIES"); proxies != "" {
+				m.Proxies = strings.Split(proxies, ",")
+			}
+
 			m.Replace(middleware.HandleCORS{
 				Paths:          []string{"api/*", "rest/*", "auth/*", "storage/*", "functions/*", "mcp", "mcp/*"},
 				ExposedHeaders: []string{"X-Total-Count", "Content-Range", "ETag"},

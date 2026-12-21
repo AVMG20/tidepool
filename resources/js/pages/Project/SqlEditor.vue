@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { usePage } from '@inertiajs/vue3';
+import { router, usePage } from '@inertiajs/vue3';
 import { ChevronDown, Eraser, Loader2, Play, Plus, Save, X } from '@lucide/vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
@@ -155,8 +155,17 @@ async function execute() {
             totalMs,
             ranAt: new Date().toISOString(),
         };
-        history.add({ sql: text, durationMs: totalMs, ok: false, statements: statements.length, error: res.error.message });
+        const succeeded = index ?? body?.results?.length ?? 0;
+        history.add({
+            sql: text,
+            durationMs: totalMs,
+            ok: false,
+            statements: statements.length,
+            succeeded,
+            error: res.error.message,
+        });
         if (index !== undefined) showError();
+        if (statements.slice(0, succeeded).some((s) => isDDL(s.text))) refreshSchema();
         return;
     }
 
@@ -170,9 +179,16 @@ async function execute() {
         statements: results.length,
         rows: last?.columns?.length ? (last.rows?.length ?? 0) : undefined,
     });
-    if (statements.some((s) => /^\s*(CREATE|ALTER|DROP)\b/i.test(s.text))) {
-        toast.success('Schema changed', { description: 'Reload the page to refresh autocomplete.' });
-    }
+    if (statements.some((s) => isDDL(s.text))) refreshSchema();
+}
+
+function isDDL(sql: string) {
+    return /^\s*(CREATE|ALTER|DROP)\b/i.test(sql.replace(/^(\s*(--[^\n]*\n|\/\*[\s\S]*?\*\/))*/, ''));
+}
+
+/** Reloads the schema prop so the Tables list and autocomplete follow DDL. */
+function refreshSchema() {
+    router.reload({ only: ['schema'] });
 }
 
 /** Selects the failing statement in the editor. */
@@ -413,7 +429,7 @@ watch(activeId, () => nextTick(() => editor.value?.focus()));
                     language="sql"
                     :schema="completionSchema"
                     label="SQL query"
-                    :placeholder="`-- Write SQL here. ${modKey}↵ runs the selection, or everything.\nSELECT * FROM ...`"
+                    :placeholder="`Write SQL… ${modKey}↵ runs the selection, or everything`"
                     @run="execute"
                     @save="save()"
                 />

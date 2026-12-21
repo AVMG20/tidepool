@@ -67,35 +67,39 @@ func (d *DB) setMeta(ctx context.Context, table, column string, change func(c *C
 	if err := change(c); err != nil {
 		return nil, err
 	}
-	if err := d.saveMeta(ctx, table, c.Name, c.Hidden, c.ReadOnly, c.Rules); err != nil {
+	if err := d.saveMeta(ctx, table, c.Def()); err != nil {
 		return nil, err
 	}
 	d.schemaChanged(table)
 	return d.Table(ctx, table)
 }
 
-func (d *DB) saveMeta(ctx context.Context, table, column string, hidden, readOnly bool, rules []string) error {
+// saveMeta stores what a column definition keeps beside the table: its
+// access flags, rules and automatic timestamp.
+func (d *DB) saveMeta(ctx context.Context, table string, def ColumnDef) error {
 	if err := d.ensureMeta(ctx); err != nil {
 		return err
 	}
-	if !hidden && !readOnly && len(rules) == 0 {
-		_, err := d.SQL.ExecContext(ctx, "DELETE FROM "+metaTable+" WHERE table_name = ? AND column_name = ?", table, column)
+	auto := def.auto()
+	if !def.Hidden && !def.ReadOnly && len(def.Rules) == 0 && auto == "" {
+		_, err := d.SQL.ExecContext(ctx, "DELETE FROM "+metaTable+" WHERE table_name = ? AND column_name = ?", table, def.Name)
 		return err
 	}
-	encoded, _ := json.Marshal(rules)
-	if len(rules) == 0 {
+	encoded, _ := json.Marshal(def.Rules)
+	if len(def.Rules) == 0 {
 		encoded = []byte("[]")
 	}
-	_, err := d.SQL.ExecContext(ctx, "INSERT INTO "+metaTable+" (table_name, column_name, hidden, read_only, rules) VALUES (?, ?, ?, ?, ?) "+
-		"ON CONFLICT (table_name, column_name) DO UPDATE SET hidden = excluded.hidden, read_only = excluded.read_only, rules = excluded.rules",
-		table, column, hidden, readOnly, string(encoded))
+	_, err := d.SQL.ExecContext(ctx, "INSERT INTO "+metaTable+" (table_name, column_name, hidden, read_only, rules, auto) VALUES (?, ?, ?, ?, ?, ?) "+
+		"ON CONFLICT (table_name, column_name) DO UPDATE SET hidden = excluded.hidden, read_only = excluded.read_only, rules = excluded.rules, auto = excluded.auto",
+		table, def.Name, def.Hidden, def.ReadOnly, string(encoded), string(auto))
 	return err
 }
 
-// applyMeta stores the flags and rules of column definitions.
+// applyMeta stores the flags, rules and automatic timestamps of column
+// definitions.
 func (d *DB) applyMeta(ctx context.Context, table string, defs ...ColumnDef) error {
 	for _, def := range defs {
-		if err := d.saveMeta(ctx, table, def.Name, def.Hidden, def.ReadOnly, def.Rules); err != nil {
+		if err := d.saveMeta(ctx, table, def); err != nil {
 			return err
 		}
 	}
@@ -130,19 +134,19 @@ func (d *DB) loadMeta(ctx context.Context, t *Table) error {
 	if err := d.ensureMeta(ctx); err != nil {
 		return err
 	}
-	rows, err := d.SQL.QueryContext(ctx, "SELECT column_name, hidden, read_only, rules FROM "+metaTable+" WHERE table_name = ?", t.Name)
+	rows, err := d.SQL.QueryContext(ctx, "SELECT column_name, hidden, read_only, rules, auto FROM "+metaTable+" WHERE table_name = ?", t.Name)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var name, rules string
+		var name, rules, auto string
 		var hidden, readOnly bool
-		if err := rows.Scan(&name, &hidden, &readOnly, &rules); err != nil {
+		if err := rows.Scan(&name, &hidden, &readOnly, &rules, &auto); err != nil {
 			return err
 		}
 		if c := t.Column(name); c != nil {
-			c.Hidden, c.ReadOnly = hidden, readOnly
+			c.Hidden, c.ReadOnly, c.Auto = hidden, readOnly, Auto(auto)
 			json.Unmarshal([]byte(rules), &c.Rules)
 		}
 	}
@@ -161,18 +165,23 @@ func (d *DB) ensureMeta(ctx context.Context) error {
   hidden INTEGER NOT NULL DEFAULT 0,
   read_only INTEGER NOT NULL DEFAULT 0,
   rules TEXT NOT NULL DEFAULT '[]',
+  auto TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (table_name, column_name)
 )`)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", metaTable, err)
 	}
-	var hasRules int
-	if err := d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('"+metaTable+"') WHERE name = 'rules'").Scan(&hasRules); err != nil {
-		return err
-	}
-	if hasRules == 0 {
-		if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+metaTable+" ADD COLUMN rules TEXT NOT NULL DEFAULT '[]'"); err != nil {
-			return fmt.Errorf("add rules to %s: %w", metaTable, err)
+	// Databases made before rules and automatic timestamps existed lack
+	// their columns.
+	for column, ddl := range map[string]string{"rules": "rules TEXT NOT NULL DEFAULT '[]'", "auto": "auto TEXT NOT NULL DEFAULT ''"} {
+		var n int
+		if err := d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('"+metaTable+"') WHERE name = ?", column).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := d.SQL.ExecContext(ctx, "ALTER TABLE "+metaTable+" ADD COLUMN "+ddl); err != nil {
+				return fmt.Errorf("add %s to %s: %w", column, metaTable, err)
+			}
 		}
 	}
 	d.metaReady = true

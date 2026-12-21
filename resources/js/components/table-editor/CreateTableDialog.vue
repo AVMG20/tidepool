@@ -52,7 +52,7 @@ const page = usePage<ProjectProps>();
 function reset() {
     form.name = '';
     form.timestamps = true;
-    form.columns = [blank({ name: 'title', not_null: true })];
+    form.columns = [blank({ name: 'title' })];
     error.value = null;
 }
 watch(open, (o) => o && reset(), { immediate: true });
@@ -114,8 +114,14 @@ async function submit() {
                     <Field label="Name" for="new-table-name" hint="Lowercase snake_case reads best in URLs: /rest/v1/…/blog_posts">
                         <Input id="new-table-name" v-model="form.name" autofocus placeholder="todos" class="font-mono" autocomplete="off" />
                     </Field>
-                    <label class="flex h-8 items-center gap-2 text-sm text-muted-foreground sm:mb-5">
-                        <Switch v-model="form.timestamps" /> Add <code class="font-mono text-xs text-foreground">created_at</code>
+                    <label class="flex items-start gap-2 text-sm sm:mb-5">
+                        <Switch v-model="form.timestamps" class="mt-0.5" />
+                        <span class="flex flex-col">
+                            <span class="text-foreground">Timestamps</span>
+                            <span class="text-xs text-muted-foreground">
+                                Adds <code class="font-mono">created_at</code> and <code class="font-mono">updated_at</code>, kept up to date for you
+                            </span>
+                        </span>
                     </label>
                 </div>
 
@@ -136,7 +142,7 @@ async function submit() {
                                     <th class="w-[18%]">Default</th>
                                     <th class="w-[20%]">References</th>
                                     <th class="text-center">PK</th>
-                                    <th class="text-center">Not null</th>
+                                    <th class="text-center" title="Every row must have a value">Not null</th>
                                     <th class="text-center">Unique</th>
                                     <th class="w-8"><span class="sr-only">Remove</span></th>
                                 </tr>
@@ -150,7 +156,7 @@ async function submit() {
                                         <div class="flex gap-1">
                                             <Select v-model="c.type">
                                                 <SelectTrigger size="sm" class="w-full font-mono text-xs" :aria-label="`Column ${i + 1} type`">
-                                                    <SelectValue />
+                                                    <SelectValue>{{ c.type }}</SelectValue>
                                                 </SelectTrigger>
                                                 <SelectContent>
                                                     <SelectItem v-for="k in KINDS" :key="k" :value="k">

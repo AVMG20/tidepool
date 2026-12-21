@@ -49,6 +49,8 @@ export interface Column {
     read_only?: boolean;
     /** Laravel-style validation rules, e.g. ["required", "max:255", "email"]. */
     rules?: string[] | null;
+    /** Timestamp columns the server sets itself: on insert ("created") or on every write ("updated"). */
+    auto?: 'created' | 'updated' | null;
 }
 
 export interface Index {

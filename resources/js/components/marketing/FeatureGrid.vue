@@ -43,7 +43,7 @@ const points: [number, number, boolean][] = [
         <article
             class="group relative flex min-h-[25rem] flex-col overflow-hidden rounded-xl border bg-surface p-6 md:col-span-2 lg:p-8"
         >
-            <div class="relative z-10 flex max-w-[19rem] flex-col gap-3">
+            <div class="relative z-10 flex max-w-[19rem] flex-col gap-3 sm:max-w-[50%] sm:pr-4">
                 <h3 class="flex items-center gap-2 text-lg font-medium text-foreground">
                     <Database class="size-5 text-muted-foreground" :stroke-width="1.5" /> Turso Database
                 </h3>
@@ -52,7 +52,7 @@ const points: [number, number, boolean][] = [
                     SQLite. MVCC lets writes run concurrently, and vectors are a column type.
                 </p>
             </div>
-            <ul class="relative z-10 mt-auto flex flex-col gap-2 pt-8 text-sm text-foreground">
+            <ul class="relative z-10 mt-auto flex flex-col gap-2 pt-8 text-sm text-foreground sm:max-w-[50%]">
                 <li class="flex items-center gap-2">
                     <Check class="size-4 text-muted-foreground" /> One portable file per project
                 </li>
@@ -64,12 +64,12 @@ const points: [number, number, boolean][] = [
                 </li>
             </ul>
             <div
-                class="pointer-events-none absolute inset-y-0 right-0 hidden w-[55%] items-center justify-center sm:flex"
+                class="pointer-events-none absolute inset-y-0 right-0 hidden w-1/2 items-center justify-center pr-4 sm:flex"
                 aria-hidden="true"
             >
                 <svg
                     viewBox="0 0 280 240"
-                    class="h-64 w-auto transition-transform duration-700 group-hover:scale-[1.02] lg:h-72"
+                    class="h-auto max-h-72 w-full transition-transform duration-700 group-hover:scale-[1.02]"
                     fill="none"
                 >
                     <rect

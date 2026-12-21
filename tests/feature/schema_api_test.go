@@ -17,19 +17,20 @@ func TestTablesAndColumnsAreManagedThroughTheAPI(t *testing.T) {
 			{"name": "title", "type": "text", "not_null": true},
 			{"name": "embedding", "type": "vector", "dimensions": 3},
 		},
-	}).AssertCreated().AssertJSONPath("name", "posts").AssertJSONCount("columns", 4)
+	}).AssertCreated().AssertJSONPath("name", "posts").AssertJSONCount("columns", 5).
+		AssertJSONPath("columns.3.name", "created_at").AssertJSONPath("columns.4.name", "updated_at")
 
 	api.PostJSON(base+"/tables", map[string]any{"name": "bad name"}).AssertBadRequest().AssertJSONPath("error.code", "bad_request")
 	api.GetJSON(base+"/tables").AssertOK().AssertJSONCount("", 1)
 	api.GetJSON(base + "/tables/missing").AssertNotFound()
 
 	api.PostJSON(base+"/tables/posts/columns", map[string]any{"name": "views", "type": "integer", "default": "0"}).
-		AssertCreated().AssertJSONCount("columns", 5)
+		AssertCreated().AssertJSONCount("columns", 6)
 	api.PatchJSON(base+"/tables/posts/columns/views", map[string]any{"name": "hits"}).
-		AssertOK().AssertJSONPath("columns.4.name", "hits")
+		AssertOK().AssertJSONPath("columns.5.name", "hits")
 	api.PatchJSON(base+"/tables/posts/columns/hits", map[string]any{"type": "real"}).
-		AssertOK().AssertJSONPath("columns.4.kind", "real").AssertJSONPath("columns.4.name", "hits")
-	api.DeleteJSON(base+"/tables/posts/columns/hits").AssertOK().AssertJSONCount("columns", 4)
+		AssertOK().AssertJSONPath("columns.5.kind", "real").AssertJSONPath("columns.5.name", "hits")
+	api.DeleteJSON(base+"/tables/posts/columns/hits").AssertOK().AssertJSONCount("columns", 5)
 
 	api.PostJSON(base+"/tables/posts/indexes", map[string]any{"columns": []string{"title"}, "unique": true}).
 		AssertCreated().AssertJSONPath("indexes.0.name", "posts_title_idx")

@@ -73,7 +73,7 @@ const abilities = [
                     aria-hidden="true"
                 />
                 <div
-                    class="relative mx-auto grid max-w-7xl gap-10 px-4 pt-16 pb-20 sm:px-6 sm:pt-24 lg:grid-cols-[1.15fr_1fr] lg:gap-16 lg:pt-28 lg:pb-24"
+                    class="relative mx-auto grid max-w-7xl gap-10 px-4 pt-14 pb-14 sm:px-6 sm:pt-20 lg:grid-cols-[1.15fr_1fr] lg:gap-16 lg:pt-24 lg:pb-16"
                 >
                     <div class="flex flex-col gap-8">
                         <Link

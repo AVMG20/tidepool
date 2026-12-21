@@ -69,6 +69,18 @@ function confirmPending() {
     pending.value = null;
 }
 
+/**
+ * Adds the rule being typed, if any, so Save never drops it. Returns an
+ * error message when the argument is invalid.
+ */
+function commitPending(): string | null {
+    if (!pending.value) return null;
+    confirmPending();
+    return pending.value ? (argError.value ?? 'Finish or cancel the rule you are adding') : null;
+}
+
+defineExpose({ commitPending });
+
 function remove(i: number) {
     rules.value = rules.value.filter((_, j) => j !== i);
 }
@@ -146,7 +158,7 @@ function edit(i: number) {
                     :placeholder="pending.example"
                     :aria-label="`${pending.name} argument`"
                     :aria-invalid="!!argError"
-                    @keydown.esc.prevent="pending = null"
+                    @keydown.esc.prevent.stop="pending = null"
                     @keydown.enter.prevent.stop="confirmPending"
                 />
                 <Button type="button" size="sm" @click="confirmPending">Add</Button>

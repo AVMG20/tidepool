@@ -95,6 +95,7 @@ export function writableColumns(t: Table): Column[] {
         (c) =>
             !c.hidden &&
             !c.read_only &&
+            !c.auto &&
             !(c.primary_key && (c.kind === 'integer' || c.default !== null)) &&
             c.default === null &&
             c.kind !== 'blob',

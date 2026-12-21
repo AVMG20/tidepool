@@ -17,7 +17,7 @@ var columnDef = object{
 		"type":        object{"type": "string", "enum": tursodb.Kinds, "description": "Column type. vector needs dimensions; json stores any JSON value; boolean is stored as 0/1."},
 		"dimensions":  integer("Number of dimensions, for vector columns (e.g. 1536)."),
 		"not_null":    boolean("Reject NULL values."),
-		"default":     str("Default value: a number, true/false, null, now() (datetime/date), uuid(), a plain string such as draft, or a parenthesized SQL expression such as (lower(hex(randomblob(4))))."),
+		"default":     str("Default value: a number, true/false, null, now() (datetime/date), uuid(), a plain string such as draft, or a parenthesized SQL expression such as (lower(hex(randomblob(4))))). For datetime/date columns, created() sets the time on insert and updated() sets it on insert and refreshes it on every update (not on raw SQL updates); both make the column read-only for clients."),
 		"primary_key": boolean("Make this the primary key. Without one, an integer id primary key is added."),
 		"unique":      boolean("Add a UNIQUE constraint."),
 		"hidden":      boolean("Never show this column to clients (anon key, end users): for internal fields. The service role, hooks and webhooks still see it."),
@@ -94,11 +94,11 @@ var schemaTools = []tool{
 	},
 	{
 		name:        "create_table",
-		description: "Create a table. Without a primary_key column an integer `id` primary key is added; timestamps adds created_at. Use type vector with dimensions for embeddings.",
+		description: "Create a table. Without a primary_key column an integer `id` primary key is added; timestamps adds created_at (set on insert) and updated_at (refreshed on every update), both read-only for clients. Use type vector with dimensions for embeddings.",
 		params: object{
 			"name":       str("Table name."),
 			"columns":    object{"type": "array", "items": columnDef, "description": "The columns."},
-			"timestamps": boolean("Add a created_at column defaulting to now."),
+			"timestamps": boolean("Add created_at (default created()) and updated_at (default updated()) datetime columns."),
 		},
 		required: []string{"name", "columns"},
 		scope:    models.ScopeSchemaWrite,

@@ -1,4 +1,4 @@
-# Admin & self-hosting
+# Self-hosting
 
 Tidepool is one Go binary plus a `public/` and a `storage/` directory. This page covers building and running it, the settings it reads, and the admin page for registration and quotas.
 

@@ -32,7 +32,7 @@ const props = defineProps<{ project: Project; stats: ProjectStats; tables: Table
 
 const base = computed(() => `/project/${props.project.ref}`);
 const info = computed(() => ({ url: props.project.api_url, ref: props.project.ref, anonKey: props.project.anon_key }));
-const firstTable = computed(() => props.tables.find((t) => t.type === 'table')?.name ?? 'todos');
+const firstTable = computed(() => props.tables.find((t) => t.type === 'table')?.name ?? null);
 
 const steps = computed(() => [
     {
@@ -176,10 +176,10 @@ const steps = computed(() => [
                         </TabsList>
                         <TabsContent value="js" class="mt-3 flex flex-col gap-2">
                             <CodeBlock :code="npmInstall" language="bash" bare />
-                            <CodeBlock :code="jsClient(info).replace(`'todos'`, `'${firstTable}'`)" language="typescript" title="app.ts" />
+                            <CodeBlock :code="jsClient({ ...info, table: firstTable })" language="typescript" title="app.ts" />
                         </TabsContent>
                         <TabsContent value="curl" class="mt-3">
-                            <CodeBlock :code="curlSelect(info, firstTable)" language="bash" title="Read rows" />
+                            <CodeBlock :code="curlSelect({ ...info, table: firstTable })" language="bash" title="Read rows" />
                         </TabsContent>
                         <TabsContent value="mcp" class="mt-3 flex flex-col gap-2">
                             <CodeBlock

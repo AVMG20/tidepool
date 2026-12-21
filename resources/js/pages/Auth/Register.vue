@@ -83,7 +83,7 @@ const description = computed(() => {
         >
             <input v-if="inviteToken" type="hidden" name="invite" :value="inviteToken" />
             <Field label="Name" for="name" :error="errors.name">
-                <Input id="name" name="name" autocomplete="name" placeholder="Ada Lovelace" required autofocus :aria-invalid="!!errors.name" />
+                <Input id="name" name="name" autocomplete="name" placeholder="Your name" required autofocus :aria-invalid="!!errors.name" />
             </Field>
             <Field
                 label="Email"

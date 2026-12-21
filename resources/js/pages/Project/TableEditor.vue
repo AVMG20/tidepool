@@ -99,7 +99,18 @@ function viewFrom(url: string): View {
 const view = ref<View>(viewFrom(page.url));
 const hooks = useHooks();
 const hookCount = computed(() => (table.value ? hooks.countFor(table.value.name) : 0));
-onMounted(() => void hooks.refresh());
+onMounted(() => {
+    // Support /editor?table=name as well as /editor/name.
+    const wanted = new URLSearchParams(window.location.search).get('table');
+    if (wanted && props.table?.name !== wanted && props.tables.some((t) => t.name === wanted)) {
+        const rest = new URLSearchParams(window.location.search);
+        rest.delete('table');
+        const qs = rest.toString();
+        router.visit(`/project/${ref_.value}/editor/${encodeURIComponent(wanted)}${qs ? `?${qs}` : ''}`, { replace: true });
+        return;
+    }
+    void hooks.refresh();
+});
 
 function setView(next: View) {
     view.value = next;

@@ -39,7 +39,7 @@ const { copy, copied } = useCopy();
             v-else
             type="button"
             aria-label="Copy code"
-            class="absolute top-2 right-2 z-10 rounded border bg-surface-2 p-1.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
+            class="absolute top-2 right-2 z-10 rounded border bg-surface-2 p-1.5 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
             @click="copy(code)"
         >
             <component :is="copied ? Check : Copy" class="size-3.5" />
