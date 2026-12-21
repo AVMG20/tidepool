@@ -255,7 +255,7 @@ Each result has `statement`, `columns`, `rows` (arrays), `rows_affected`, `last_
 
 ## Auth
 
-End users live in your project, separate from Tidepool accounts. Their access tokens are JWTs valid for an hour, with `data:read`, `data:write` and `realtime`.
+End users live in your project, separate from Tidepool accounts. Their access tokens are JWTs valid for an hour, with `data:read`, `data:write` and `realtime`; the session's refresh token keeps them signed in until they go 30 days without a visit.
 
 ```ts
 const { data, error } = await tp.auth.signUp({
@@ -268,23 +268,26 @@ const { data, error } = await tp.auth.signUp({
 await tp.auth.signInWithPassword({ email: 'ada@example.com', password: 'correct horse' })
 
 const { data: { user } } = await tp.auth.getUser()        // asks the server
-const { data: { session } } = await tp.auth.getSession()  // local, no request
+const { data: { session } } = await tp.auth.getSession()  // local; refreshes an expired token first
 
-await tp.auth.signOut()
+await tp.auth.updateUser({ password: 'new password', currentPassword: 'correct horse' }) // ends other sessions
+await tp.auth.refreshSession()                              // refresh now (done automatically)
+await tp.auth.signOut()                                     // ends the session on the server
+await tp.auth.signOut({ scope: 'global' })                  // ... on every device
 ```
 
-After sign-in, every request (REST, storage, functions, realtime) uses the user's token. The session is kept in `localStorage` under `tidepool.auth.<ref>` and restored on the next page load; tabs stay in sync through `storage` events. Turn this off with `auth: { persistSession: false }`. Expired sessions are dropped; sign in again to get a new token (there are no refresh tokens).
+After sign-in, every request (REST, storage, functions, realtime) uses the user's token. The session is kept in `localStorage` under `tidepool.auth.<ref>` and restored on the next page load; tabs stay in sync through `storage` events. Turn this off with `auth: { persistSession: false }`. The client refreshes the access token a minute before it expires, when a page loads with an expired one, and once after a 401 (then retries the request). Tabs take turns through Web Locks, so one refresh serves them all. Only a refused refresh (session expired, revoked or signed out elsewhere) signs the user out; network errors keep the session.
 
 Listen for changes:
 
 ```ts
 const { data: { subscription } } = tp.auth.onAuthStateChange((event, session) => {
-  // 'INITIAL_SESSION' | 'SIGNED_IN' | 'SIGNED_OUT' | 'USER_UPDATED' | 'TOKEN_EXPIRED'
+  // 'INITIAL_SESSION' | 'SIGNED_IN' | 'TOKEN_REFRESHED' | 'SIGNED_OUT' | 'USER_UPDATED' | 'TOKEN_EXPIRED'
 })
 subscription.unsubscribe()
 ```
 
-The callback fires once right away with `INITIAL_SESSION`. If your server issues tokens, hand one to the client with `tp.auth.setSession(accessToken)`.
+The callback fires once right away with `INITIAL_SESSION`. If your server issues tokens, hand them to the client with `tp.auth.setSession(accessToken, refreshToken)`.
 
 ## Storage
 
@@ -420,7 +423,7 @@ tp.getChannels()
 tp.removeAllChannels()
 ```
 
-Signing in or out reconnects the socket with the new token. In Node versions without a global WebSocket, pass one: `realtime: { WebSocket: (await import('ws')).default }`.
+Signing in or out reconnects the socket with the new token; a refreshed token is sent over the open socket instead. If the server closes the socket because the token expired (code 4001), the client refreshes the session and reconnects. In Node versions without a global WebSocket, pass one: `realtime: { WebSocket: (await import('ws')).default }`.
 
 ## TypeScript
 

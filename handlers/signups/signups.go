@@ -30,7 +30,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
-	session, err := endusers.Issue(project, user)
+	session, err := endusers.StartSession(r, db, project, user, r.UserAgent())
 	if err != nil {
 		return apierr.Response(err)
 	}

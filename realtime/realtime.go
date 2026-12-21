@@ -56,6 +56,7 @@ type message struct {
 	Change   *tursodb.Change `json:"change,omitempty"`
 	Members  []Member        `json:"members,omitempty"`
 	Message  string          `json:"message,omitempty"`
+	Token    string          `json:"access_token,omitempty"`
 }
 
 // Member is one connection present in a channel.
@@ -76,6 +77,8 @@ type conn struct {
 	hub    *Hub
 	out    chan message
 	cancel context.CancelFunc
+
+	session *session // the JWT's expiry, for connections opened with one
 
 	mu       sync.Mutex
 	actor    tursodb.Actor
@@ -103,10 +106,14 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string, actor tu
 
 	c := &conn{id: rand.Text()[:12], ref: ref, hub: h, out: make(chan message, queue), cancel: cancel, subs: map[string]subscription{}, channels: map[string]bool{}}
 	c.authenticate(actor)
+	c.session = sessionFrom(r.Context())
 	changes, stop := h.bus.Subscribe(ref)
 	defer stop()
 	defer h.leaveAll(c)
 
+	if c.session != nil {
+		go c.expire(ctx, ws)
+	}
 	go c.read(ctx, ws)
 	c.write(ctx, ws, changes)
 	ws.Close(websocket.StatusNormalClosure, "")
@@ -184,6 +191,11 @@ func (c *conn) handle(ctx context.Context, m message) error {
 	switch m.Type {
 	case "ping":
 		c.send(message{Type: "pong", ID: m.ID})
+	case "access_token":
+		if err := c.session.renew(m.Token); err != nil {
+			return err
+		}
+		c.send(message{Type: "ack", ID: m.ID})
 	case "subscribe":
 		if err := c.subscribe(ctx, m); err != nil {
 			return err
@@ -211,7 +223,7 @@ func (c *conn) handle(ctx context.Context, m message) error {
 		c.hub.leave(c, m.Channel)
 		c.send(message{Type: "ack", ID: m.ID, Channel: m.Channel})
 	default:
-		return fmt.Errorf("unknown message type %q (use subscribe, unsubscribe, broadcast, join, leave or ping)", m.Type)
+		return fmt.Errorf("unknown message type %q (use subscribe, unsubscribe, broadcast, join, leave, access_token or ping)", m.Type)
 	}
 	return nil
 }

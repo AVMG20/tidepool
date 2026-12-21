@@ -53,8 +53,11 @@ func Document(ctx context.Context, project *models.Project) (map[string]any, err
 		"Session": object{
 			"type": "object",
 			"properties": object{
-				"access_token": object{"type": "string"}, "token_type": object{"type": "string", "const": "bearer"},
-				"expires_in": object{"type": "integer"}, "user": ref("User"),
+				"access_token": object{"type": "string", "description": "A JWT for Authorization: Bearer, valid for expires_in seconds (one hour)."},
+				"token_type":   object{"type": "string", "const": "bearer"},
+				"expires_in":   object{"type": "integer"}, "expires_at": object{"type": "integer", "description": "Unix time in seconds when access_token expires."},
+				"refresh_token": object{"type": "string", "description": "Exchange at /token?grant_type=refresh_token for the next access token. Single use: each refresh returns a new one. The session ends after 30 days without a refresh."},
+				"user":          ref("User"),
 			},
 		},
 	}
@@ -377,26 +380,44 @@ func columnSchema(c tursodb.Column) object {
 }
 
 func authPaths(paths object, projectRef string) {
+	password := object{"type": "string", "minLength": 6, "maxLength": 72}
 	creds := object{"type": "object", "required": []string{"email", "password"}, "properties": object{
-		"email": object{"type": "string", "format": "email"}, "password": object{"type": "string", "minLength": 8},
+		"email": object{"type": "string", "format": "email"}, "password": password,
 	}}
+	refresh := object{"type": "object", "required": []string{"refresh_token"}, "properties": object{"refresh_token": object{"type": "string"}}}
 	signup := object{"type": "object", "required": []string{"email", "password"}, "properties": object{
-		"email": object{"type": "string", "format": "email"}, "password": object{"type": "string", "minLength": 8}, "data": object{"type": "object"},
+		"email": object{"type": "string", "format": "email"}, "password": password, "data": object{"type": "object"},
 	}}
-	paths["/auth/v1/"+projectRef+"/signup"] = object{"post": object{
+	base := "/auth/v1/" + projectRef
+	paths[base+"/signup"] = object{"post": object{
 		"tags": []string{"auth"}, "summary": "Sign up an end user", "operationId": "signup",
 		"requestBody": object{"required": true, "content": jsonContent(signup)},
-		"responses":   object{"200": object{"description": "The new session.", "content": jsonContent(ref("Session"))}, "default": ref("Error", "responses")},
+		"responses":   object{"201": object{"description": "The new session.", "content": jsonContent(ref("Session"))}, "default": ref("Error", "responses")},
 	}}
-	paths["/auth/v1/"+projectRef+"/token"] = object{"post": object{
-		"tags": []string{"auth"}, "summary": "Sign in with email and password", "operationId": "token",
-		"requestBody": object{"required": true, "content": jsonContent(creds)},
-		"responses":   object{"200": object{"description": "A session with a JWT for the user.", "content": jsonContent(ref("Session"))}, "default": ref("Error", "responses")},
+	paths[base+"/token"] = object{"post": object{
+		"tags": []string{"auth"}, "summary": "Sign in with email and password, or refresh a session", "operationId": "token",
+		"description": "With grant_type=password (the default) send {email, password}. With grant_type=refresh_token send {refresh_token} to get a new access token and a rotated refresh token; reusing an old refresh token more than 30 seconds after it was rotated ends the session (400 invalid_grant).",
+		"parameters":  []any{object{"name": "grant_type", "in": "query", "schema": object{"type": "string", "enum": []string{"password", "refresh_token"}, "default": "password"}}},
+		"requestBody": object{"required": true, "content": jsonContent(object{"oneOf": []any{creds, refresh}})},
+		"responses":   object{"200": object{"description": "A session with a JWT for the user and a refresh token.", "content": jsonContent(ref("Session"))}, "default": ref("Error", "responses")},
 	}}
-	paths["/auth/v1/"+projectRef+"/user"] = object{"get": object{
-		"tags": []string{"auth"}, "summary": "The signed-in user (send their JWT)", "operationId": "user",
-		"responses": object{"200": object{"description": "The user.", "content": jsonContent(ref("User"))}, "default": ref("Error", "responses")},
+	paths[base+"/logout"] = object{"post": object{
+		"tags": []string{"auth"}, "summary": "Sign out: end the session of the JWT sent, or of {refresh_token}", "operationId": "logout",
+		"parameters":  []any{object{"name": "scope", "in": "query", "schema": object{"type": "string", "enum": []string{"local", "global", "others"}, "default": "local"}}},
+		"requestBody": object{"content": jsonContent(object{"type": "object", "properties": object{"refresh_token": object{"type": "string"}}})},
+		"responses":   object{"204": object{"description": "Signed out."}, "default": ref("Error", "responses")},
 	}}
+	paths[base+"/user"] = object{
+		"get": object{
+			"tags": []string{"auth"}, "summary": "The signed-in user (send their JWT)", "operationId": "user",
+			"responses": object{"200": object{"description": "The user.", "content": jsonContent(ref("User"))}, "default": ref("Error", "responses")},
+		},
+		"put": object{
+			"tags": []string{"auth"}, "summary": "Change the signed-in user's password (ends all their sessions)", "operationId": "updateUser",
+			"requestBody": object{"required": true, "content": jsonContent(object{"type": "object", "required": []string{"password", "current_password"}, "properties": object{"password": password, "current_password": object{"type": "string"}}})},
+			"responses":   object{"200": object{"description": "A new session for this device.", "content": jsonContent(ref("Session"))}, "default": ref("Error", "responses")},
+		},
+	}
 }
 
 func storagePaths(paths object, projectRef string) {

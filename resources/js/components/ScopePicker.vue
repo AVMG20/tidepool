@@ -2,7 +2,7 @@
 import { Checkbox } from '@/components/ui/checkbox';
 import { SCOPE_INFO } from '@/lib/scopes';
 
-const props = defineProps<{ scopes: string[]; idPrefix?: string }>();
+const props = defineProps<{ scopes: string[]; idPrefix?: string; allowed?: string[] }>();
 const model = defineModel<string[]>({ required: true });
 
 function toggle(scope: string, on: boolean | 'indeterminate') {
@@ -12,7 +12,9 @@ function toggle(scope: string, on: boolean | 'indeterminate') {
     model.value = props.scopes.filter((s) => set.has(s));
 }
 
-const allOn = () => props.scopes.every((s) => model.value.includes(s));
+const enabled = (scope: string) => !props.allowed || props.allowed.includes(scope);
+const selectable = () => props.scopes.filter(enabled);
+const allOn = () => selectable().every((s) => model.value.includes(s));
 </script>
 
 <template>
@@ -23,7 +25,7 @@ const allOn = () => props.scopes.every((s) => model.value.includes(s));
             <button
                 type="button"
                 class="text-xs text-muted-foreground hover:text-foreground"
-                @click="model = allOn() ? [] : [...scopes]"
+                @click="model = allOn() ? [] : selectable()"
             >
                 {{ allOn() ? 'Clear all' : 'Select all' }}
             </button>
@@ -33,11 +35,13 @@ const allOn = () => props.scopes.every((s) => model.value.includes(s));
                 v-for="scope in scopes"
                 :key="scope"
                 :for="`${idPrefix ?? 'scope'}-${scope}`"
-                class="flex cursor-pointer items-start gap-2.5 bg-surface-2 px-3 py-2 hover:bg-accent"
+                class="flex items-start gap-2.5 bg-surface-2 px-3 py-2"
+                :class="enabled(scope) ? 'cursor-pointer hover:bg-accent' : 'cursor-not-allowed opacity-50'"
             >
                 <Checkbox
                     :id="`${idPrefix ?? 'scope'}-${scope}`"
                     class="mt-0.5"
+                    :disabled="!enabled(scope)"
                     :model-value="model.includes(scope)"
                     @update:model-value="toggle(scope, $event)"
                 />

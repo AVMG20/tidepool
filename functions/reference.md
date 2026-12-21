@@ -78,6 +78,7 @@ For the common "only your own rows" there is no code to write: mark the column h
 | an error from `tidepool.Reject(status, msg)` | that status, `{"error": {"code", "message"}}` |
 | any other error, a panic | 500 with the message |
 | timeout | 504 |
+| stopped because the server ran low on memory | 503 |
 
 Helpers: `tidepool.JSON(status, body)`, `tidepool.Text(status, text)`, `tidepool.Redirect(url)`.
 
@@ -133,6 +134,13 @@ return tidepool.Reject(403, "only the author can edit a post")
 ## Imports
 
 `tidepool` plus these standard packages: bytes, cmp, crypto/aes, crypto/cipher, crypto/ed25519, crypto/hmac, crypto/md5, crypto/rand, crypto/sha1, crypto/sha256, crypto/sha512, crypto/subtle, encoding/base32, encoding/base64, encoding/binary, encoding/csv, encoding/hex, encoding/json, encoding/xml, errors, fmt, hash, hash/crc32, hash/fnv, html, io, maps, math, math/big, math/bits, math/rand, math/rand/v2, net/url, regexp, slices, sort, strconv, strings, time, unicode, unicode/utf16, unicode/utf8. No `os`, `net`, `reflect`, `unsafe` and so on, and no `go` statements. Use `ctx.Fetch` for HTTP and `ctx.Log` for output.
+
+## Limits
+
+- **Time.** HTTP functions get 10s, hooks 2s (also for loading the function and its package-level variables). At the deadline the function stops wherever it is: loops, `time.Sleep`, channel waits and `ctx.DB`/`ctx.Fetch` calls all end, and the caller gets a 504 (a hook rejects its write).
+- **Memory per allocation.** One `make`, `strings.Repeat`, `bytes.Repeat`, `strings.Replace`/`ReplaceAll` (and the `bytes` versions) or array may take at most 64 MiB. A bigger one panics with a message such as `make of 1099511627776 elements (1 bytes each) is over the 64 MiB limit per allocation`, which ends the call as an error (500), not the server. Arrays longer than that are a build error.
+- **Memory overall.** When the server's heap passes 80% of its memory limit (GOMEMLIMIT), every running function is stopped with a 503 (`out_of_memory`). Slices and maps that grow in a loop count too, so page through data with `ctx.DB.Select` and `Limit` instead of loading everything.
+- A panic, including one from these limits, becomes the function's error; it never takes the server down.
 
 ## Column flags and rules
 

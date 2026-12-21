@@ -1,6 +1,7 @@
 package functions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -65,6 +67,7 @@ func sandboxSymbols() interp.Exports {
 			out[key] = syms
 		}
 	}
+	maps.Copy(out, guardSymbols)
 	return out
 }
 
@@ -79,6 +82,7 @@ type program struct {
 	key    string
 	interp *interp.Interpreter
 	slot   *slot
+	clock  *clock
 	handle bool
 	hook   bool
 	uses   int
@@ -116,9 +120,12 @@ func compile(source string) (*program, error) {
 	}
 
 	s := &slot{}
+	clk := &clock{}
 	i := interp.New(interp.Options{SourcecodeFilesystem: fstest.MapFS{}, Stdout: io.Discard, Stderr: io.Discard, Env: []string{}})
-	if err := i.Use(symbols); err != nil {
-		return nil, err
+	for _, exports := range []interp.Exports{symbols, guardedStdlib(), clk.symbols()} {
+		if err := i.Use(exports); err != nil {
+			return nil, err
+		}
 	}
 	err = i.Use(interp.Exports{"tidepoolcall/tidepoolcall": {
 		"Context":     reflect.ValueOf(func() *tidepool.Context { return s.ctx }),
@@ -132,6 +139,7 @@ func compile(source string) (*program, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), HookTimeout)
 	defer cancel()
+	clk.set(ctx)
 	if _, err := i.EvalWithContext(ctx, source); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("loading the function took longer than %s: move slow work out of package-level variables", HookTimeout)
@@ -139,7 +147,7 @@ func compile(source string) (*program, error) {
 		return nil, buildError(err)
 	}
 
-	p := &program{interp: i, slot: s}
+	p := &program{interp: i, slot: s, clock: clk}
 	helper := "package main\n\nimport \"tidepoolcall\"\n\n"
 	if v, err := i.Eval("main.Handle"); err == nil {
 		if _, ok := v.Interface().(func(*tidepool.Context, *tidepool.Request) (any, error)); !ok {
@@ -164,8 +172,9 @@ func compile(source string) (*program, error) {
 }
 
 // prepare enforces the sandbox before yaegi sees the code (package main,
-// allowed imports only, no goroutines, which could outlive the call) and
-// works around a yaegi bug: assigning an arithmetic or unary expression to
+// allowed imports only, no goroutines, which could outlive the call, and
+// make sizes checked against MaxAlloc, see guardSource) and works around a
+// yaegi bug: assigning an arithmetic or unary expression to
 // an element of a compiled map, such as w.New["total"] = price * qty,
 // silently ends the function. Parenthesizing the expression avoids it, and
 // keeps line and column numbers stable for build errors.
@@ -186,7 +195,7 @@ func prepare(source string) (string, error) {
 	}
 
 	var bad error
-	var wrap []ast.Expr
+	var edits []edit
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.GoStmt:
@@ -203,7 +212,9 @@ func prepare(source string) (string, error) {
 				}
 				switch n.Rhs[i].(type) {
 				case *ast.BinaryExpr, *ast.UnaryExpr:
-					wrap = append(wrap, n.Rhs[i])
+					edits = append(edits,
+						edit{at: fset.Position(n.Rhs[i].Pos()).Offset, text: "("},
+						edit{at: fset.Position(n.Rhs[i].End()).Offset, text: ")"})
 				}
 			}
 		}
@@ -212,13 +223,19 @@ func prepare(source string) (string, error) {
 	if bad != nil {
 		return "", bad
 	}
-
-	out := []byte(source)
-	for i := len(wrap) - 1; i >= 0; i-- {
-		start, end := fset.Position(wrap[i].Pos()).Offset, fset.Position(wrap[i].End()).Offset
-		out = slices.Concat(out[:start], []byte("("), out[start:end], []byte(")"), out[end:])
+	guards, err := guardSource(fset, file, source)
+	if err != nil {
+		return "", err
 	}
-	return string(out), nil
+	edits = append(edits, guards...)
+
+	// Apply from the end so earlier offsets stay valid.
+	slices.SortStableFunc(edits, func(a, b edit) int { return cmp.Compare(b.at, a.at) })
+	out := source
+	for _, e := range edits {
+		out = out[:e.at] + e.text + out[e.at:]
+	}
+	return out, nil
 }
 
 func buildError(err error) error {
@@ -233,16 +250,19 @@ func buildError(err error) error {
 // must not be reused (it timed out or panicked).
 func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, req *tidepool.Request, w *tidepool.Write) (value any, err error, ok bool) {
 	*p.slot = slot{ctx: c, req: req, write: w}
+	p.clock.set(ctx)
 	p.uses++
 
 	_, evalErr := p.interp.EvalWithContext(ctx, entry+"()")
+	if evalErr != nil && ctx.Err() != nil {
+		// The interpreter may still be unwinding, so leave the slot alone:
+		// the program is not reused.
+		return nil, ctx.Err(), false
+	}
 	value, err, done := p.slot.value, p.slot.err, p.slot.done
 	*p.slot = slot{}
 
 	if evalErr != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err(), false
-		}
 		var panicked interp.Panic
 		if errors.As(evalErr, &panicked) {
 			return nil, fmt.Errorf("panic: %v", panicked.Value), false

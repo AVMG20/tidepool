@@ -2,6 +2,7 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -41,6 +42,11 @@ func CreateToken(ctx context.Context, project *models.Project, in NewToken) (mod
 	}
 	if err := checkScopes(in.Scopes, models.ProjectScopes); err != nil {
 		return models.Token{}, "", err
+	}
+	if in.Role == models.RoleAnon {
+		if err := checkAnonScopes(in.Scopes); err != nil {
+			return models.Token{}, "", err
+		}
 	}
 
 	tok, secret, err := newToken(models.TokenProject, project.UserID, in)
@@ -128,6 +134,23 @@ func newToken(kind string, userID int64, in NewToken) (models.Token, string, err
 	}
 	tok.Scopes.V = slices.Compact(slices.Sorted(slices.Values(in.Scopes)))
 	return tok, secret, nil
+}
+
+// ErrAnonScope refuses a scope an anon key may not hold.
+var ErrAnonScope = errors.New("scope not allowed on an anon key")
+
+func checkAnonScopes(scopes []string) error {
+	var bad []string
+	for _, s := range scopes {
+		if !slices.Contains(models.AnonAllowedScopes, s) {
+			bad = append(bad, s)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: anon keys are public (they ship to browsers), so they may only hold %s; %s needs a service key, kept on a server",
+		ErrAnonScope, strings.Join(models.AnonAllowedScopes, ", "), strings.Join(bad, ", "))
 }
 
 func checkScopes(scopes, allowed []string) error {

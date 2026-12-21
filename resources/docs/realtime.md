@@ -113,6 +113,8 @@ The socket closes when the last channel is removed.
 
 The client uses one socket for all channels, pings every 25 seconds, reconnects with backoff (1 s up to 30 s) and resubscribes everything.
 
+A socket opened with a user's token lives as long as that token. When the JS client refreshes the session it sends the new token over the open socket, so the connection stays up. Without a fresh token the server closes the socket when the token expires, with code `4001`; the client then refreshes and reconnects.
+
 ```ts
 tp.realtime.onConnectionChange((state) => setOnline(state === 'open'))
 ```
@@ -145,6 +147,7 @@ Client messages:
 {"type": "leave", "channel": "room1"}
 {"type": "broadcast", "channel": "room1", "event": "cursor", "payload": {"x": 1}}
 {"type": "ping"}
+{"type": "access_token", "id": "t1", "access_token": "<fresh JWT for the same user>"}
 ```
 
 Server messages:
@@ -157,5 +160,7 @@ Server messages:
 {"type": "error", "id": "s1", "message": "unknown event \"CREATE\""}
 {"type": "pong"}
 ```
+
+A connection opened with a JWT closes when the JWT expires: the server sends `{"type": "error", "message": "the access token expired: ..."}` and closes with code `4001` (`token expired`). Send `access_token` with a fresh JWT of the same user before then to keep it open (the server acks it); refresh and reconnect after a 4001. Connections opened with an API key don't expire.
 
 `events` defaults to the three row events, and `"*"` adds `SCHEMA`. `join` without `presence` joins for broadcasts only.

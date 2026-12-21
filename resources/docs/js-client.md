@@ -183,24 +183,35 @@ await tp.auth.signUp({
 await tp.auth.signInWithPassword({ email: 'ada@example.com', password: 'correct horse' })
 ```
 
-From then on every request, including the realtime socket, uses the user's token. In browsers the session is kept in `localStorage`.
+From then on every request, including the realtime socket, uses the user's token. In browsers the session is kept in `localStorage`, and the user stays signed in across visits until they go 30 days without one.
 
 ## Reading the session
 
-`getUser()` asks the server; `getSession()` reads the local session without a request.
+`getUser()` asks the server; `getSession()` reads the local session (and refreshes it first if its access token has expired).
 
 ```ts
 const { data: { user } } = await tp.auth.getUser()
 const { data: { session } } = await tp.auth.getSession()
 
-await tp.auth.signOut()
+await tp.auth.signOut()                      // this device
+await tp.auth.signOut({ scope: 'global' })   // every device
 ```
 
-Tokens last an hour and there are no refresh tokens: sign in again when the session expires.
+## Staying signed in
+
+Access tokens last an hour. The client refreshes the session a minute before that, when a page loads with an expired token, and once after a request is refused with 401, then retries it. Open tabs share the session through `localStorage` and take turns, so only one of them calls the server. The realtime socket gets the new token without reconnecting.
+
+The session only ends when the server refuses a refresh: after 30 days without one, after a sign-out on another device, a password change, or an admin signing the user out. The client then emits `TOKEN_EXPIRED` and `SIGNED_OUT`. Network errors keep the session and retry.
+
+```ts
+await tp.auth.refreshSession()                                                  // refresh now
+await tp.auth.updateUser({ password: 'new password', currentPassword: 'old one' }) // signs out other devices
+await tp.auth.setSession(accessToken, refreshToken)                             // tokens from your server
+```
 
 ## Listening to auth changes
 
-The callback fires right away with `INITIAL_SESSION`, then on `SIGNED_IN`, `SIGNED_OUT`, `USER_UPDATED` and `TOKEN_EXPIRED`.
+The callback fires right away with `INITIAL_SESSION` (after refreshing an expired session), then on `SIGNED_IN`, `TOKEN_REFRESHED`, `USER_UPDATED`, `SIGNED_OUT` and `TOKEN_EXPIRED`.
 
 ```ts
 const { data: { subscription } } = tp.auth.onAuthStateChange((event, session) => {

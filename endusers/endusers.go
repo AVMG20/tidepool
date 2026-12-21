@@ -1,6 +1,8 @@
 // Package endusers manages a project's own users (the people who sign in to
 // the app built on Tidepool). They live in the project database's internal
-// _tp_users table and receive JWTs signed with the project's secret.
+// _tp_users table. Signing in starts a session (in _tp_sessions) that hands
+// out short-lived JWTs signed with the project's secret and a refresh token
+// to get the next one.
 package endusers
 
 import (
@@ -17,8 +19,6 @@ import (
 	"github.com/google/uuid"
 	"go.laravel.com/hash"
 
-	"app/access"
-	"app/models"
 	"app/tursodb"
 )
 
@@ -46,12 +46,15 @@ type NewUser struct {
 	Data     map[string]any `json:"data"`
 }
 
-// Session is what signing up or in returns: an access token and the user.
+// Session is what signing up or in (or refreshing) returns: a short-lived
+// access token, the refresh token for the next one, and the user.
 type Session struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int    `json:"expires_in"`
-	User        User   `json:"user"`
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+	ExpiresAt    int64  `json:"expires_at"`
+	RefreshToken string `json:"refresh_token"`
+	User         User   `json:"user"`
 }
 
 // Create adds a user with a hashed password.
@@ -151,7 +154,7 @@ func List(ctx context.Context, db *tursodb.DB, limit, offset int) ([]User, error
 	return query(ctx, db, `ORDER BY created_at DESC, id LIMIT ? OFFSET ?`, limit, max(offset, 0))
 }
 
-// Delete removes the user with id.
+// Delete removes the user with id and ends their sessions.
 func Delete(ctx context.Context, db *tursodb.DB, id string) error {
 	if err := ensureTable(ctx, db); err != nil {
 		return err
@@ -163,7 +166,35 @@ func Delete(ctx context.Context, db *tursodb.DB, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("%w: user %q", tursodb.ErrNotFound, id)
 	}
-	return nil
+	_, err = SignOutEverywhere(ctx, db, id, "")
+	return err
+}
+
+// ChangePassword sets a new password after checking the current one, and
+// ends all of the user's sessions.
+func ChangePassword(ctx context.Context, db *tursodb.DB, id, current, password string) error {
+	if err := ensureTable(ctx, db); err != nil {
+		return err
+	}
+	if len(password) < 6 || len(password) > 72 {
+		return fmt.Errorf("%w: the password must be 6-72 characters", tursodb.ErrInvalid)
+	}
+	var hashed string
+	if err := db.SQL.QueryRowContext(ctx, `SELECT password_hash FROM _tp_users WHERE id = ?`, id).Scan(&hashed); err != nil {
+		return fmt.Errorf("%w: user %q", tursodb.ErrNotFound, id)
+	}
+	if !hash.Check(current, hashed) {
+		return fmt.Errorf("%w: the current password is wrong", ErrCredentials)
+	}
+	hashed, err := hash.Make(ctx, password)
+	if err != nil {
+		return err
+	}
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE _tp_users SET password_hash = ? WHERE id = ?`, hashed, id); err != nil {
+		return err
+	}
+	_, err = SignOutEverywhere(ctx, db, id, "")
+	return err
 }
 
 // Count returns how many users the project has.
@@ -174,15 +205,6 @@ func Count(ctx context.Context, db *tursodb.DB) (int64, error) {
 	var n int64
 	err := db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM _tp_users`).Scan(&n)
 	return n, err
-}
-
-// Issue signs an access token for the user.
-func Issue(project *models.Project, u User) (Session, error) {
-	token, err := access.SignJWT(project, map[string]any{"sub": u.ID, "email": u.Email, "role": "authenticated"}, TokenTTL)
-	if err != nil {
-		return Session{}, err
-	}
-	return Session{AccessToken: token, TokenType: "bearer", ExpiresIn: int(TokenTTL.Seconds()), User: u}, nil
 }
 
 var ensured sync.Map
@@ -201,6 +223,23 @@ func ensureTable(ctx context.Context, db *tursodb.DB) error {
 )`)
 	if err != nil {
 		return fmt.Errorf("create _tp_users: %w", err)
+	}
+	_, err = db.SQL.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _tp_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  last_used_at TEXT NOT NULL,
+  rotated_at TEXT,
+  expires_at TEXT NOT NULL
+)`)
+	if err == nil {
+		_, err = db.SQL.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS _tp_sessions_user_id ON _tp_sessions (user_id)`)
+	}
+	if err != nil {
+		return fmt.Errorf("create _tp_sessions: %w", err)
 	}
 	ensured.Store(db, true)
 	return nil

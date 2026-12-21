@@ -156,7 +156,7 @@ func (s session) dispatch(req request) (any, *rpcError) {
 }
 
 func (s session) instructions() string {
-	text := `Tidepool is a backend-as-a-service on Turso (SQLite with vectors). Each project has its own database with an auto-generated REST API, end-user auth (email/password, JWTs), file storage with image transforms, realtime over WebSocket, webhooks, and Go functions.
+	text := `Tidepool is a backend-as-a-service on Turso (SQLite with vectors). Each project has its own database with an auto-generated REST API, end-user auth (email/password, hour-long JWTs with refresh tokens), file storage with image transforms, realtime over WebSocket, webhooks, and Go functions.
 
 There is no row-level security. Keys grant coarse scopes (an anon key can read, a service key can do anything) and business rules live in code: Go functions served over HTTP at /functions/v1/{ref}/{slug}, or attached to table writes as hooks in three phases:
 - before_insert/update/delete: in the write's transaction, before the row is written. Validate, reject with tidepool.Reject (nothing is written), or change w.New (e.g. fill read-only columns like prices and totals).

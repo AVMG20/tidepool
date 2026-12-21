@@ -3,6 +3,7 @@ package feature_test
 import (
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"go.laravel.com/db"
@@ -182,4 +183,35 @@ func accountToken(t *testing.T, client *laraveltest.Client, user models.User, sc
 		t.Fatal(err)
 	}
 	return secret
+}
+
+func TestAnonKeysCannotHoldDangerousScopes(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	pat := accountToken(t, client, f.user)
+	base := "/api/v1/projects/" + f.project.Ref + "/tokens"
+
+	for _, scope := range []string{models.ScopeSQL, models.ScopeSchemaWrite, models.ScopeAuthAdmin, models.ScopeFunctions, models.ScopeWebhooks} {
+		client.WithToken(pat).PostJSON(base, map[string]any{"name": "public", "role": "anon", "scopes": []string{models.ScopeDataRead, scope}}).
+			AssertStatus(422).
+			AssertJSONPath("error.code", "invalid_scope").
+			AssertJSONPathWhere("error.message", func(s string) bool { return strings.Contains(s, scope) && strings.Contains(s, "service key") })
+	}
+	client.WithToken(pat).PostJSON(base, map[string]any{"name": "public", "role": "anon", "scopes": []string{models.ScopeDataRead, models.ScopeDataWrite, models.ScopeRealtime}}).
+		AssertCreated()
+
+	m := &mcpClient{t: t, client: client, path: "/mcp/" + f.project.Ref, token: pat}
+	if text, failed := m.call("create_token", map[string]any{"name": "public", "role": "anon", "scopes": []string{models.ScopeSQL}}); !failed || !strings.Contains(text, "service key") {
+		t.Fatalf("MCP should refuse sql on an anon key, got %s", text)
+	}
+
+	// An anon key that got a dangerous scope before this rule existed loses it.
+	_, secret, err := projects.CreateToken(client.Context(), &f.project, projects.NewToken{Name: "old", Role: models.RoleAnon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(client.Context(), `UPDATE tokens SET scopes = '["data:read","sql"]' WHERE name = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+	client.WithToken(secret).PostJSON("/api/v1/projects/"+f.project.Ref+"/sql", map[string]any{"query": "select 1"}).AssertForbidden()
 }

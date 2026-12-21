@@ -17,6 +17,7 @@ import (
 	"app/handlers/adminsettings"
 	"app/handlers/adminusers"
 	"app/handlers/apiprojects"
+	"app/handlers/authsessions"
 	"app/handlers/authtokens"
 	"app/handlers/authuser"
 	"app/handlers/backupdownloads"
@@ -43,6 +44,7 @@ import (
 	"app/handlers/sqlqueries"
 	"app/handlers/storageobjects"
 	"app/handlers/tables"
+	"app/handlers/usersessions"
 	"app/models"
 )
 
@@ -148,6 +150,7 @@ func platformAPI(route *routing.Router, cfg *config.Config) {
 	users.Get("/users", projectusers.Index)
 	users.Post("/users", projectusers.Store)
 	users.Delete("/users/{id}", projectusers.Destroy)
+	users.Delete("/users/{id}/sessions", usersessions.Destroy)
 
 	write := project.Middleware(access.Scope(models.ScopeDataWrite))
 	write.Post("/buckets", buckets.Store)
@@ -172,6 +175,8 @@ func platformBare(route *routing.Router, cfg *config.Config) {
 	signIn := users.Middleware(middleware.ThrottlePerMinute(30).WithBucket("end-user-auth"), access.Scope(models.ScopeDataRead))
 	signIn.Post("/signup", signups.Store)
 	signIn.Post("/token", authtokens.Store)
+	signIn.Post("/logout", authsessions.Destroy)
+	signIn.Put("/user", authuser.Update)
 	users.Get("/user", authuser.Show)
 
 	files := route.Prefix("/storage/v1/{ref}").Middleware(access.Client{})

@@ -47,6 +47,8 @@ A new project gets one anon key and one service key. The service key is shown on
 
 The anon key can't write: browsers write as signed-in users, and hooks decide what each user may change.
 
+An anon key is public, so it can hold at most `data:read`, `data:write` and `realtime`. Asking for any other scope (`sql`, `schema:write`, `auth:admin`, ...) answers `422` with code `invalid_scope`; give those to a service key that stays on a server.
+
 ## Account tokens
 
 Create account tokens under **Account tokens** in the user menu. Their own scopes are `projects:read`, `projects:create` and `projects:delete`.
@@ -74,7 +76,7 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/tokens \
 }
 ```
 
-`role` is `service` (default) or `anon`. `expires_at` is optional. Only you in the dashboard, an account token or the dashboard token can manage tokens; a service key can't mint new keys.
+`role` is `service` (default) or `anon` (scopes limited to `data:read`, `data:write` and `realtime`). `expires_at` is optional. Only you in the dashboard, an account token or the dashboard token can manage tokens; a service key can't mint new keys.
 
 ## Revoking a token
 

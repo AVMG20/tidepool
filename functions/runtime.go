@@ -47,6 +47,8 @@ type Runtime struct {
 	// owner has used up their storage quota.
 	CheckStorage func(ctx context.Context, project *models.Project) error
 
+	watchdog *watchdog
+
 	mu       sync.Mutex
 	pools    map[string]*pool
 	projects map[string]*projectState
@@ -73,6 +75,7 @@ func NewRuntime(turso *tursodb.Manager, fetch *http.Client) *Runtime {
 		turso:    turso,
 		fetch:    fetch,
 		changes:  changes,
+		watchdog: newWatchdog(),
 		pools:    map[string]*pool{},
 		projects: map[string]*projectState{},
 	}
@@ -108,6 +111,9 @@ type invocation struct {
 func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 	ctx, cancel := context.WithTimeout(ctx, inv.timeout)
 	defer cancel()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	defer rt.watchdog.track(stop)()
 	start := time.Now()
 
 	if inv.fn.BuildError != nil {
@@ -143,7 +149,10 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 
 	value, err, ok := prog.call(ctx, inv.entry, c, inv.req, inv.write)
 	rt.release(prog, ok)
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case err != nil && errors.Is(context.Cause(ctx), errMemory):
+		err = &tidepool.Error{Status: http.StatusServiceUnavailable, Message: fmt.Sprintf("function %s was stopped because the server is low on memory; keep data in the database rather than in large slices, maps or strings", inv.fn.Slug)}
+	case errors.Is(err, context.DeadlineExceeded):
 		err = &tidepool.Error{Status: http.StatusGatewayTimeout, Message: fmt.Sprintf("function %s timed out after %s", inv.fn.Slug, inv.timeout)}
 	}
 	return Result{Value: value, Err: err, Logs: c.Logs(), Duration: time.Since(start)}
