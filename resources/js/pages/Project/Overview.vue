@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatBytes, formatDate, formatNumber } from '@/lib/format';
-import { claudeMcp, curlSelect, jsClient, mcpUrl, npmInstall } from '@/lib/snippets';
+import { claudeMcp, curlSelect, jsClient, mcpUrl, sdkDownload } from '@/lib/snippets';
 import type { ActivityTotals, Project, ProjectStats, Table } from '@/types';
 
 const props = defineProps<{ project: Project; stats: ProjectStats; tables: Table[]; health: ActivityTotals }>();
@@ -178,7 +178,7 @@ const steps = computed(() => [
                             <TabsTrigger value="mcp">MCP</TabsTrigger>
                         </TabsList>
                         <TabsContent value="js" class="mt-3 flex flex-col gap-2">
-                            <CodeBlock :code="npmInstall" language="bash" bare />
+                            <CodeBlock :code="sdkDownload(info.url)" language="bash" bare />
                             <CodeBlock :code="jsClient({ ...info, table: firstTable })" language="typescript" title="app.ts" />
                         </TabsContent>
                         <TabsContent value="curl" class="mt-3">

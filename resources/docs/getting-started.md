@@ -73,10 +73,10 @@ Column types are `text`, `integer`, `real`, `numeric`, `boolean`, `json`, `datet
 
 ## Installing the client
 
-Install `@tidepool/js` from npm:
+Download the client and its types next to your code:
 
 ```bash
-npm install @tidepool/js
+curl -O https://your-tidepool.example.com/sdk/tidepool.js -O https://your-tidepool.example.com/sdk/tidepool.d.ts
 ```
 
 Or import it straight from your install, no bundler needed:
@@ -92,7 +92,7 @@ Or import it straight from your install, no bundler needed:
 Create a client with the install URL, the project ref and the anon key. Every call resolves to `{ data, error }`.
 
 ```ts
-import { createClient } from '@tidepool/js'
+import { createClient } from './tidepool.js'
 
 const tp = createClient('https://your-tidepool.example.com', '<ref>', 'tp_anon_...')
 

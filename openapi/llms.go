@@ -64,7 +64,7 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("For frontends and Node. Every call returns `{ data, error }`. Full reference: %s/docs/js-client.md", base)
 	w("")
 	w("```ts")
-	w("import { createClient } from '@tidepool/js' // npm install @tidepool/js, or import '%s/sdk/tidepool.js'", base)
+	w("import { createClient } from './tidepool.js' // download %s/sdk/tidepool.js and tidepool.d.ts, or import that URL", base)
 	w("")
 	w("export const tp = createClient('%s', '%s', '%s')", base, ref, anonKey)
 	w("")

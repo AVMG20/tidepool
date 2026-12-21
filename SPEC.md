@@ -125,10 +125,10 @@ Key UX: a **table editor** (a spreadsheet-like grid with inline cell editing, ad
 
 ## JS client `@tidepool/js` (frontend workstream)
 
-A TypeScript client in the spirit of supabase-js, in `packages/tidepool-js/` (its own package.json, tsconfig and README; zero runtime dependencies; built with `tsc` or `vite build --lib`). It is published two ways: as an npm-ready package, and hosted by every Tidepool install at `/sdk/tidepool.js` (an ESM bundle copied into `public/sdk/`, with `tidepool.d.ts` beside it), so people can `import { createClient } from 'https://<host>/sdk/tidepool.js'`.
+A TypeScript client in the spirit of supabase-js, in `packages/tidepool-js/` (its own package.json, tsconfig and README; zero runtime dependencies; built with `tsc` or `vite build --lib`). It is not on npm: every Tidepool install hosts it at `/sdk/tidepool.js` (an ESM bundle copied into `public/sdk/`, with `tidepool.d.ts` beside it), so people can `import { createClient } from 'https://<host>/sdk/tidepool.js'`.
 
 ```ts
-import { createClient } from '@tidepool/js'
+import { createClient } from './tidepool.js'
 const tp = createClient(TIDEPOOL_URL, PROJECT_REF, TIDEPOOL_ANON_KEY)
 
 const { data, error, count } = await tp.from('todos').select('id,title').eq('done', false).order('created_at', { ascending: false }).limit(20)

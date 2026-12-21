@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useApi } from '@/composables/useApi';
-import { claudeMcp, curlSelect, envFile, esmImport, jsClient, mcpUrl, npmInstall } from '@/lib/snippets';
+import { claudeMcp, curlSelect, envFile, esmImport, jsClient, mcpUrl, sdkDownload } from '@/lib/snippets';
 import type { Project, Table } from '@/types';
 
 const props = defineProps<{ project: Project }>();
@@ -92,7 +92,7 @@ function restoreFocus(e: Event) {
                     <AgentSetup :project="project" />
                 </TabsContent>
                 <TabsContent value="js" class="mt-3 flex min-w-0 flex-col gap-3">
-                    <CodeBlock :code="npmInstall" language="bash" title="Install" />
+                    <CodeBlock :code="sdkDownload(info.url)" language="bash" title="Download the client" />
                     <CodeBlock :code="envFile(info)" language="bash" title=".env" />
                     <CodeBlock :code="jsClient(info)" language="typescript" title="tidepool.ts" />
                     <p v-if="!table" class="text-xs text-muted-foreground">

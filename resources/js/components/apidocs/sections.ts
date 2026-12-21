@@ -50,7 +50,7 @@ export function authenticationSection(ctx: DocContext): GuideSection {
                 id: 'sending-a-key',
                 title: 'Sending a key',
                 text: 'The client sends the key with every request. Once a user signs in, it sends their JWT instead.',
-                js: `import { createClient } from '@tidepool/js'
+                js: `import { createClient } from './tidepool.js'
 
 const tp = createClient('${base}', '${ref}', ${ctx.jsKey})`,
                 curl: `curl '${base}/rest/v1/${ref}/todos' \\

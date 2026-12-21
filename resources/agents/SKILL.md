@@ -82,7 +82,7 @@ For timed work, give a function with `func Job(ctx *tidepool.Context, job *tidep
 ## 4. Build the frontend with the JS client
 
 ```ts
-import { createClient } from '@tidepool/js' // or '{{BASE}}/sdk/tidepool.js' without a bundler
+import { createClient } from './tidepool.js' // download {{BASE}}/sdk/tidepool.js and tidepool.d.ts, or import that URL
 
 export const tp = createClient('{{BASE}}', '<ref>', '<anon key>')
 

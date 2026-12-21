@@ -9,7 +9,7 @@ The JavaScript client for Tidepool, a self-hosted backend on Turso: REST queries
 - API modelled on supabase-js
 
 ```ts
-import { createClient } from '@tidepool/js'
+import { createClient } from './tidepool.js'
 
 const tp = createClient('https://your-tidepool.example.com', '<ref>', 'tp_anon_...')
 
@@ -39,21 +39,22 @@ const { data, error, count } = await tp
 
 ## Install
 
+Every Tidepool install serves the client as a single ES module, with types beside it. Download both next to your code:
+
 ```bash
-npm install @tidepool/js
+curl -O https://your-tidepool.example.com/sdk/tidepool.js -O https://your-tidepool.example.com/sdk/tidepool.d.ts
 ```
 
-Every Tidepool install also serves the client as a single ES module, with types beside it:
+Or import it straight from the server:
 
 ```ts
 import { createClient } from 'https://your-tidepool.example.com/sdk/tidepool.js'
-// types: https://your-tidepool.example.com/sdk/tidepool.d.ts
 ```
 
 ## createClient
 
 ```ts
-import { createClient } from '@tidepool/js'
+import { createClient } from './tidepool.js'
 
 const tp = createClient(
   'https://your-tidepool.example.com', // the install's URL
@@ -292,7 +293,7 @@ Every project has a `users` table with one row per end user, and you shape it li
 `id`, `email`, `created_at`, `last_sign_in_at` and `email_confirmed_at` are kept in sync by Tidepool Auth: nobody can set them, and they can't be dropped, renamed or retyped. Rows are created on sign-up and deleted with the user, never through REST.
 
 ```ts
-import type { User } from '@tidepool/js'
+import type { User } from './tidepool.js'
 
 type Profile = { name: string | null; username: string | null; role: string }
 const { data } = await tp.auth.getUser()

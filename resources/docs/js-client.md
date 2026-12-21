@@ -1,14 +1,16 @@
 # JS client
 
-`@tidepool/js` is a small TypeScript client for one project, with no runtime dependencies. It runs in browsers, Node 18+, Deno, Bun and edge runtimes, and its API follows supabase-js.
+The JS client is a small TypeScript client for one project, with no runtime dependencies. It runs in browsers, Node 18+, Deno, Bun and edge runtimes, and its API follows supabase-js.
 
 ## Installing the client
 
+Every install serves the client as one ES module with its types. Download both next to your code:
+
 ```bash
-npm install @tidepool/js
+curl -O https://your-tidepool.example.com/sdk/tidepool.js -O https://your-tidepool.example.com/sdk/tidepool.d.ts
 ```
 
-Every install also serves the client as one ES module, with types beside it at `/sdk/tidepool.d.ts`:
+Download them again after upgrading Tidepool. In a browser, Deno or an edge runtime you can also import it straight from the server:
 
 ```ts
 import { createClient } from 'https://your-tidepool.example.com/sdk/tidepool.js'
@@ -19,7 +21,7 @@ import { createClient } from 'https://your-tidepool.example.com/sdk/tidepool.js'
 Pass the install URL, the project ref and a key: the anon key in browsers, a service key on servers.
 
 ```ts
-import { createClient } from '@tidepool/js'
+import { createClient } from './tidepool.js'
 
 const tp = createClient('https://your-tidepool.example.com', '<ref>', 'tp_anon_...')
 ```

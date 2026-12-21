@@ -25,7 +25,7 @@ type Page struct {
 var Pages = []Page{
 	{"getting-started", "Getting started", "Create a project, a table and your first rows.", "Getting started"},
 	{"tokens", "Tokens & scopes", "Account tokens, project keys (anon and service) and their scopes.", "Getting started"},
-	{"js-client", "JS client", "The @tidepool/js client: queries, auth, storage, functions and realtime.", "Getting started"},
+	{"js-client", "JS client", "The JavaScript client: queries, auth, storage, functions and realtime.", "Getting started"},
 	{"rest", "REST API", "Every table as a REST endpoint: filters, ordering, paging, counts and vector search.", "Database"},
 	{"backups", "Backups", "Download a project's database, and back it up and restore it.", "Database"},
 	{"auth", "Users & sessions", "End-user sign-up and sign-in, sessions and JWTs.", "Auth"},
@@ -90,7 +90,7 @@ func Index(base string) string {
 	w("")
 	w("- MCP, one project: %s/mcp/<ref> with a project service key (`Authorization: Bearer tp_sk_...`)", base)
 	w("- MCP, all projects: %s/mcp with an account token (`tp_pat_...`); it can create projects", base)
-	w("- JS client: `npm install @tidepool/js`, or import %s/sdk/tidepool.js", base)
+	w("- JS client: download or import %s/sdk/tidepool.js (types in tidepool.d.ts beside it)", base)
 	w("- A project's own guide (URLs, keys, every table with example calls): %s/api/v1/projects/<ref>/llms.txt, or the MCP tool `get_llms_txt`", base)
 	w("")
 	group := ""

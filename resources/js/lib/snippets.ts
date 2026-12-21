@@ -12,7 +12,11 @@ function from(info: ConnectInfo): string {
     return info.table ? `'${info.table}'` : `'your_table' /* replace with one of your tables */`;
 }
 
-export const npmInstall = 'npm install @tidepool/js';
+/** Saves the client, with its types, into the app's source folder. */
+export function sdkDownload(url: string): string {
+    return `curl -O ${url}/sdk/tidepool.js \\
+  -O ${url}/sdk/tidepool.d.ts`;
+}
 
 export function envFile({ url, ref, anonKey }: ConnectInfo): string {
     return `TIDEPOOL_URL=${url}
@@ -22,7 +26,7 @@ TIDEPOOL_ANON_KEY=${anonKey || 'tp_anon_...'}`;
 
 export function jsClient(info: ConnectInfo): string {
     const { url, ref, anonKey } = info;
-    return `import { createClient } from '@tidepool/js'
+    return `import { createClient } from './tidepool.js'
 
 const tp = createClient(
   '${url}',
@@ -112,7 +116,7 @@ This app's backend is the Tidepool project "${name}" (ref \`${ref}\`) at ${url}.
 
 - Read ${url}/skill.md before changing tables, auth, hooks or code that talks to the backend.
 - MCP server: ${url}/mcp/${ref} for tables, rows, hooks, functions and users.
-- Frontend: \`createClient('${url}', '${ref}', '${anonKey || '<anon key>'}')\` from \`@tidepool/js\`.
+- Frontend: \`createClient('${url}', '${ref}', '${anonKey || '<anon key>'}')\` from \`${url}/sdk/tidepool.js\` (download it next to your code, with \`tidepool.d.ts\`).
 - Business rules and who may read what live in Tidepool hooks (Go), not in the frontend.`;
 }
 

@@ -28,7 +28,7 @@ import { useScrollSpy } from "@/composables/useScrollSpy";
 import ProjectLayout from "@/layouts/ProjectLayout.vue";
 import { formatNumber } from "@/lib/format";
 import type { TocEntry } from "@/lib/markdown";
-import { npmInstall } from "@/lib/snippets";
+import { sdkDownload } from "@/lib/snippets";
 import { cn } from "@/lib/utils";
 import type { ProjectProps, Table } from "@/types";
 
@@ -164,10 +164,10 @@ const baseUrls = computed(() => {
 
 const setup = computed(() =>
   lang.value === "js"
-    ? `${npmInstall}
+    ? `${sdkDownload(project.value.api_url)}
 
-import { createClient } from '@tidepool/js'
-// Without a bundler: import { createClient } from '${project.value.api_url}/sdk/tidepool.js'
+import { createClient } from './tidepool.js'
+// Or straight from this server: import { createClient } from '${project.value.api_url}/sdk/tidepool.js'
 
 const tp = createClient(
   '${project.value.api_url}',
@@ -372,7 +372,7 @@ function navClass(active: boolean) {
             >
               <h2 class="text-lg font-semibold tracking-tight">Connecting</h2>
               <DocText
-                source="Install the client from npm or import it from this server. Any HTTP client works too: the REST API follows PostgREST conventions."
+                source="Download the client next to your code or import it from this server. Any HTTP client works too: the REST API follows PostgREST conventions."
               />
               <CodeBlock
                 :code="setup"
