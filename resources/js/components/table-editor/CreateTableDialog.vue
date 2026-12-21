@@ -53,17 +53,39 @@ function reset() {
     form.name = '';
     form.timestamps = true;
     form.idType = 'integer';
+    addedKeyRow = null;
     form.columns = [blank({ name: 'title' })];
     error.value = null;
 }
 watch(open, (o) => o && reset(), { immediate: true });
 
-const ID_TYPES = [
-    { value: 'integer', label: 'integer' },
-    { value: 'uuid', label: 'uuid' },
-] as const;
+type KeyMode = 'integer' | 'uuid' | 'custom';
+const KEY_MODES: KeyMode[] = ['integer', 'uuid', 'custom'];
 
 const hasPk = computed(() => form.columns.some((c) => c.primary_key));
+// Ticking PK on any column means a custom key; otherwise Tidepool adds the id.
+const keyMode = computed<KeyMode>(() => (hasPk.value ? 'custom' : form.idType));
+// The row "custom" added, so switching back can take it out again.
+let addedKeyRow: number | null = null;
+
+function chooseKey(mode: KeyMode) {
+    if (mode === 'custom') {
+        if (hasPk.value) return;
+        const id = form.columns.find((c) => c.name.trim() === 'id');
+        if (id) {
+            id.primary_key = true;
+        } else {
+            const row = blank({ name: 'id', type: 'text', primary_key: true });
+            addedKeyRow = row.id;
+            form.columns.unshift(row);
+        }
+        return;
+    }
+    form.idType = mode;
+    form.columns.forEach((c) => (c.primary_key = false));
+    form.columns = form.columns.filter((c) => !(c.id === addedKeyRow && c.name.trim() === 'id' && !c.default.trim()));
+    addedKeyRow = null;
+}
 const refTargets = computed(() =>
     props.tables
         .filter((t) => t.type !== 'view')
@@ -147,38 +169,36 @@ async function submit() {
                 <div class="flex flex-col gap-2">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-medium text-muted-foreground">Columns</span>
-                        <div v-if="!hasPk" class="flex items-center gap-2 text-xs text-muted-foreground">
-                            <span class="hidden sm:inline">Adds an <code class="font-mono">id</code> primary key:</span>
-                            <div role="radiogroup" aria-label="Type of the id primary key" class="flex rounded-md border p-0.5">
+                        <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span class="hidden sm:inline">Primary key:</span>
+                            <div role="radiogroup" aria-label="Primary key" class="flex rounded-md border p-0.5">
                                 <button
-                                    v-for="o in ID_TYPES"
-                                    :key="o.value"
+                                    v-for="m in KEY_MODES"
+                                    :key="m"
                                     type="button"
                                     role="radio"
-                                    :aria-checked="form.idType === o.value"
+                                    :aria-checked="keyMode === m"
                                     class="rounded-[5px] px-2 py-0.5 font-mono transition-colors"
-                                    :class="form.idType === o.value ? 'bg-accent text-foreground' : 'hover:text-foreground'"
-                                    @click="form.idType = o.value"
+                                    :class="keyMode === m ? 'bg-accent text-foreground' : 'hover:text-foreground'"
+                                    @click="chooseKey(m)"
                                 >
-                                    {{ o.label }}
+                                    {{ m }}
                                 </button>
                             </div>
                             <Tooltip>
                                 <TooltipTrigger as-child>
-                                    <Info class="size-3.5" aria-label="About the id types" tabindex="0" />
+                                    <Info class="size-3.5" aria-label="About primary keys" tabindex="0" />
                                 </TooltipTrigger>
-                                <TooltipContent class="max-w-64">
-                                    <p><b>integer</b>: 1, 2, 3… Short and fast.</p>
+                                <TooltipContent class="max-w-72">
+                                    <p><b>integer</b>: adds <code>id</code> as 1, 2, 3… Short and fast.</p>
                                     <p class="mt-1">
-                                        <b>uuid</b>: a time-ordered UUIDv7 made on insert. Not guessable, and clients or other systems can create
-                                        ids themselves.
+                                        <b>uuid</b>: adds <code>id</code> as a time-ordered UUIDv7 made on insert. Not guessable, and clients or
+                                        other systems can make ids themselves.
                                     </p>
+                                    <p class="mt-1"><b>custom</b>: you pick the key. Tick PK on your own column(s), with any type, default and rules.</p>
                                 </TooltipContent>
                             </Tooltip>
                         </div>
-                        <span v-else class="flex items-center gap-1 text-xs text-muted-foreground">
-                            <Info class="size-3.5" /> Using your primary key column.
-                        </span>
                     </div>
                     <div class="overflow-x-auto rounded-md border">
                         <table class="w-full min-w-[760px] text-xs">
