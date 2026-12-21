@@ -48,7 +48,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll));
     >
         <div class="mx-auto flex h-14 max-w-7xl items-center gap-8 px-4 sm:px-6">
             <Link href="/" aria-label="Tidepool home" class="shrink-0"><AppLogo /></Link>
-            <nav aria-label="Main" class="hidden items-center gap-6 text-sm md:flex">
+            <nav aria-label="Main" class="hidden items-center gap-6 text-sm lg:flex">
                 <Link
                     v-for="l in links"
                     :key="l.href"
@@ -78,7 +78,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll));
                 </template>
                 <DropdownMenu>
                     <DropdownMenuTrigger as-child>
-                        <Button variant="ghost" size="icon-sm" class="md:hidden" aria-label="Open menu"><Menu /></Button>
+                        <Button variant="ghost" size="icon-sm" class="lg:hidden" aria-label="Open menu"><Menu /></Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" class="w-52">
                         <DropdownMenuItem v-for="l in links" :key="l.href" as-child>
