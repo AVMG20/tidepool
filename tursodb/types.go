@@ -172,7 +172,7 @@ func encode(col Column, v any) (string, any, error) {
 		}
 		return "?", string(b), nil
 	case time.Time:
-		return "?", x.UTC().Format(time.RFC3339Nano), nil
+		return "?", formatTime(x), nil
 	}
 
 	return "?", v, nil
@@ -208,7 +208,7 @@ func decode(col *Column, v any) any {
 			if col.Kind == KindDate {
 				return t.Format("2006-01-02")
 			}
-			return t.UTC().Format(time.RFC3339Nano)
+			return formatTime(t)
 		}
 	}
 
@@ -218,7 +218,7 @@ func decode(col *Column, v any) any {
 func plain(v any) any {
 	switch x := v.(type) {
 	case time.Time:
-		return x.UTC().Format(time.RFC3339Nano)
+		return formatTime(x)
 	case []byte:
 		return append([]byte(nil), x...)
 	}
@@ -262,4 +262,16 @@ func toVector(v any) ([]float32, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("vector must be an array of numbers")
+}
+
+// formatTime writes a datetime the way Tidepool stores them: UTC with
+// milliseconds (2026-01-02T15:04:05.870Z), keeping finer precision when the
+// value has it. RFC3339Nano alone would drop trailing zeros (".87Z"), and
+// such values no longer compare correctly as text.
+func formatTime(t time.Time) string {
+	t = t.UTC()
+	if t.Nanosecond()%int(time.Millisecond) == 0 {
+		return t.Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	return t.Format(time.RFC3339Nano)
 }

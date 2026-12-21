@@ -52,7 +52,7 @@ func TestTimestampsAreSetAndRefreshed(t *testing.T) {
 		t.Fatalf("a client must not set updated_at, got %v", err)
 	}
 	rows, err = db.Update(ctx, "posts", []Filter{{Column: "id", Op: "eq", Value: 1}}, map[string]any{"updated_at": "2000-01-01T00:00:00Z"}, service)
-	if err != nil || rows[0]["updated_at"] != "2000-01-01T00:00:00Z" {
+	if err != nil || rows[0]["updated_at"] != "2000-01-01T00:00:00.000Z" {
 		t.Fatalf("the service role may set updated_at explicitly: %v %v", rows, err)
 	}
 
@@ -151,5 +151,15 @@ func TestUUIDPrimaryKey(t *testing.T) {
 
 	if _, err := db.CreateTable(ctx, TableDef{Name: "bad", IDType: "bigint"}); err == nil {
 		t.Fatal("unknown id_type should fail")
+	}
+}
+
+func TestFormatTimeKeepsMilliseconds(t *testing.T) {
+	at := time.Date(2026, 12, 21, 13, 21, 37, 870_000_000, time.UTC)
+	if got := formatTime(at); got != "2026-12-21T13:21:37.870Z" {
+		t.Fatalf("got %s", got)
+	}
+	if got := formatTime(at.Add(1500)); got != "2026-12-21T13:21:37.8700015Z" {
+		t.Fatalf("finer precision: got %s", got)
 	}
 }

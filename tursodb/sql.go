@@ -217,7 +217,7 @@ func display(v any) any {
 		}
 		return "x'" + strings.ToUpper(hex.EncodeToString(x)) + "'"
 	case time.Time:
-		return x.UTC().Format(time.RFC3339Nano)
+		return formatTime(x)
 	}
 	return v
 }
