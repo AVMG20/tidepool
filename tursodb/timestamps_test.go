@@ -99,3 +99,57 @@ func TestTimestampsAreSetAndRefreshed(t *testing.T) {
 		t.Fatal("turning read_only off on an automatic column should stick")
 	}
 }
+
+func TestUUIDPrimaryKey(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(t.TempDir())
+	defer m.Close()
+	db, err := m.Create(ctx, "uuidpk1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tbl, err := db.CreateTable(ctx, TableDef{Name: "notes", IDType: "uuid", Columns: []ColumnDef{{Name: "body", Type: KindText}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := tbl.Column("id"); id == nil || !id.PrimaryKey || id.Kind != KindUUID || !id.NotNull {
+		t.Fatalf("id column: %+v", id)
+	}
+	if _, err := db.CreateTable(ctx, TableDef{Name: "comments", Columns: []ColumnDef{
+		{Name: "note_id", Type: KindUUID, References: &Reference{Table: "notes", OnDelete: "cascade"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	actor := Actor{Role: "service", Source: "test"}
+	rows, err := db.Insert(ctx, "notes", []map[string]any{{"body": "a"}, {"body": "b"}}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := rows[0]["id"].(string), rows[1]["id"].(string)
+	if len(a) != 36 || a[14] != '7' || a == b {
+		t.Fatalf("ids %q %q", a, b)
+	}
+	if _, err := db.Insert(ctx, "comments", []map[string]any{{"note_id": a}}, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Insert(ctx, "comments", []map[string]any{{"note_id": "00000000-0000-7000-8000-000000000000"}}, actor); err == nil {
+		t.Fatal("foreign key to a missing note should fail")
+	}
+	upd, err := db.Update(ctx, "notes", []Filter{{Column: "id", Op: "eq", Value: a}}, map[string]any{"body": "A"}, actor)
+	if err != nil || len(upd) != 1 {
+		t.Fatalf("update by uuid: %v %v", upd, err)
+	}
+	if _, err := db.Delete(ctx, "notes", []Filter{{Column: "id", Op: "eq", Value: a}}, actor); err != nil {
+		t.Fatal(err)
+	}
+	left, _, _ := db.Select(ctx, "comments", Query{})
+	if len(left) != 0 {
+		t.Fatalf("cascade left %v", left)
+	}
+
+	if _, err := db.CreateTable(ctx, TableDef{Name: "bad", IDType: "bigint"}); err == nil {
+		t.Fatal("unknown id_type should fail")
+	}
+}

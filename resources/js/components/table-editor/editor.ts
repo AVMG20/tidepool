@@ -58,6 +58,7 @@ export function friendlyDefault(value: string | null | undefined, auto?: Column[
     if (value === null || value === undefined) return null;
     const v = value.trim().replace(/^\((.*)\)$/s, '$1').trim();
     if (/strftime\(.*'now'\)/i.test(v) || /^current_timestamp$/i.test(v) || /date\('now'\)/i.test(v)) return 'now()';
+    if (/uuid7_str\(\)/i.test(v)) return 'uuid7()';
     if (/uuid4_str\(\)|gen_random_uuid/i.test(v)) return 'uuid()';
     if (/^'.*'$/s.test(v)) return v.slice(1, -1).replace(/''/g, "'");
     return v;
@@ -164,7 +165,8 @@ export const DEFAULT_PRESETS: { label: string; value: string; kinds?: Kind[]; hi
     { label: 'now()', value: 'now()', kinds: ['datetime', 'date', 'text'], hint: 'The time of the insert, unless the client sends a value.' },
     { label: 'created()', value: 'created()', kinds: ['datetime', 'date'], hint: 'Set on insert. Clients cannot change it.' },
     { label: 'updated()', value: 'updated()', kinds: ['datetime', 'date'], hint: 'Set on insert and on every update. Clients cannot change it.' },
-    { label: 'uuid()', value: 'uuid()', kinds: ['uuid', 'text'] },
+    { label: 'uuid()', value: 'uuid()', kinds: ['uuid', 'text'], hint: 'A random UUIDv4.' },
+    { label: 'uuid7()', value: 'uuid7()', kinds: ['uuid', 'text'], hint: 'A time-ordered UUIDv7: sorts by creation time.' },
     { label: 'true', value: 'true', kinds: ['boolean'] },
     { label: 'false', value: 'false', kinds: ['boolean'] },
     { label: '0', value: '0', kinds: ['integer', 'real', 'numeric'] },

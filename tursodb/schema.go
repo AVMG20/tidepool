@@ -283,12 +283,17 @@ func (c *ColumnDef) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// TableDef describes a table to create. Without a primary key column, an
-// integer `id` primary key is added. Timestamps adds created_at.
+// CreateTable creates a table. Without a primary key column, an `id`
+// primary key of def.IDType is added. Timestamps adds created_at and updated_at.
 type TableDef struct {
 	Name       string      `json:"name"`
 	Columns    []ColumnDef `json:"columns"`
 	Timestamps bool        `json:"timestamps"`
+
+	// IDType is the type of the `id` primary key added when no column is
+	// the primary key: "integer" (the default, auto-increment) or "uuid"
+	// (a time-ordered UUIDv7 string generated on insert).
+	IDType string `json:"id_type,omitempty"`
 }
 
 func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
@@ -301,8 +306,17 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 	for _, c := range cols {
 		hasPK = hasPK || c.PrimaryKey
 	}
-	if !hasPK {
-		cols = append([]ColumnDef{{Name: "id", Type: KindInteger, PrimaryKey: true}}, cols...)
+	switch strings.ToLower(def.IDType) {
+	case "", "integer", "int":
+		if !hasPK {
+			cols = append([]ColumnDef{{Name: "id", Type: KindInteger, PrimaryKey: true}}, cols...)
+		}
+	case "uuid":
+		if !hasPK {
+			cols = append([]ColumnDef{{Name: "id", Type: KindUUID, PrimaryKey: true, NotNull: true}}, cols...)
+		}
+	default:
+		return nil, fmt.Errorf("%w: id_type must be integer or uuid, not %q", ErrInvalid, def.IDType)
 	}
 	if def.Timestamps && !hasColumn(cols, "created_at") {
 		created := "created()"
@@ -826,7 +840,9 @@ func columnSQL(c ColumnDef) (string, error) {
 	if c.PrimaryKey {
 		s += " PRIMARY KEY"
 	}
-	if c.NotNull && !c.PrimaryKey {
+	// An INTEGER PRIMARY KEY is the rowid and can't be NULL; any other
+	// primary key can unless it says NOT NULL (an SQLite quirk).
+	if c.NotNull && (!c.PrimaryKey || c.Type != KindInteger) {
 		s += " NOT NULL"
 	}
 	if c.Unique && !c.PrimaryKey {
@@ -838,7 +854,7 @@ func columnSQL(c ColumnDef) (string, error) {
 		}
 		s += " DEFAULT " + DefaultSQL(c.Type, *c.Default)
 	} else if c.PrimaryKey && c.Type == KindUUID {
-		s += " DEFAULT (uuid4_str())"
+		s += " DEFAULT (uuid7_str())"
 	}
 	if r := c.References; r != nil {
 		if err := checkIdent("table", r.Table); err != nil {
@@ -870,6 +886,8 @@ func DefaultSQL(kind Kind, v string) string {
 		return "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
 	case "uuid()", "gen_random_uuid()":
 		return "(uuid4_str())"
+	case "uuid7()":
+		return "(uuid7_str())"
 	case "true":
 		return "1"
 	case "false":

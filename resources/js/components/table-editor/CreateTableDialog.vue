@@ -43,7 +43,7 @@ const blank = (over: Partial<Row> = {}): Row => ({
     ...over,
 });
 
-const form = reactive({ name: '', timestamps: true, columns: [] as Row[] });
+const form = reactive({ name: '', timestamps: true, idType: 'integer' as 'integer' | 'uuid', columns: [] as Row[] });
 const saving = ref(false);
 const error = ref<string | null>(null);
 const api = useApi();
@@ -52,10 +52,16 @@ const page = usePage<ProjectProps>();
 function reset() {
     form.name = '';
     form.timestamps = true;
+    form.idType = 'integer';
     form.columns = [blank({ name: 'title' })];
     error.value = null;
 }
 watch(open, (o) => o && reset(), { immediate: true });
+
+const ID_TYPES = [
+    { value: 'integer', label: 'integer' },
+    { value: 'uuid', label: 'uuid' },
+] as const;
 
 const hasPk = computed(() => form.columns.some((c) => c.primary_key));
 const refTargets = computed(() =>
@@ -63,6 +69,14 @@ const refTargets = computed(() =>
         .filter((t) => t.type !== 'view')
         .flatMap((t) => t.columns.filter((c) => c.primary_key || c.unique).map((c) => `${t.name}.${c.name}`)),
 );
+// A foreign key column takes the type of the column it points at (uuid ids need uuid columns).
+function matchReferenceType(c: Row) {
+    if (!c.references || c.references === '__none__') return;
+    const [table, column] = c.references.split('.');
+    const target = props.tables.find((t) => t.name === table)?.columns.find((col) => col.name === column);
+    if (target && target.kind !== 'vector') c.type = target.kind;
+}
+
 const nameValid = computed(() => /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(form.name));
 
 async function submit() {
@@ -87,7 +101,12 @@ async function submit() {
         });
     saving.value = true;
     error.value = null;
-    const res = await api.post<Table>('/tables', { name: form.name, columns, timestamps: form.timestamps });
+    const res = await api.post<Table>('/tables', {
+        name: form.name,
+        columns,
+        timestamps: form.timestamps,
+        id_type: hasPk.value ? undefined : form.idType,
+    });
     saving.value = false;
     if (res.error) {
         error.value = res.error.message;
@@ -128,9 +147,37 @@ async function submit() {
                 <div class="flex flex-col gap-2">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-medium text-muted-foreground">Columns</span>
-                        <span v-if="!hasPk" class="flex items-center gap-1 text-xs text-muted-foreground">
-                            <Info class="size-3.5" /> No primary key chosen: an <code class="font-mono">id integer</code> primary
-                            key is added for you.
+                        <div v-if="!hasPk" class="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span class="hidden sm:inline">Adds an <code class="font-mono">id</code> primary key:</span>
+                            <div role="radiogroup" aria-label="Type of the id primary key" class="flex rounded-md border p-0.5">
+                                <button
+                                    v-for="o in ID_TYPES"
+                                    :key="o.value"
+                                    type="button"
+                                    role="radio"
+                                    :aria-checked="form.idType === o.value"
+                                    class="rounded-[5px] px-2 py-0.5 font-mono transition-colors"
+                                    :class="form.idType === o.value ? 'bg-accent text-foreground' : 'hover:text-foreground'"
+                                    @click="form.idType = o.value"
+                                >
+                                    {{ o.label }}
+                                </button>
+                            </div>
+                            <Tooltip>
+                                <TooltipTrigger as-child>
+                                    <Info class="size-3.5" aria-label="About the id types" tabindex="0" />
+                                </TooltipTrigger>
+                                <TooltipContent class="max-w-64">
+                                    <p><b>integer</b>: 1, 2, 3… Short and fast.</p>
+                                    <p class="mt-1">
+                                        <b>uuid</b>: a time-ordered UUIDv7 made on insert. Not guessable, and clients or other systems can create
+                                        ids themselves.
+                                    </p>
+                                </TooltipContent>
+                            </Tooltip>
+                        </div>
+                        <span v-else class="flex items-center gap-1 text-xs text-muted-foreground">
+                            <Info class="size-3.5" /> Using your primary key column.
                         </span>
                     </div>
                     <div class="overflow-x-auto rounded-md border">
@@ -193,7 +240,7 @@ async function submit() {
                                         </datalist>
                                     </td>
                                     <td>
-                                        <Select v-model="c.references">
+                                        <Select v-model="c.references" @update:model-value="matchReferenceType(c)">
                                             <SelectTrigger size="sm" class="w-full font-mono text-xs" :aria-label="`Column ${i + 1} references`">
                                                 <SelectValue placeholder="—" />
                                             </SelectTrigger>

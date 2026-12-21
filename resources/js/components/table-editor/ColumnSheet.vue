@@ -73,6 +73,14 @@ watch(
         }
     },
 );
+// A new foreign key column takes the type of the column it points at (uuid ids need uuid columns).
+watch(
+    () => [form.refTable, form.refColumn],
+    () => {
+        const target = refColumns.value.find((c) => c.name === form.refColumn);
+        if (!editing.value && target && target.kind !== 'vector') form.type = target.kind;
+    },
+);
 const presets = computed(() => DEFAULT_PRESETS.filter((p) => !p.kinds || p.kinds.includes(form.type)));
 const defaultHint = computed(
     () =>

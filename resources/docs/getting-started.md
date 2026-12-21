@@ -35,7 +35,7 @@ The response holds `project`, `anon_key` and `service_key`.
 
 ## Creating a table
 
-Use the Table editor, the SQL editor or the management API. A table without a primary key gets an integer `id`, and `timestamps` adds `created_at`.
+Use the Table editor, the SQL editor or the management API. A table without a primary key gets an `id`: an auto-increment integer, or a UUID with `"id_type": "uuid"`. `timestamps` adds `created_at` and `updated_at`.
 
 ```bash
 curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/tables \
@@ -43,6 +43,7 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/tables \
   -H "Content-Type: application/json" \
   -d '{
     "name": "todos",
+    "id_type": "uuid",
     "timestamps": true,
     "columns": [
       {"name": "title", "type": "text", "not_null": true},
@@ -51,7 +52,7 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/tables \
   }'
 ```
 
-Column types are `text`, `integer`, `real`, `numeric`, `boolean`, `json`, `datetime`, `date`, `uuid`, `blob` and `vector` (with `dimensions`). Defaults accept `now()` and `uuid()`.
+Column types are `text`, `integer`, `real`, `numeric`, `boolean`, `json`, `datetime`, `date`, `uuid`, `blob` and `vector` (with `dimensions`). Defaults accept `now()`, `uuid()` (random) and `uuid7()` (time-ordered).
 
 ## Installing the client
 

@@ -89,6 +89,8 @@ export interface TableDef {
     name: string;
     columns: ColumnDef[];
     timestamps: boolean;
+    /** Type of the `id` added when no column is the primary key. */
+    id_type?: 'integer' | 'uuid';
 }
 
 export interface SqlResult {

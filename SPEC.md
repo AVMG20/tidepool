@@ -38,7 +38,7 @@ Account level (`access.Account{}`):
 
 Project level (`/v1/projects/{ref}`, `access.Project{}` plus scopes):
 - `GET /` → project + stats `{tables, rows, size_bytes, functions, webhooks, buckets, users}`
-- `GET /tables` · `POST /tables` (body `tursodb.TableDef`) · `GET /tables/{table}` · `PATCH /tables/{table} {name}` · `DELETE /tables/{table}`. Writes need `schema:write`.
+- `GET /tables` · `POST /tables` (body `tursodb.TableDef` `{name, columns, timestamps?, id_type?}`; without a primary key column an `id` is added, `integer` by default or `uuid` for a UUIDv7 string) · `GET /tables/{table}` · `PATCH /tables/{table} {name}` · `DELETE /tables/{table}`. Writes need `schema:write`.
 - `POST /tables/{table}/columns` (`tursodb.ColumnDef`) · `PATCH /tables/{table}/columns/{column}` (a full ColumnDef runs AlterColumn; `{name}` alone renames) · `DELETE /tables/{table}/columns/{column}`
 - `POST /tables/{table}/indexes {name?, columns, unique}` · `DELETE /indexes/{name}`
 - `POST /sql {query, params?}` → `{results: Result[]}` or 400 `{error: {code, message, statement_index}, results}` (needs `sql`)
