@@ -1,7 +1,11 @@
 package registrations
 
 import (
+	"context"
+	"errors"
+
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/hash"
 	"go.laravel.com/inertia"
@@ -56,14 +60,19 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	user := models.User{Name: form.Name, Email: form.Email, Password: hashed}
-	if err := model.Create(r, &user); err != nil {
-		return web.Fail(err)
-	}
-
-	if invite != nil {
-		if err := admin.Redeem(r, invite); err != nil {
-			return web.Fail(err)
+	err = db.Transaction(r, func(ctx context.Context) error {
+		if invite != nil {
+			if err := admin.Redeem(ctx, invite); err != nil {
+				return err
+			}
 		}
+		return model.Create(ctx, &user)
+	})
+	if errors.Is(err, admin.ErrInvite) {
+		return web.Invalid("email", err.Error())
+	}
+	if err != nil {
+		return web.Fail(err)
 	}
 
 	if err := event.Dispatch(r, auth.Registered[models.User]{User: user}); err != nil {

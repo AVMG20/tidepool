@@ -138,12 +138,18 @@ func open(r *web.Request) (*tursodb.DB, *tursodb.Table, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	table, err := db.Table(r, r.PathValue("table"))
+	table, err := db.Schema(r, r.PathValue("table"))
 	return db, table, err
 }
 
 func filtered(r *web.Request) (*tursodb.DB, *tursodb.Table, []tursodb.Filter, error) {
-	filters, err := restapi.Filters(r.URL.Query())
+	params := r.URL.Query()
+	for _, name := range []string{"limit", "offset", "order"} {
+		if params.Has(name) {
+			return nil, nil, nil, fmt.Errorf("%w: %s doesn't apply to updates and deletes; they change every row the filters match", tursodb.ErrInvalid, name)
+		}
+	}
+	filters, err := restapi.Filters(params)
 	if err != nil {
 		return nil, nil, nil, err
 	}

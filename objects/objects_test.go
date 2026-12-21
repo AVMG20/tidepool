@@ -77,8 +77,8 @@ func TestRendersAreEvictedLeastRecentlyUsedFirst(t *testing.T) {
 			t.Errorf("%s exists = %v, want %v", filepath.Base(path), err == nil, want)
 		}
 	}
-	if s.images.Size() > 2*size {
-		t.Errorf("cache holds %d bytes, over its %d limit", s.images.Size(), 2*size)
+	if s.images.size > 2*size {
+		t.Errorf("cache holds %d bytes, over its %d limit", s.images.size, 2*size)
 	}
 
 	if _, err := s.write(project.Ref, bucket, Upload{Name: "a.png", Body: bytes.NewReader(pngBytes(t, 16, 16))}, nil); err != nil {
@@ -87,8 +87,8 @@ func TestRendersAreEvictedLeastRecentlyUsedFirst(t *testing.T) {
 	if _, err := os.Stat(a); err == nil {
 		t.Error("overwriting the object should remove its renders")
 	}
-	if s.images.Size() != 0 {
-		t.Errorf("cache size is %d after invalidation, want 0", s.images.Size())
+	if s.images.size != 0 {
+		t.Errorf("cache size is %d after invalidation, want 0", s.images.size)
 	}
 }
 
@@ -123,4 +123,15 @@ func pngBytes(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestResizingRefusesHugeResults(t *testing.T) {
+	// 5000 wide would make this 1x4000 strip 20 million pixels high.
+	strip := image.NewNRGBA(image.Rect(0, 0, 1, 4000))
+	if _, err := resize(strip, Transform{Width: 5000}); !errors.Is(err, tursodb.ErrInvalid) {
+		t.Fatalf("resize = %v, want ErrInvalid", err)
+	}
+	if img, err := resize(strip, Transform{Height: 100}); err != nil || img.Bounds().Dy() != 100 {
+		t.Fatalf("resize to 100 high: %v", err)
+	}
 }

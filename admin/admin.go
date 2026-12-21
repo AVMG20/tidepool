@@ -14,6 +14,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
@@ -121,9 +122,15 @@ func Invite(ctx context.Context, token, email string) (models.Invite, error) {
 	return inv, nil
 }
 
-// Redeem counts one use of an invite.
+// Redeem counts one use of an invite, unless its last one was just taken.
 func Redeem(ctx context.Context, inv *models.Invite) error {
-	return model.Increment(ctx, inv, "uses", 1)
+	n, err := model.Query[models.Invite]().WhereEq("id", inv.ID).
+		WhereRaw("(max_uses is null or uses < max_uses)").
+		Update(ctx, db.Values{"uses": db.Raw("uses + 1")})
+	if err == nil && n == 0 {
+		return ErrInvite
+	}
+	return err
 }
 
 // CanRegister reports whether email may register now, given the mode and

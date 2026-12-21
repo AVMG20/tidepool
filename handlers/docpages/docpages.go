@@ -43,16 +43,18 @@ func Show(r *web.Request) *web.Response {
 		"pages": agentdocs.Pages,
 		"base":  base,
 	}
-	if current, i, ok := agentdocs.Find(slug); ok {
-		md, _ := agentdocs.Markdown(slug, base)
-		props["page"] = current
-		props["markdown"] = md
-		if i > 0 {
-			props["prev"] = agentdocs.Pages[i-1]
-		}
-		if i < len(agentdocs.Pages)-1 {
-			props["next"] = agentdocs.Pages[i+1]
-		}
+	current, i, ok := agentdocs.Find(slug)
+	if !ok {
+		return inertia.Render("Docs/Show", props).WithStatus(404)
+	}
+	md, _ := agentdocs.Markdown(slug, base)
+	props["page"] = current
+	props["markdown"] = md
+	if i > 0 {
+		props["prev"] = agentdocs.Pages[i-1]
+	}
+	if i < len(agentdocs.Pages)-1 {
+		props["next"] = agentdocs.Pages[i+1]
 	}
 	return inertia.Render("Docs/Show", props)
 }

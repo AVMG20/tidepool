@@ -565,9 +565,9 @@ describe('storage', () => {
 
     it('lists objects through the management API', async () => {
         const { tp, calls } = client(json([{ name: 'a.png' }]));
-        const { data } = await tp.storage.from('avatars').list('people/');
+        const { data } = await tp.storage.from('avatars').list('people/', { limit: 10, offset: 20 });
         expect(data).toEqual([{ name: 'a.png' }]);
-        expect(calls[0]!.url).toBe(`${URL_}/api/v1/projects/${REF}/buckets/avatars/objects?prefix=people%2F`);
+        expect(calls[0]!.url).toBe(`${URL_}/api/v1/projects/${REF}/buckets/avatars/objects?prefix=people%2F&limit=10&offset=20`);
     });
 
     it('says how long to wait when uploads are throttled', async () => {
@@ -934,5 +934,14 @@ describe('OAuth sign-in', () => {
 
         const last = await tp.auth.unlinkIdentity({ provider: 'google' });
         expect(last.error?.status).toBe(400);
+    });
+});
+
+describe('integers beyond 2^53', () => {
+    it('come back exact, as strings', async () => {
+        const body = '[{"id":9007199254740993,"n":1,"r":0.12345678901234567,"s":"9007199254740993"}]';
+        const { tp } = client(new Response(body, { headers: { 'content-type': 'application/json' } }));
+        const { data } = await tp.from('items').select('*');
+        expect(data).toEqual([{ id: '9007199254740993', n: 1, r: 0.12345678901234567, s: '9007199254740993' }]);
     });
 });

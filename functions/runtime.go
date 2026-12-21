@@ -48,7 +48,7 @@ const (
 type Runtime struct {
 	turso   *tursodb.Manager
 	fetch   *http.Client
-	changes <-chan tursodb.Change
+	changes *tursodb.Queue
 
 	// CheckStorage, when set, refuses function writes once the project's
 	// owner has used up their storage quota.
@@ -88,11 +88,10 @@ type projectState struct {
 // NewRuntime runs functions against turso's databases; fetch is the client
 // behind ctx.Fetch.
 func NewRuntime(turso *tursodb.Manager, fetch *http.Client) *Runtime {
-	changes, _ := turso.Bus.Subscribe("")
 	return &Runtime{
 		turso:    turso,
 		fetch:    fetch,
-		changes:  changes,
+		changes:  turso.Bus.Queue(),
 		watchdog: newWatchdog(),
 		pools:    map[string]*pool{},
 		projects: map[string]*projectState{},

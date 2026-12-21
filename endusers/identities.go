@@ -300,27 +300,6 @@ func withIdentities(ctx context.Context, db *tursodb.DB, users []User) error {
 	return rows.Err()
 }
 
-// Providers returns the providers each user has signed in with.
-func Providers(ctx context.Context, db *tursodb.DB) (map[string][]string, error) {
-	if err := ensureIdentities(ctx, db); err != nil {
-		return nil, err
-	}
-	rows, err := db.SQL.QueryContext(ctx, `SELECT user_id, provider FROM _tp_identities ORDER BY created_at`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string][]string{}
-	for rows.Next() {
-		var user, provider string
-		if err := rows.Scan(&user, &provider); err != nil {
-			return nil, err
-		}
-		out[user] = append(out[user], provider)
-	}
-	return out, rows.Err()
-}
-
 // IssueAuthCode returns a one-time code for the user that ExchangeAuthCode
 // turns into a session, given the verifier of the PKCE challenge.
 func IssueAuthCode(ctx context.Context, db *tursodb.DB, userID, challenge string) (string, error) {

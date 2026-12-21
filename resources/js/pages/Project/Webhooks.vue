@@ -199,7 +199,7 @@ const payloadExample = `{
                         <td class="max-w-0 px-4 py-2.5">
                             <button type="button" class="block max-w-full text-left" @click="openEdit(w)">
                                 <span class="block truncate font-medium hover:text-brand-text">{{ w.name || w.url }}</span>
-                                <span class="block truncate font-mono text-xs text-muted-foreground">{{ w.url }}</span>
+                                <span v-if="w.name && w.name !== w.url" class="block truncate font-mono text-xs text-muted-foreground">{{ w.url }}</span>
                             </button>
                         </td>
                         <td class="hidden px-3 py-2.5 font-mono text-xs md:table-cell">{{ w.table === '*' ? 'all tables' : w.table }}</td>

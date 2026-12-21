@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	laravel "go.laravel.com"
+
 	"app/models"
 	"app/objects"
 	"app/tursodb"
@@ -66,7 +68,7 @@ func (rt *Runtime) StorageChanged(ref, event string, obj objects.Object, actor t
 
 // storageInvocations takes the queued storage events and returns the hook
 // runs they trigger.
-func (rt *Runtime) storageInvocations(ctx context.Context) ([]invocation, error) {
+func (rt *Runtime) storageInvocations(ctx context.Context) []invocation {
 	rt.storageMu.Lock()
 	events := rt.storageEvents
 	rt.storageEvents = nil
@@ -76,7 +78,7 @@ func (rt *Runtime) storageInvocations(ctx context.Context) ([]invocation, error)
 	for _, e := range events {
 		state, err := rt.state(ctx, e.ref)
 		if err != nil {
-			return nil, err
+			laravel.Report(ctx, err)
 		}
 		if state == nil {
 			continue
@@ -94,7 +96,7 @@ func (rt *Runtime) storageInvocations(ctx context.Context) ([]invocation, error)
 			out = append(out, invocation{state: state, fn: fn, trigger: e.event, entry: entryHook, timeout: HookTimeout, user: write.User, write: write})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func fileRecord(obj objects.Object) map[string]any {

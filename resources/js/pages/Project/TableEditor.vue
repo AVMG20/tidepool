@@ -196,6 +196,11 @@ async function load() {
         total.value = null;
         return;
     }
+    if (!res.data.length && res.count && pageIndex.value > 0) {
+        // The last page is gone, such as after deleting all of its rows.
+        pageIndex.value = Math.min(pageIndex.value, Math.ceil(res.count / pageSize.value)) - 1;
+        return;
+    }
     rows.value = res.data;
     total.value = res.count;
     selected.value = new Set();

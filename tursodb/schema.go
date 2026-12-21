@@ -101,6 +101,9 @@ func (d *DB) Tables(ctx context.Context) ([]Table, error) {
 		if err := d.describe(ctx, &tables[i]); err != nil {
 			return nil, err
 		}
+		if err := d.countRows(ctx, &tables[i]); err != nil {
+			return nil, err
+		}
 	}
 
 	return tables, nil
@@ -127,8 +130,17 @@ func (d *DB) TableNames(ctx context.Context) ([]string, error) {
 	return names, rows.Err()
 }
 
-// Table describes one table or view, or returns ErrNotFound.
+// Table describes one table or view with its row count, or returns ErrNotFound.
 func (d *DB) Table(ctx context.Context, name string) (*Table, error) {
+	t, err := d.Schema(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return t, d.countRows(ctx, t)
+}
+
+// Schema is Table without the row count, which reads the whole table.
+func (d *DB) Schema(ctx context.Context, name string) (*Table, error) {
 	t := Table{Name: name}
 	err := d.SQL.QueryRowContext(ctx, "SELECT name, type, COALESCE(sql, '') FROM sqlite_schema WHERE type IN ('table', 'view') AND name = ?", name).Scan(&t.Name, &t.Type, &t.SQL)
 	if err == sql.ErrNoRows || (err == nil && IsInternal(t.Name)) {
@@ -178,7 +190,7 @@ func (d *DB) describe(ctx context.Context, t *Table) error {
 	}
 
 	if t.Type == "view" {
-		return d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(t.Name)).Scan(&t.RowCount)
+		return nil
 	}
 
 	fks, err := d.SQL.QueryContext(ctx, `SELECT "table", "from", COALESCE("to", ''), on_delete FROM pragma_foreign_key_list(?)`, t.Name)
@@ -237,6 +249,10 @@ func (d *DB) describe(ctx context.Context, t *Table) error {
 	}
 	sort.Slice(t.Indexes, func(a, b int) bool { return t.Indexes[a].Name < t.Indexes[b].Name })
 
+	return nil
+}
+
+func (d *DB) countRows(ctx context.Context, t *Table) error {
 	return d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(t.Name)).Scan(&t.RowCount)
 }
 
@@ -359,7 +375,7 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 }
 
 func (d *DB) DropTable(ctx context.Context, name string) error {
-	t, err := d.Table(ctx, name)
+	t, err := d.Schema(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -401,7 +417,7 @@ func (d *DB) checkReferences(ctx context.Context, table string, cols, own []Colu
 			}
 			continue
 		}
-		parent, err := d.Table(ctx, r.Table)
+		parent, err := d.Schema(ctx, r.Table)
 		if errors.Is(err, ErrNotFound) {
 			return fmt.Errorf("%w: column %s references %s, but %v; create it first", ErrInvalid, c.Name, r.Table, strings.TrimPrefix(err.Error(), ErrNotFound.Error()+": "))
 		}
@@ -471,7 +487,7 @@ func (d *DB) RenameTable(ctx context.Context, from, to string) error {
 	if err := checkIdent("table", to); err != nil {
 		return err
 	}
-	t, err := d.Table(ctx, from)
+	t, err := d.Schema(ctx, from)
 	if err != nil {
 		return err
 	}
@@ -490,7 +506,7 @@ func (d *DB) RenameTable(ctx context.Context, from, to string) error {
 }
 
 func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +522,7 @@ func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table
 	}
 	// SQLite can only add a column with a constant default in place.
 	if col.PrimaryKey || col.Unique || (col.Default != nil && strings.HasPrefix(DefaultSQL(col.Type, *col.Default), "(")) {
-		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
+		if err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
 			return append(defs, col)
 		}); err != nil {
 			return nil, err
@@ -531,7 +547,7 @@ func (d *DB) RenameColumn(ctx context.Context, table, from, to string) (*Table, 
 	if err := checkIdent("column", to); err != nil {
 		return nil, err
 	}
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -555,7 +571,7 @@ func (d *DB) RenameColumn(ctx context.Context, table, from, to string) (*Table, 
 }
 
 func (d *DB) DropColumn(ctx context.Context, table, name string) (*Table, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +583,7 @@ func (d *DB) DropColumn(ctx context.Context, table, name string) (*Table, error)
 		return nil, err
 	}
 	if c.PrimaryKey || c.Unique || inIndex(t, name) {
-		if _, err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
+		if err := d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
 			var out []ColumnDef
 			for _, def := range defs {
 				if def.Name != name {
@@ -591,7 +607,7 @@ func (d *DB) DropColumn(ctx context.Context, table, name string) (*Table, error)
 // AlterColumn changes a column's name, type, nullability, default, uniqueness
 // or reference by rebuilding the table and copying its rows.
 func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef) (*Table, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +646,7 @@ func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef)
 			return nil, err
 		}
 	}
-	_, err = d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
+	err = d.rebuild(ctx, table, func(defs []ColumnDef) []ColumnDef {
 		for i := range defs {
 			if defs[i].Name == col.Name {
 				defs[i] = col
@@ -651,7 +667,7 @@ func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef)
 }
 
 func (d *DB) CreateIndex(ctx context.Context, table, name string, columns []string, unique bool) (*Table, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -705,25 +721,23 @@ func (d *DB) schemaChanged(table string) {
 
 // rebuild recreates a table from changed column definitions, copying the
 // rows of the columns that remain.
-func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef) []ColumnDef) (*Table, error) {
-	t, err := d.Table(ctx, table)
+func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef) []ColumnDef) error {
+	t, err := d.Schema(ctx, table)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if t.Type != "table" {
-		return nil, fmt.Errorf("%w: %s is a view", ErrInvalid, table)
+		return fmt.Errorf("%w: %s is a view", ErrInvalid, table)
 	}
-
-	defs := make([]ColumnDef, len(t.Columns))
-	for i, c := range t.Columns {
-		defs[i] = c.Def()
+	if err := rebuildable(t); err != nil {
+		return err
 	}
-	newDefs := change(defs)
+	newDefs := change(t.defs())
 
 	tmp := "_tp_rebuild_" + table
 	ddl, err := createSQL(tmp, newDefs)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	var into, from []string
@@ -734,33 +748,45 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 		}
 	}
 
-	var indexes []string
-	rows, err := d.SQL.QueryContext(ctx, "SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", table)
+	// Indexes on a dropped column go with it; the rest come back.
+	gone := map[string]bool{}
+	for _, ix := range t.Indexes {
+		gone[ix.Name] = slices.ContainsFunc(ix.Columns, func(c string) bool { return c != "" && !hasColumn(newDefs, c) })
+	}
+	var attached []string
+	rows, err := d.SQL.QueryContext(ctx, "SELECT name, sql FROM sqlite_schema WHERE type IN ('index', 'trigger') AND tbl_name = ? AND sql IS NOT NULL", table)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
-		var s string
-		rows.Scan(&s)
-		indexes = append(indexes, s)
+		var name, s string
+		if err := rows.Scan(&name, &s); err != nil {
+			return err
+		}
+		if !gone[name] {
+			attached = append(attached, s)
+		}
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	// Rebuild on a connection with foreign keys off, as SQLite prescribes:
 	// dropping the old table must not cascade to (or be refused by) the
 	// rows that reference it.
 	conn, err := d.SQL.Conn(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer conn.Close()
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
-		return nil, err
+		return err
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
 
@@ -769,24 +795,38 @@ func (d *DB) rebuild(ctx context.Context, table string, change func([]ColumnDef)
 		steps = append(steps, "INSERT INTO "+quote(tmp)+" ("+strings.Join(into, ", ")+") SELECT "+strings.Join(from, ", ")+" FROM "+quote(table))
 	}
 	steps = append(steps, "DROP TABLE "+quote(table), "ALTER TABLE "+quote(tmp)+" RENAME TO "+quote(table))
+	steps = append(steps, attached...)
 	for i, s := range steps {
 		if _, err := tx.ExecContext(ctx, s); err != nil {
 			if i == 1 && len(into) > 0 {
-				return nil, rowsDontFit(table, tmp, err)
+				return rowsDontFit(table, tmp, err)
 			}
-			return nil, fmt.Errorf("rebuild %s: %w", table, err)
+			return fmt.Errorf("rebuild %s: %w", table, err)
 		}
 	}
-	for _, s := range indexes {
-		// An index on a dropped column can't come back; the others do.
-		tx.ExecContext(ctx, s)
-	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return err
 	}
 
 	d.schemaChanged(table)
-	return d.Table(ctx, table)
+	return nil
+}
+
+// rebuildable refuses tables made with SQL whose constraints a ColumnDef
+// can't carry: a rebuild would silently drop them.
+func rebuildable(t *Table) error {
+	words := keywords(t.SQL)
+	for _, w := range []string{"CHECK", "COLLATE", "GENERATED", "AUTOINCREMENT"} {
+		if slices.Contains(words, w) {
+			return fmt.Errorf("%w: this change rebuilds %s, which would lose its %s; make it in the SQL editor instead", ErrInvalid, t.Name, w)
+		}
+	}
+	for _, ix := range t.Indexes {
+		if ix.Origin == "u" && len(ix.Columns) > 1 {
+			return fmt.Errorf("%w: this change rebuilds %s, which would lose its UNIQUE (%s); replace that with a unique index first", ErrInvalid, t.Name, strings.Join(ix.Columns, ", "))
+		}
+	}
+	return nil
 }
 
 // vectorDims reads a vector column's dimensions from the table's CREATE

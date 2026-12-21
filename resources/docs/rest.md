@@ -104,7 +104,7 @@ curl -X DELETE 'https://your-tidepool.example.com/rest/v1/<ref>/todos?id=in.(1,2
   -H "Authorization: Bearer <user-token-or-service-key>"
 ```
 
-Updates and deletes touch every matching row, so always send a filter.
+Updates and deletes touch every matching row, so always send a filter. `limit`, `offset` and `order` don't apply here and return `400`.
 
 ## Vector search
 

@@ -697,3 +697,22 @@ func TestCronFiringsRespectThePendingJobLimit(t *testing.T) {
 		t.Fatalf("a project at its pending limit queues no firings, got %d %v", n, err)
 	}
 }
+
+func TestFiringsMissedDuringARestartAreCaughtUp(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	blogTables(t, client, f)
+	client.TravelTo(time.Date(2026, 12, 21, 10, 3, 0, 0, time.UTC)).Freeze()
+	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/functions",
+		map[string]any{"slug": "tick", "schedules": []string{"0,5 * * * *"}, "source": cronJob}).AssertCreated()
+
+	// The server was down at 10:05; 10:00 was before the function existed.
+	client.TravelTo(time.Date(2026, 12, 21, 10, 6, 30, 0, time.UTC)).Freeze()
+	if err := functions.NewRuntime(services.From(ctx).Turso, nil).RunSchedules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := jobsOf(t, client, f); len(jobs) != 1 {
+		t.Fatalf("want the 10:05 firing only, got %+v", jobs)
+	}
+}

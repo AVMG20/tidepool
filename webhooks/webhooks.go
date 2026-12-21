@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -32,6 +33,11 @@ const (
 	Timeout      = 10 * time.Second
 	keepResponse = 2 << 10
 	keep         = 200
+
+	// perWebhook is how many deliveries a webhook makes at once, and
+	// maxPending how many may wait for their turn.
+	perWebhook = 8
+	maxPending = 10_000
 )
 
 // Events a webhook may subscribe to.
@@ -48,25 +54,27 @@ type Payload struct {
 }
 
 // Dispatcher turns changes from the bus into deliveries. Run it often: each
-// run delivers what was committed since the last one and retries the
-// deliveries that are due.
+// run starts delivering what was committed since the last one and the
+// retries that are due, in the background, so an endpoint that is slow only
+// holds up its own deliveries.
 type Dispatcher struct {
-	changes <-chan tursodb.Change
+	changes *tursodb.Queue
 	client  *http.Client
 	// Backoff is the wait before the second and third attempts.
 	Backoff []time.Duration
 
 	mu      sync.Mutex
-	pending []delivery
+	pending map[int64][]delivery // by webhook
+	running map[int64]int
 }
 
 type delivery struct {
-	webhook models.Webhook
-	id      string
-	event   string
-	body    []byte
-	attempt int
-	due     time.Time
+	webhookID int64
+	id        string
+	event     string
+	body      []byte
+	attempt   int
+	due       time.Time
 }
 
 type outcome struct {
@@ -78,42 +86,107 @@ type outcome struct {
 
 // NewDispatcher delivers the bus's changes with client.
 func NewDispatcher(bus *tursodb.Bus, client *http.Client) *Dispatcher {
-	changes, _ := bus.Subscribe("")
 	return &Dispatcher{
-		changes: changes,
+		changes: bus.Queue(),
 		client:  client,
 		Backoff: []time.Duration{5 * time.Second, 30 * time.Second},
+		pending: map[int64][]delivery{},
+		running: map[int64]int{},
 	}
 }
 
-// Run delivers new changes and due retries, waiting for their attempts.
+// Run starts the deliveries of new changes and the retries that are due.
 func (d *Dispatcher) Run(ctx context.Context) error {
-	batch, err := d.fresh(ctx)
-	if err != nil {
-		return err
-	}
-	batch = append(batch, d.due()...)
+	fresh, err := d.fresh(ctx)
 
-	outcomes := make([]outcome, len(batch))
-	var wg sync.WaitGroup
-	for i := range batch {
-		wg.Go(func() { outcomes[i] = d.send(ctx, batch[i]) })
+	d.mu.Lock()
+	dropped := 0
+	for _, dl := range fresh {
+		if len(d.pending[dl.webhookID]) >= maxPending {
+			dropped++
+			continue
+		}
+		d.pending[dl.webhookID] = append(d.pending[dl.webhookID], dl)
 	}
-	wg.Wait()
+	ids := slices.Collect(maps.Keys(d.pending))
+	d.mu.Unlock()
 
-	for i, dl := range batch {
-		if _, err := record(ctx, dl, outcomes[i]); err != nil {
-			laravel.Report(ctx, err)
+	for _, id := range ids {
+		d.start(context.WithoutCancel(ctx), id)
+	}
+	if dropped > 0 {
+		err = errors.Join(err, fmt.Errorf("dropped %d webhook deliveries: their endpoints can't keep up", dropped))
+	}
+	return err
+}
+
+// Wait waits until no delivery is under way, or ctx ends. Retries that
+// aren't due yet don't count.
+func (d *Dispatcher) Wait(ctx context.Context) error {
+	for {
+		d.mu.Lock()
+		running := len(d.running)
+		d.mu.Unlock()
+		if running == 0 {
+			return nil
 		}
-		if outcomes[i].err != nil && dl.attempt < Attempts {
-			dl.attempt++
-			dl.due = time.Now().Add(d.Backoff[min(dl.attempt-2, len(d.Backoff)-1)])
-			d.mu.Lock()
-			d.pending = append(d.pending, dl)
-			d.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	return nil
+}
+
+// start begins the webhook's due deliveries, up to its free workers.
+func (d *Dispatcher) start(ctx context.Context, webhookID int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	now := time.Now()
+	var later []delivery
+	for i, dl := range d.pending[webhookID] {
+		if d.running[webhookID] >= perWebhook {
+			later = append(later, d.pending[webhookID][i:]...)
+			break
+		}
+		if dl.due.After(now) {
+			later = append(later, dl)
+			continue
+		}
+		d.running[webhookID]++
+		go d.deliver(db.Concurrent(ctx), dl)
+	}
+	if d.pending[webhookID] = later; len(later) == 0 {
+		delete(d.pending, webhookID)
+	}
+}
+
+// deliver makes one attempt, with the webhook as it is now: one that was
+// changed, disabled or deleted since the change must not get it the old way.
+func (d *Dispatcher) deliver(ctx context.Context, dl delivery) {
+	retry := false
+	wh, err := model.Query[models.Webhook]().WhereEq("id", dl.webhookID).WhereEq("enabled", true).First(ctx)
+	if err == nil {
+		out := d.send(ctx, wh, dl)
+		retry = out.err != nil && dl.attempt < Attempts
+		_, err = record(ctx, wh, dl, out)
+	}
+	if err != nil && !db.IsNotFound(err) {
+		laravel.Report(ctx, err)
+	}
+
+	d.mu.Lock()
+	if retry {
+		dl.attempt++
+		dl.due = time.Now().Add(d.Backoff[min(dl.attempt-2, len(d.Backoff)-1)])
+		d.pending[dl.webhookID] = append(d.pending[dl.webhookID], dl)
+	}
+	if d.running[dl.webhookID]--; d.running[dl.webhookID] == 0 {
+		delete(d.running, dl.webhookID)
+	}
+	d.mu.Unlock()
+	d.start(ctx, dl.webhookID)
 }
 
 // Test sends a sample event to the webhook once and records the delivery.
@@ -132,23 +205,25 @@ func (d *Dispatcher) Test(ctx context.Context, project *models.Project, wh model
 	if err != nil {
 		return models.WebhookDelivery{}, err
 	}
-	dl := delivery{webhook: wh, id: newID(), event: "TEST", body: body, attempt: 1}
-	return record(ctx, dl, d.send(ctx, dl))
+	dl := delivery{webhookID: wh.ID, id: newID(), event: "TEST", body: body, attempt: 1}
+	return record(ctx, wh, dl, d.send(ctx, wh, dl))
 }
 
+// fresh returns the deliveries of the changes since the last call. An error
+// leaves out one project's changes, not the others'.
 func (d *Dispatcher) fresh(ctx context.Context) ([]delivery, error) {
 	var out []delivery
+	var errs error
 	hooks := map[string][]models.Webhook{}
-	for _, c := range drain(d.changes) {
+	for _, c := range d.changes.Drain() {
 		if !slices.Contains(Events, c.Type) {
 			continue
 		}
 		whs, ok := hooks[c.Project]
 		if !ok {
 			var err error
-			if whs, err = enabled(ctx, c.Project); err != nil {
-				return nil, err
-			}
+			whs, err = enabled(ctx, c.Project)
+			errs = errors.Join(errs, err)
 			hooks[c.Project] = whs
 		}
 		for _, wh := range whs {
@@ -157,43 +232,27 @@ func (d *Dispatcher) fresh(ctx context.Context) ([]delivery, error) {
 			}
 			body, err := json.Marshal(Payload{Type: c.Type, Table: c.Table, Record: c.Record, OldRecord: c.OldRecord, Project: c.Project, CommitTimestamp: c.CommitTimestamp})
 			if err != nil {
-				return nil, err
+				errs = errors.Join(errs, err)
+				continue
 			}
-			out = append(out, delivery{webhook: wh, id: newID(), event: c.Type, body: body, attempt: 1})
+			out = append(out, delivery{webhookID: wh.ID, id: newID(), event: c.Type, body: body, attempt: 1})
 		}
 	}
-	return out, nil
+	return out, errs
 }
 
-func (d *Dispatcher) due() []delivery {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	now := time.Now()
-	var due, later []delivery
-	for _, dl := range d.pending {
-		if dl.due.After(now) {
-			later = append(later, dl)
-		} else {
-			due = append(due, dl)
-		}
-	}
-	d.pending = later
-	return due
-}
-
-func (d *Dispatcher) send(ctx context.Context, dl delivery) outcome {
+func (d *Dispatcher) send(ctx context.Context, wh models.Webhook, dl delivery) outcome {
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dl.webhook.URL, bytes.NewReader(dl.body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, wh.URL, bytes.NewReader(dl.body))
 	if err != nil {
 		return outcome{err: err}
 	}
-	for k, v := range dl.webhook.Headers.V {
+	for k, v := range wh.Headers.V {
 		req.Header.Set(k, v)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Tidepool-Webhooks/1")
-	req.Header.Set("X-Tidepool-Signature", Sign(dl.webhook.Secret, dl.body))
+	req.Header.Set("X-Tidepool-Signature", Sign(wh.Secret, dl.body))
 	req.Header.Set("X-Tidepool-Event", dl.event)
 	req.Header.Set("X-Tidepool-Delivery", dl.id)
 
@@ -219,10 +278,10 @@ func Sign(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(m.Sum(nil))
 }
 
-func record(ctx context.Context, dl delivery, out outcome) (models.WebhookDelivery, error) {
+func record(ctx context.Context, wh models.Webhook, dl delivery, out outcome) (models.WebhookDelivery, error) {
 	row := models.WebhookDelivery{
-		WebhookID:  dl.webhook.ID,
-		ProjectID:  dl.webhook.ProjectID,
+		WebhookID:  wh.ID,
+		ProjectID:  wh.ProjectID,
 		Event:      dl.event,
 		Payload:    string(dl.body),
 		Attempt:    int64(dl.attempt),
@@ -241,7 +300,7 @@ func record(ctx context.Context, dl delivery, out outcome) (models.WebhookDelive
 		return row, fmt.Errorf("recording a webhook delivery: %w", err)
 	}
 	if rand.IntN(20) == 0 {
-		trim(ctx, dl.webhook.ID)
+		trim(ctx, wh.ID)
 	}
 	return row, nil
 }
@@ -267,21 +326,6 @@ func enabled(ctx context.Context, ref string) ([]models.Webhook, error) {
 
 func matches(wh models.Webhook, table, event string) bool {
 	return (wh.Table == "*" || wh.Table == table) && slices.Contains(wh.Events.V, event)
-}
-
-func drain(ch <-chan tursodb.Change) []tursodb.Change {
-	var out []tursodb.Change
-	for {
-		select {
-		case c, ok := <-ch:
-			if !ok {
-				return out
-			}
-			out = append(out, c)
-		default:
-			return out
-		}
-	}
 }
 
 func newID() string {

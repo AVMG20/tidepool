@@ -80,7 +80,7 @@ func TestDocsSiteServesAgentsTheSamePages(t *testing.T) {
 		AssertProp("prev.slug", "hooks").
 		AssertProp("next.slug", "secrets")
 	client.Get("/docs").AssertOK().AssertInertia("Docs/Show").AssertProp("page.slug", "getting-started")
-	client.Get("/docs/nope").AssertOK().AssertInertia("Docs/Show").AssertProp("slug", "nope")
+	client.Get("/docs/nope").AssertNotFound().AssertInertia("Docs/Show").AssertProp("slug", "nope")
 }
 
 func TestMCPServesDocsPages(t *testing.T) {

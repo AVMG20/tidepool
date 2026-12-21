@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +92,7 @@ const MaxLimit = 1000
 
 // Select reads rows. total is -1 unless q.Count is set.
 func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]any, int64, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -123,11 +124,9 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	if err != nil {
 		return nil, 0, err
 	}
-	where, args, err := whereSQL(t, q.Actor, q.Filters, scope)
-	if err != nil {
-		return nil, 0, err
-	}
 
+	filters := q.Filters
+	var args []any
 	var orderSQL []string
 	if n := q.Nearest; n != nil {
 		c := t.Column(n.Column)
@@ -149,8 +148,10 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 			return nil, 0, err
 		}
 		cols += ", " + fn + "(" + quote(c.Name) + ", vector32(?)) AS _distance"
-		args = append([]any{vec}, args...)
+		args = append(args, vec)
 		orderSQL = append(orderSQL, "_distance ASC")
+		// Turso can't measure the distance to a row without a vector.
+		filters = append(slices.Clone(filters), Filter{Column: c.Name, Op: "not.is", Value: "null"})
 	}
 	for _, o := range q.Order {
 		if t.Column(o.Column) == nil || visible(t, q.Actor, o.Column) != nil {
@@ -161,6 +162,11 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 			dir = "DESC"
 		}
 		orderSQL = append(orderSQL, quote(o.Column)+" "+dir)
+	}
+
+	where, whereArgs, err := whereSQL(t, q.Actor, filters, scope)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	limit := q.Limit
@@ -175,7 +181,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	}
 	stmt += " LIMIT " + strconv.Itoa(limit) + " OFFSET " + strconv.Itoa(max(q.Offset, 0))
 
-	rows, err := d.reader(ctx).QueryContext(ctx, stmt, args...)
+	rows, err := d.reader(ctx).QueryContext(ctx, stmt, append(args, whereArgs...)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -186,11 +192,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 
 	total := int64(-1)
 	if q.Count {
-		countArgs := args
-		if q.Nearest != nil {
-			countArgs = args[1:]
-		}
-		if err := d.reader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(table)+where, countArgs...).Scan(&total); err != nil {
+		if err := d.reader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(table)+where, whereArgs...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -457,7 +459,7 @@ func (d *DB) Delete(ctx context.Context, table string, filters []Filter, actor A
 }
 
 func (d *DB) writableTable(ctx context.Context, table string) (*Table, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -581,11 +583,11 @@ func filterSQL(c *Column, f Filter) (string, []any, error) {
 		args = append(args, arg)
 	case "like", "ilike":
 		pattern := strings.ReplaceAll(fmt.Sprint(f.Value), "*", "%")
+		expr = col + " LIKE ?"
 		if op == "like" {
+			// LIKE ignores case, so match with GLOB, keeping LIKE's wildcards.
 			expr = col + " GLOB ?"
-			pattern = strings.ReplaceAll(pattern, "%", "*")
-		} else {
-			expr = col + " LIKE ?"
+			pattern = strings.NewReplacer("%", "*", "_", "?", "?", "[?]", "[", "[[]").Replace(pattern)
 		}
 		args = append(args, pattern)
 	case "is":

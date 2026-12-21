@@ -74,7 +74,7 @@ func (d *DB) SetColumnRules(ctx context.Context, table, column string, rules []s
 }
 
 func (d *DB) setMeta(ctx context.Context, table, column string, change func(c *Column) error) (*Table, error) {
-	t, err := d.Table(ctx, table)
+	t, err := d.Schema(ctx, table)
 	if err != nil {
 		return nil, err
 	}
@@ -227,8 +227,10 @@ func (t *Table) HiddenColumns() []string {
 }
 
 // ForClients is the table as clients see it: without its hidden columns,
-// the indexes that name them, or the CREATE statement that lists them.
+// the indexes that name them, or the CREATE statement that lists them. Its
+// row count is left out too, as it includes rows they may not read.
 func (t Table) ForClients() Table {
+	t.RowCount = 0
 	hidden := t.HiddenColumns()
 	if len(hidden) == 0 {
 		return t

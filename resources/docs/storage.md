@@ -143,7 +143,7 @@ data.publicUrl // https://…/storage/v1/<ref>/object/avatars/users/42.png
 Listing goes through the management API. A service key lists any bucket and the anon key only `public` buckets, so don't rely on hard-to-guess names to hide files in a public bucket; end users' JWTs can't list. It returns up to 1000 files, each with its name, size, content type, ETag and last update.
 
 ```ts
-const { data: files } = await tp.storage.from('avatars').list('users/')
+const { data: files } = await tp.storage.from('avatars').list('users/', { limit: 100, offset: 0 })
 ```
 
 ```bash

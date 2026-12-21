@@ -229,7 +229,7 @@ function usageTone(u: AdminUser) {
                 </div>
             </div>
 
-            <div class="overflow-x-auto rounded-lg border">
+            <div class="relative overflow-x-auto rounded-lg border">
                 <table class="w-full min-w-[44rem] text-sm">
                     <thead class="bg-surface text-left text-xs text-muted-foreground">
                         <tr>

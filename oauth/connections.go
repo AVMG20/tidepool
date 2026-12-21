@@ -142,6 +142,10 @@ func UpdateConnection(ctx context.Context, c *models.OAuthConnection, in Connect
 	if err := fill(ctx, &next, in); err != nil {
 		return err
 	}
+	if c.Provider == models.OAuthCustom && next.IdentityProvider() != c.IdentityProvider() {
+		// End users' identities are stored under it: they could not sign in.
+		return invalidField("slug", "a custom connection keeps its provider and slug, which its users' accounts are tied to; create another connection instead")
+	}
 	values := db.Values{
 		"provider": next.Provider, "slug": next.Slug, "name": next.Name, "client_id": next.ClientID, "scopes": next.Scopes,
 		"issuer": next.Issuer, "authorize_url": next.AuthorizeURL, "token_url": next.TokenURL, "userinfo_url": next.UserinfoURL,

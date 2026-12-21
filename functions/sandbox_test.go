@@ -2,11 +2,15 @@ package functions
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"app/functions/tidepool"
 )
@@ -88,6 +92,9 @@ func TestHugeAllocationsFailInsteadOfCrashing(t *testing.T) {
 		"make map":           `m := make(map[int]string, 1<<40); return len(m), nil`,
 		"repeat":             `return len(strings.Repeat("x", 1<<40)), nil`,
 		"bytes repeat":       `return len(bytes.Repeat([]byte("xy"), 1<<40)), nil`,
+		"join":               `return len(strings.Join(make([]string, 1<<20), strings.Repeat("x", 1<<20))), nil`,
+		"replace matches":    `s := strings.Repeat("x", 1<<20); return len(strings.ReplaceAll(s, "x", s)), nil`,
+		"perm":               `return len(rand.Perm(1 << 30)), nil`,
 		"replace":            `s := strings.Repeat("x", 1<<20); return len(strings.ReplaceAll(s, "", strings.Repeat("y", 1<<10))), nil`,
 		"in a func":          `return grow(1 << 40), nil }; func grow(n int) int { return len(make([]string, n))`,
 		"builder grow":       `var b strings.Builder; b.Grow(1 << 38); return b.Len(), nil`,
@@ -95,7 +102,7 @@ func TestHugeAllocationsFailInsteadOfCrashing(t *testing.T) {
 		"grow via interface": `var g interface{ Grow(int) } = new(strings.Builder); g.Grow(1 << 38); return nil, nil`,
 	}
 	for name, body := range cases {
-		_, err, _ := run(t, handler(body, "strings", "bytes"), 5*time.Second)
+		_, err, _ := run(t, handler(body, "strings", "bytes", "math/rand"), 5*time.Second)
 		if err == nil || !strings.Contains(err.Error(), "MiB limit") {
 			t.Errorf("%s: want an allocation error, got %v", name, err)
 		}
@@ -163,5 +170,49 @@ func TestTimersCannotRunCodeAfterTheCall(t *testing.T) {
 	_, err, _ := run(t, handler(`time.AfterFunc(time.Millisecond, func() {}); return nil, nil`, "time"), time.Second)
 	if err == nil || !strings.Contains(err.Error(), "time.AfterFunc is not allowed") {
 		t.Fatalf("want AfterFunc refused, got %v", err)
+	}
+}
+
+func TestReadingAnEndlessReaderStopsAtTheTimeout(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	for _, body := range []string{
+		`io.Copy(io.Discard, rand.Reader); return nil, nil`,
+		`io.CopyN(io.Discard, mathrand.New(mathrand.NewSource(1)), 1<<60); return nil, nil`,
+		`new(bytes.Buffer).ReadFrom(rand.Reader); return nil, nil`,
+		`io.ReadAll(zeros{}); return nil, nil }; type zeros struct{}; func (zeros) Read(p []byte) (int, error) { return 1, nil`,
+	} {
+		source := strings.Replace(handler(body, "io", "bytes", "crypto/rand", "math/rand"), `"math/rand"`, `mathrand "math/rand"`, 1)
+		if _, err, _ := run(t, source, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: want a timeout, got %v", body, err)
+		}
+	}
+	settle(t, baseline)
+}
+
+func TestFunctionsCannotChangeTheServersPackageVariables(t *testing.T) {
+	eof, reader, encoding, han := io.EOF, rand.Reader, *base64.StdEncoding, unicode.Han.R16[0]
+	defer func() { io.EOF, rand.Reader, *base64.StdEncoding, unicode.Han.R16[0] = eof, reader, encoding, han }()
+
+	value, err, _ := run(t, handler(`
+	io.EOF = nil
+	rand.Reader = nil
+	*base64.StdEncoding = *base64.URLEncoding
+	unicode.Han.R16[0].Lo = 0
+	delete(unicode.Scripts, "Han")
+	return base64.StdEncoding.EncodeToString([]byte{255, 255}), nil`, "io", "crypto/rand", "encoding/base64", "unicode"), time.Second)
+	if err != nil || value != "__8=" {
+		t.Fatalf("a function may change its own copies, got %v, %v", value, err)
+	}
+	if io.EOF != eof || rand.Reader != reader || *base64.StdEncoding != encoding || unicode.Han.R16[0] != han || unicode.Scripts["Han"] == nil {
+		t.Fatal("the function changed the server's package variables")
+	}
+
+	value, err, _ = run(t, handler(`
+	_, err := io.ReadFull(rand.Reader, make([]byte, 8))
+	_, eof := strings.NewReader("").ReadByte()
+	return fmt.Sprintln(err, eof == io.EOF, unicode.Is(unicode.Han, '世'), time.Unix(0, 0).In(time.UTC).Format(time.RFC3339)), nil`,
+		"fmt", "io", "crypto/rand", "strings", "time", "unicode"), time.Second)
+	if err != nil || value != "<nil> true true 1970-01-01T00:00:00Z\n" {
+		t.Fatalf("the copies should work like the originals, got %v, %v", value, err)
 	}
 }

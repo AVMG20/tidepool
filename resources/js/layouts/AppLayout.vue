@@ -27,9 +27,9 @@ useStatusToast();
     <Head :title="title" />
     <div class="flex min-h-dvh flex-col bg-background">
         <header class="sticky top-0 z-30 border-b bg-sidebar/90 backdrop-blur">
-            <div class="mx-auto flex h-12 max-w-6xl items-center gap-6 px-4 sm:px-6">
-                <Link href="/projects" aria-label="Tidepool home"><AppLogo /></Link>
-                <nav aria-label="Main" class="flex items-center gap-1 text-sm">
+            <div class="mx-auto flex h-12 max-w-6xl items-center gap-3 px-4 sm:gap-6 sm:px-6">
+                <Link href="/projects" aria-label="Tidepool home" class="shrink-0"><AppLogo /></Link>
+                <nav aria-label="Main" class="flex min-w-0 items-center gap-1 overflow-x-auto text-sm whitespace-nowrap [scrollbar-width:none]">
                     <Link
                         v-for="l in links"
                         :key="l.href"
@@ -44,7 +44,7 @@ useStatusToast();
                         >{{ l.label }}</Link
                     >
                 </nav>
-                <div class="ml-auto flex items-center gap-1.5">
+                <div class="ml-auto flex shrink-0 items-center gap-1.5">
                     <ThemeToggle />
                     <UserMenu />
                 </div>

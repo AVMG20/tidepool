@@ -73,6 +73,10 @@ func (d *DB) Run(ctx context.Context, text string, args []any, source string) ([
 		}
 	}()
 
+	// A BEGIN the SQL never ended must not follow the connection into the
+	// pool. Without one this fails, harmlessly.
+	defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+
 	var results []Result
 	for i, stmt := range stmts {
 		start := time.Now()

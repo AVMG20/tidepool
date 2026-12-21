@@ -78,7 +78,7 @@ func run(r *web.Request, s search) *web.Response {
 	if err != nil {
 		return apierr.Response(err)
 	}
-	table, err := db.Table(r, r.PathValue("table"))
+	table, err := db.Schema(r, r.PathValue("table"))
 	if err != nil {
 		return apierr.Response(err)
 	}

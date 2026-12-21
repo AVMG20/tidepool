@@ -74,3 +74,12 @@ func TestAnonKeysDoNotSeeHiddenColumnsInTheSchema(t *testing.T) {
 		t.Fatalf("describe_table showed an anon key a hidden column: %v", described)
 	}
 }
+
+func TestAnonKeysDoNotSeeProjectStats(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	url := "/api/v1/projects/" + f.project.Ref
+
+	client.WithToken(f.service).GetJSON(url).AssertOK().AssertJSONPath("stats.users", 0)
+	client.WithToken(f.anon).GetJSON(url).AssertOK().AssertJSONPath("project.ref", f.project.Ref).AssertJSONMissingPath("stats")
+}

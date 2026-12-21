@@ -20,4 +20,5 @@ var All = []db.Migration{
 	{Name: "2026_12_21_600000_add_features_to_projects", Run: addFeaturesToProjects},
 	{Name: "2026_12_21_700000_add_trust_email_to_oauth_connections", Run: addTrustEmailToOAuthConnections},
 	{Name: "2026_12_21_800000_add_access_rules_to_buckets", Run: addAccessRulesToBuckets},
+	{Name: "2026_12_21_900000_index_logs_by_project_and_time", Run: indexLogsByProjectAndTime},
 }

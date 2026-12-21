@@ -97,7 +97,7 @@ async function submit() {
     <Sheet v-model:open="open">
         <SheetContent class="w-full gap-0 p-0 sm:max-w-lg">
             <SheetHeader class="border-b px-5 py-4">
-                <SheetTitle>{{ editing ? 'Edit webhook' : 'New webhook' }}</SheetTitle>
+                <SheetTitle>{{ secret ? 'Webhook created' : editing ? 'Edit webhook' : 'New webhook' }}</SheetTitle>
                 <SheetDescription>
                     Tidepool POSTs each committed change as JSON to your endpoint, signed with the webhook's secret, and
                     retries failed deliveries up to 3 times.

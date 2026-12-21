@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
 import { Copy, KeyRound, Link2, Loader2, Trash2 } from '@lucide/vue';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import JsonView from '@/components/JsonView.vue';
 import TypeBadge from '@/components/TypeBadge.vue';
@@ -24,6 +24,7 @@ const emit = defineEmits<{
 const values = reactive<Record<string, string | null>>({});
 const touched = reactive(new Set<string>());
 const errors = reactive<Record<string, string>>({});
+const form = useTemplateRef('form');
 const saving = ref(false);
 const tab = ref('form');
 const { copy } = useCopy();
@@ -88,10 +89,15 @@ function collect(): RowData | null {
     return ok ? out : null;
 }
 
+async function showFirstError() {
+    await nextTick();
+    form.value?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'center' });
+}
+
 function submit() {
     if (props.readonly) return;
     const data = collect();
-    if (!data) return;
+    if (!data) return showFirstError();
     if (!isInsert.value && !Object.keys(data).length) {
         open.value = false;
         return;
@@ -106,6 +112,7 @@ function submit() {
         if (fields) {
             for (const [name, msgs] of Object.entries(fields)) errors[name] = msgs.join(' ');
             tab.value = 'form';
+            showFirstError();
         }
     };
     if (props.row) emit('update', props.row, data, done);
@@ -121,7 +128,7 @@ const restFilter = computed(() =>
 <template>
     <Sheet v-model:open="open">
         <SheetContent class="w-full gap-0 sm:max-w-xl">
-            <form novalidate class="flex h-full min-h-0 flex-col" @submit.prevent="submit">
+            <form ref="form" novalidate class="flex h-full min-h-0 flex-col" @submit.prevent="submit">
                 <SheetHeader class="border-b">
                     <SheetTitle>
                         {{ isInsert ? `Insert row into ${table.name}` : `${table.name} row` }}

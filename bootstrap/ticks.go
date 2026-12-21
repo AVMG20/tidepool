@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	laravel "go.laravel.com"
@@ -33,14 +34,16 @@ var ticks = []laravel.Tick{
 		},
 	},
 	{
-		// Lets the jobs in progress record their outcome before the
-		// process exits; the shutdown run is the one that matters.
+		// Lets the jobs and webhook deliveries in progress record their
+		// outcome before the process exits; the shutdown run is the one
+		// that matters.
 		Name:          "functions:drain-jobs",
 		Every:         24 * time.Hour,
 		RunOnShutdown: true,
 		When:          serverOnly,
 		Run: func(ctx context.Context) error {
-			return services.From(ctx).Functions.WaitJobs(ctx)
+			app := services.From(ctx)
+			return errors.Join(app.Functions.WaitJobs(ctx), app.Webhooks.Wait(ctx))
 		},
 	},
 	{

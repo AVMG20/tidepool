@@ -1,10 +1,12 @@
 package feature_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"go.laravel.com/db"
+	"go.laravel.com/model"
 
 	"app/admin"
 	"app/database/factories"
@@ -82,4 +84,20 @@ func TestAdminsSetQuotasAndRemoveUsers(t *testing.T) {
 	client.ActingAs(&boss).DeleteJSON("/admin/users/" + itoa(f.user.ID)).AssertNoContent()
 	client.AssertDatabaseMissing("users", db.Values{"id": f.user.ID})
 	client.AssertDatabaseMissing("projects", db.Values{"id": f.project.ID})
+}
+
+func TestAnInviteIsNotRedeemedPastItsLastUse(t *testing.T) {
+	client := platform(t, admins)
+	uses := int64(1)
+	invite := models.Invite{Token: "one-use", MaxUses: &uses}
+	if err := model.Create(client.Context(), &invite); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Redeem(client.Context(), &invite); err != nil {
+		t.Fatal(err)
+	}
+	// A sign-up that checked the invite before the use above was counted.
+	if err := admin.Redeem(client.Context(), &invite); !errors.Is(err, admin.ErrInvite) {
+		t.Fatalf("second redeem = %v, want ErrInvite", err)
+	}
 }

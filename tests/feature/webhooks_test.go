@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
 
 	"app/services"
 	"app/tursodb"
@@ -42,6 +43,17 @@ func (rc *receiver) all() []received {
 	return append([]received(nil), rc.requests...)
 }
 
+// deliverWebhooks makes the deliveries that are due and waits for them.
+func deliverWebhooks(t *testing.T, client *laraveltest.Client) {
+	t.Helper()
+	if err := client.Tick("webhooks:deliver"); err != nil {
+		t.Fatal(err)
+	}
+	if err := services.From(client.Context()).Webhooks.Wait(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 var privateNetwork = map[string]string{"TIDEPOOL_ALLOW_PRIVATE_NETWORK": "true"}
 
 func TestWebhooksDeliverSignedChanges(t *testing.T) {
@@ -53,9 +65,7 @@ func TestWebhooksDeliverSignedChanges(t *testing.T) {
 	t.Cleanup(srv.Close)
 	api := client.WithToken(f.service)
 	base := "/api/v1/projects/" + f.project.Ref + "/webhooks"
-	if err := client.Tick("webhooks:deliver"); err != nil {
-		t.Fatal(err)
-	}
+	deliverWebhooks(t, client)
 
 	client.WithToken(f.anon).PostJSON(base, map[string]any{"url": srv.URL}).AssertForbidden()
 	api.PostJSON(base, map[string]any{"url": "ftp://example.com"}).AssertBadRequest()
@@ -72,9 +82,7 @@ func TestWebhooksDeliverSignedChanges(t *testing.T) {
 	if _, err := pdb.Insert(client.Context(), "comments", []map[string]any{{"post_id": 1, "body": "ignored"}}, actor); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Tick("webhooks:deliver"); err != nil {
-		t.Fatal(err)
-	}
+	deliverWebhooks(t, client)
 
 	got := rc.all()
 	if len(got) != 1 {
@@ -118,19 +126,13 @@ func TestWebhooksRetryFailedDeliveries(t *testing.T) {
 	srv := httptest.NewServer(rc)
 	t.Cleanup(srv.Close)
 	services.From(client.Context()).Webhooks.Backoff = []time.Duration{0}
-	if err := client.Tick("webhooks:deliver"); err != nil {
-		t.Fatal(err)
-	}
+	deliverWebhooks(t, client)
 
 	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/webhooks", map[string]any{"url": srv.URL}).AssertCreated()
 	if _, err := pdb.Delete(client.Context(), "posts", []tursodb.Filter{{Column: "title", Op: "eq", Value: "Draft"}}, tursodb.Actor{Role: "service", Source: "rest"}); err != nil {
 		t.Fatal(err)
 	}
-	for range webhooks.Attempts + 1 {
-		if err := client.Tick("webhooks:deliver"); err != nil {
-			t.Fatal(err)
-		}
-	}
+	deliverWebhooks(t, client)
 
 	if n := len(rc.all()); n != webhooks.Attempts {
 		t.Fatalf("want %d attempts, got %d", webhooks.Attempts, n)
@@ -153,5 +155,55 @@ func TestWebhooksCannotReachPrivateNetworksByDefault(t *testing.T) {
 
 	if n := len(rc.all()); n != 0 {
 		t.Fatalf("the private endpoint was reached %d times", n)
+	}
+}
+
+func TestWebhooksDeliverEveryRowOfALargeWrite(t *testing.T) {
+	client := platform(t, privateNetwork)
+	f := newProject(t, client)
+	pdb := blogTables(t, client, f)
+	rc := &receiver{status: http.StatusOK}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+	deliverWebhooks(t, client)
+
+	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/webhooks", map[string]any{"url": srv.URL}).AssertCreated()
+	rows := make([]map[string]any, 700)
+	for i := range rows {
+		rows[i] = map[string]any{"title": "Post " + itoa(int64(i))}
+	}
+	if _, err := pdb.Insert(client.Context(), "posts", rows, tursodb.Actor{Role: "service", Source: "rest"}); err != nil {
+		t.Fatal(err)
+	}
+	deliverWebhooks(t, client)
+
+	if n := len(rc.all()); n != len(rows) {
+		t.Fatalf("want %d deliveries, got %d", len(rows), n)
+	}
+}
+
+func TestWebhookRetriesUseTheWebhookAsItIsNow(t *testing.T) {
+	client := platform(t, privateNetwork)
+	f := newProject(t, client)
+	pdb := blogTables(t, client, f)
+	rc := &receiver{status: http.StatusInternalServerError}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+	deliverWebhooks(t, client)
+	services.From(client.Context()).Webhooks.Backoff = []time.Duration{100 * time.Millisecond}
+
+	base := "/api/v1/projects/" + f.project.Ref + "/webhooks"
+	api := client.WithToken(f.service)
+	id := int64(api.PostJSON(base, map[string]any{"url": srv.URL}).AssertCreated().JSON[map[string]any]()["id"].(float64))
+	if _, err := pdb.Insert(client.Context(), "posts", []map[string]any{{"title": "Hello"}}, tursodb.Actor{Role: "service", Source: "rest"}); err != nil {
+		t.Fatal(err)
+	}
+	deliverWebhooks(t, client)
+	api.PatchJSON(base+"/"+itoa(id), map[string]any{"enabled": false}).AssertOK()
+	time.Sleep(150 * time.Millisecond)
+	deliverWebhooks(t, client)
+
+	if n := len(rc.all()); n != 1 {
+		t.Fatalf("a disabled webhook must not be retried, got %d requests", n)
 	}
 }

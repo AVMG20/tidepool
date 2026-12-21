@@ -1,4 +1,5 @@
 import { usePage } from '@inertiajs/vue3';
+import { parseJson } from '@tidepool/js';
 import { computed } from 'vue';
 
 export interface ApiError {
@@ -66,7 +67,7 @@ export async function apiRequest<T>(
     let json: unknown = null;
     if (text) {
         try {
-            json = JSON.parse(text);
+            json = parseJson(text);
         } catch {
             json = text;
         }

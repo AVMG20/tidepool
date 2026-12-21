@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.laravel.com/crypt"
+	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
@@ -587,4 +588,25 @@ func TestTrustedProvidersDoNotJoinAccountsWithUnconfirmedEmails(t *testing.T) {
 	if u, _ := endusers.Find(client.Context(), db, squatter.ID); len(u.Identities) != 1 {
 		t.Fatalf("the account gained identities: %+v", u.Identities)
 	}
+}
+
+func TestACustomConnectionKeepsItsSlug(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	page := client.ActingAs(&f.user)
+	form := url.Values{
+		"provider": {"custom"}, "slug": {"acme"}, "name": {"Acme"}, "client_id": {"x"}, "client_secret": {"y"},
+		"authorize_url": {"https://idp.example.com/authorize"}, "token_url": {"https://idp.example.com/token"}, "userinfo_url": {"https://idp.example.com/me"},
+	}
+	page.Post("/account/oauth", form).AssertRedirect("/account/oauth")
+	c, err := model.Query[models.OAuthConnection]().First(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	form.Set("name", "Acme SSO")
+	page.Put("/account/oauth/"+itoa(c.ID), form).AssertRedirect("/account/oauth")
+	form.Set("slug", "acme-sso")
+	page.From("/account/oauth").Put("/account/oauth/"+itoa(c.ID), form).AssertInvalid("slug")
+	client.AssertDatabaseHas("oauth_connections", db.Values{"slug": "acme", "name": "Acme SSO"})
 }

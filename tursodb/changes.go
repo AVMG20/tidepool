@@ -26,22 +26,60 @@ type Change struct {
 // Bus fans committed changes out to in-process subscribers. Slow
 // subscribers miss changes rather than blocking writers.
 type Bus struct {
-	mu   sync.RWMutex
-	next int
-	subs map[int]subscription
+	mu     sync.RWMutex
+	next   int
+	subs   map[int]subscription
+	queues []*Queue
 }
 
 type subscription struct {
-	project string // empty means every project
+	project string
 	ch      chan Change
+}
+
+// maxQueued bounds the changes a Queue holds for a consumer that has
+// stopped draining it.
+const maxQueued = 100_000
+
+// Queue collects every project's changes until its consumer drains them, so
+// a write of many rows reaches webhooks and hooks whole.
+type Queue struct {
+	mu      sync.Mutex
+	changes []Change
+}
+
+// Drain takes the changes queued since the last call.
+func (q *Queue) Drain() []Change {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := q.changes
+	q.changes = nil
+	return out
+}
+
+func (q *Queue) push(c Change) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.changes) < maxQueued {
+		q.changes = append(q.changes, c)
+	}
 }
 
 func NewBus() *Bus {
 	return &Bus{subs: map[int]subscription{}}
 }
 
-// Subscribe returns changes for one project ("" for all projects) and a
-// function that ends the subscription.
+// Queue returns a queue of every project's changes from now on.
+func (b *Bus) Queue() *Queue {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	q := &Queue{}
+	b.queues = append(b.queues, q)
+	return q
+}
+
+// Subscribe returns changes for one project and a function that ends the
+// subscription.
 func (b *Bus) Subscribe(project string) (<-chan Change, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -69,8 +107,11 @@ func (b *Bus) Publish(c Change) {
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	for _, q := range b.queues {
+		q.push(c)
+	}
 	for _, s := range b.subs {
-		if s.project != "" && s.project != c.Project {
+		if s.project != c.Project {
 			continue
 		}
 		select {

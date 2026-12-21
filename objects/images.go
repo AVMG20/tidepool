@@ -154,7 +154,9 @@ func render(src string, t Transform) ([]byte, error) {
 	if format == "jpeg" {
 		img = rotate(img, exifOrientation(data))
 	}
-	img = resize(img, t)
+	if img, err = resize(img, t); err != nil {
+		return nil, err
+	}
 
 	var out bytes.Buffer
 	switch t.Format {
@@ -173,7 +175,7 @@ func render(src string, t Transform) ([]byte, error) {
 
 // resize scales img to the transform's box: cover fills the box and crops
 // the overflow from the centre, contain fits inside it, fill stretches.
-func resize(img image.Image, t Transform) image.Image {
+func resize(img image.Image, t Transform) (image.Image, error) {
 	b := img.Bounds()
 	w, h := float64(b.Dx()), float64(b.Dy())
 	tw, th := float64(t.Width), float64(t.Height)
@@ -181,7 +183,7 @@ func resize(img image.Image, t Transform) image.Image {
 
 	switch {
 	case tw == 0 && th == 0:
-		return img
+		return img, nil
 	case th == 0:
 		th = h * tw / w
 	case tw == 0:
@@ -196,9 +198,14 @@ func resize(img image.Image, t Transform) image.Image {
 		src = image.Rect(x0, y0, x0+max(1, int(cw+0.5)), y0+max(1, int(ch+0.5))).Intersect(b)
 	}
 
+	// Scaling needs memory for the result and for a buffer of the result's
+	// width by the source's height.
+	if tw > maxSide || th > maxSide || tw*float64(src.Dy()) > maxPixels {
+		return nil, fmt.Errorf("%w: the resized image would be too large; ask for a smaller width or height", tursodb.ErrInvalid)
+	}
 	dst := image.NewNRGBA(image.Rect(0, 0, max(1, int(tw+0.5)), max(1, int(th+0.5))))
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, src, draw.Src, nil)
-	return dst
+	return dst, nil
 }
 
 // imageCache is an LRU index over the render files on disk. It is rebuilt
@@ -289,14 +296,6 @@ func (c *imageCache) forget(parts ...string) {
 	}
 	c.mu.Unlock()
 	os.RemoveAll(dir)
-}
-
-// Size is the bytes the cached renders take.
-func (c *imageCache) Size() int64 {
-	c.index()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.size
 }
 
 func (c *imageCache) drop(path string) {

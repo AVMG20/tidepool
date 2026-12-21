@@ -69,6 +69,11 @@ export interface ClientOptions {
     };
 }
 type WebSocketConstructor = new (url: string, protocols?: string | string[]) => WebSocket;
+/**
+ * JSON.parse, but integers beyond 2^53 stay exact as strings of digits. Rounded,
+ * such an id would point at another row.
+ */
+export declare function parseJson(text: string): unknown;
 interface RequestInitish {
     method?: string;
     headers?: Record<string, string>;
@@ -531,7 +536,6 @@ export declare class BucketClient {
     upload(path: string, body: UploadBody, options?: {
         contentType?: string;
         upsert?: boolean;
-        cacheControl?: string;
     }): Promise<Result<{
         path: string;
     } & Record<string, unknown>>>;
@@ -541,8 +545,15 @@ export declare class BucketClient {
     }): Promise<Result<Blob>>;
     /** Delete files. Resolves to the paths that were removed. */
     remove(paths: string[]): Promise<Result<string[]>>;
-    /** List objects under a prefix. Uses the management API: a service key lists any bucket, the anon key only public ones. */
-    list(prefix?: string): Promise<Result<StorageObject[]>>;
+    /**
+     * List objects under a prefix, at most 1000 at a time; page with `limit`
+     * and `offset`. Uses the management API: a service key lists any bucket,
+     * the anon key only public ones.
+     */
+    list(prefix?: string, options?: {
+        limit?: number;
+        offset?: number;
+    }): Promise<Result<StorageObject[]>>;
     /**
      * The public URL of an object in a public bucket. With `transform`, the
      * URL points at the image renderer.

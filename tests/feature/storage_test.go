@@ -186,3 +186,18 @@ func TestDeletingAProjectRemovesItsFilesAndRenders(t *testing.T) {
 		t.Fatalf("only the other project's render should remain, got %d", n)
 	}
 }
+
+func TestFilesAreServedAsAttachmentsOnRequest(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	c := client.WithToken(f.service)
+	c.PostJSON("/api/v1/projects/"+f.project.Ref+"/buckets", map[string]any{"name": "files"}).AssertCreated()
+	base := "/storage/v1/" + f.project.Ref + "/object/files/"
+	c.PutBody(base+"docs/a.txt", "text/plain", []byte("hello")).AssertOK()
+
+	c.Get(base + "docs/a.txt").AssertOK().AssertHeaderMissing("Content-Disposition")
+	c.Get(base+"docs/a.txt?download=1").AssertOK().AssertHeader("Content-Disposition", "attachment; filename=a.txt")
+
+	c.PutBody(base+"docs/a.txt/b.txt", "text/plain", []byte("x")).AssertBadRequest()
+	c.PutBody(base+"docs", "text/plain", []byte("x")).AssertBadRequest()
+}

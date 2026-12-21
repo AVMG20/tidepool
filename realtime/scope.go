@@ -44,7 +44,7 @@ func (c *conn) rescope(ctx context.Context, table string) (tableScope, error) {
 	if err != nil {
 		return tableScope{}, err
 	}
-	t, err := db.Table(ctx, table)
+	t, err := db.Schema(ctx, table)
 	if errors.Is(err, tursodb.ErrNotFound) {
 		// Nothing to scope until the table exists; its first change does.
 		return tableScope{}, nil

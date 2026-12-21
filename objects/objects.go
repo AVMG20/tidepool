@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.laravel.com/db"
@@ -183,11 +184,16 @@ func (s *Store) Put(ctx context.Context, project *models.Project, b models.Bucke
 	}
 
 	// From the limit check until the record is written, uploads and deletes
-	// of the path take turns, so the record matches the file on disk.
+	// of the path take turns, so the record matches the file on disk, and so
+	// do a user's uploads, so that together they stay within the limits. The
+	// user's lock is named like no file can be.
 	var prev *models.StorageObject
-	unlock := func() {}
-	defer func() { unlock() }()
+	unlockUser, unlock := func() {}, func() {}
+	defer func() { unlock(); unlockUser() }()
 	obj, err := s.write(project.Ref, b, up, func(incoming Object) error {
+		if isEndUser(up.Actor) {
+			unlockUser = s.locks.lock(project.Ref, b.Name, "/"+up.Actor.UserID)
+		}
 		unlock = s.locks.lock(project.Ref, b.Name, up.Name)
 		if o, err := model.Query[models.StorageObject]().WhereEq("bucket_id", b.ID).WhereEq("name", up.Name).First(ctx); err == nil {
 			prev = &o
@@ -221,7 +227,7 @@ func (s *Store) write(ref string, b models.Bucket, up Upload, check func(Object)
 		return Object{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return Object{}, err
+		return Object{}, nameConflict(err, up.Name)
 	}
 
 	tmp := dst + ".upload-" + randomHex(6)
@@ -255,10 +261,19 @@ func (s *Store) write(ref string, b models.Bucket, up Upload, check func(Object)
 		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		return Object{}, err
+		return Object{}, nameConflict(err, up.Name)
 	}
 	s.images.forget(ref, b.Name, up.Name)
 	return s.Stat(ref, b.Name, up.Name)
+}
+
+// nameConflict explains why a file can't be stored where a folder is, or in
+// a folder where a file is.
+func nameConflict(err error, name string) error {
+	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %q clashes with a stored file: a path can't be both a file and a folder", tursodb.ErrInvalid, name)
+	}
+	return err
 }
 
 // record keeps the stored file's size and its uploader: an end user who

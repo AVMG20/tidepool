@@ -3,6 +3,9 @@
 package renders
 
 import (
+	"path"
+	"strings"
+
 	"go.laravel.com/web"
 
 	"app/access"
@@ -23,13 +26,12 @@ func Show(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
-	img, err := services.From(r).Objects.Render(r, access.From(r).Project.Ref, bucket.Name, r.PathValue("path"), t)
+	name := r.PathValue("path")
+	img, err := services.From(r).Objects.Render(r, access.From(r).Project.Ref, bucket.Name, name, t)
 	if err != nil {
 		return apierr.Response(err)
 	}
 
-	return storageobjects.Isolate(web.File(img.Path).
-		WithHeader("Content-Type", img.ContentType).
-		WithHeader("ETag", img.ETag).
-		WithHeader("Cache-Control", storageobjects.CacheControl(bucket)))
+	name = strings.TrimSuffix(name, path.Ext(name)) + path.Ext(img.Path)
+	return storageobjects.Serve(r, bucket, img.Path, name, img.ContentType, img.ETag)
 }

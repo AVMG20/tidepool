@@ -67,6 +67,8 @@ Generate the app key with `./tidepool key:generate --show`. `APP_URL` is used in
 | `TIDEPOOL_ADMIN_EMAILS` | | comma-separated admin emails |
 | `TIDEPOOL_DEFAULT_QUOTA_BYTES` | `5368709120` (5 GB) | default storage cap per user |
 | `TIDEPOOL_DEFAULT_MAX_PROJECTS` | `100` | default project cap per user |
+| `TIDEPOOL_ALLOW_PRIVATE_NETWORK` | `false` | let functions and webhooks call private and loopback addresses |
+| `TRUSTED_PROXIES` | | comma-separated proxy addresses whose `X-Forwarded-*` headers count, or `*` for any (the Docker image's default) |
 | `SERVER_HOST`, `SERVER_PORT` | `127.0.0.1`, `8000` | where the server listens |
 
 ## Running
@@ -92,6 +94,8 @@ tidepool.example.com {
 
 That is a complete Caddy config; Caddy handles certificates and WebSockets for you.
 
+Set `TRUSTED_PROXIES` to the proxy's address, `127.0.0.1` here, so rate limits and logs see the client's IP instead of the proxy's. Use `*` only when nothing but the proxy can reach the port, because anyone who can may then fake their IP. The Docker image defaults to `*`; `compose.yaml` publishes the port and clears it, so set it there once a proxy is in front.
+
 ## Becoming an admin
 
 Admins are the users whose email is in `TIDEPOOL_ADMIN_EMAILS`. They can always register, even when registration is closed, and they see **Admin** in the user menu.
@@ -99,6 +103,8 @@ Admins are the users whose email is in `TIDEPOOL_ADMIN_EMAILS`. They can always 
 ```ini
 TIDEPOOL_ADMIN_EMAILS=you@example.com,ops@example.com
 ```
+
+Register these addresses right away: emails aren't confirmed, so whoever signs up first with a listed address becomes the admin.
 
 ## Registration modes
 
@@ -144,11 +150,11 @@ Everything lives under `storage/` by default: the control-plane database, one Tu
 
 ```bash
 systemctl stop tidepool
-tar czf tidepool-$(date +%F).tar.gz storage/tidepool.sqlite storage/projects storage/objects
+tar czf tidepool-$(date +%F).tar.gz storage/tidepool.sqlite storage/projects storage/objects storage/backups .env
 systemctl start tidepool
 ```
 
-The render cache (`storage/cache`) can be skipped; it is rebuilt on demand. To restore, put the files back in place before starting the server.
+`.env` holds the `APP_KEY`; without it, OAuth client secrets and other encrypted values can't be read. The render cache (`storage/cache`) can be skipped; it is rebuilt on demand. To restore, put the files back in place before starting the server.
 
 Tidepool can also snapshot each project database while it runs: see [Backups](/docs/backups).
 

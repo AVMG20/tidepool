@@ -83,6 +83,16 @@ async function failureFrom(res) {
     const text = typeof body === 'string' && body.trim() ? body.trim().slice(0, 500) : '';
     return fail({ message: text || res.statusText || `Request failed with status ${res.status}` }, res.status);
 }
+/**
+ * JSON.parse, but integers beyond 2^53 stay exact as strings of digits. Rounded,
+ * such an id would point at another row.
+ */
+export function parseJson(text) {
+    if (!/\d{16}/.test(text))
+        return JSON.parse(text);
+    const exact = (_key, value, context) => typeof value === 'number' && !Number.isSafeInteger(value) && /^-?\d+$/.test(context?.source ?? '') ? context.source : value;
+    return JSON.parse(text, exact);
+}
 async function readBody(res) {
     if (res.status === 204)
         return null;
@@ -92,7 +102,7 @@ async function readBody(res) {
         return null;
     if (type.includes('json') || /^[[{]/.test(text.trim())) {
         try {
-            return JSON.parse(text);
+            return parseJson(text);
         }
         catch {
             return text;
@@ -1016,8 +1026,6 @@ export class BucketClient {
         const headers = { Accept: 'application/json' };
         const type = options.contentType ?? (typeof Blob !== 'undefined' && body instanceof Blob && body.type ? body.type : '');
         headers['Content-Type'] = type || (typeof body === 'string' ? 'text/plain;charset=UTF-8' : 'application/octet-stream');
-        if (options.cacheControl)
-            headers['Cache-Control'] = options.cacheControl;
         const res = await this.storage.raw(this.objectPath(path), {
             method: 'PUT',
             headers,
@@ -1055,9 +1063,20 @@ export class BucketClient {
         }
         return ok(removed, 200);
     }
-    /** List objects under a prefix. Uses the management API: a service key lists any bucket, the anon key only public ones. */
-    async list(prefix = '') {
-        const q = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
+    /**
+     * List objects under a prefix, at most 1000 at a time; page with `limit`
+     * and `offset`. Uses the management API: a service key lists any bucket,
+     * the anon key only public ones.
+     */
+    async list(prefix = '', options = {}) {
+        const params = new URLSearchParams();
+        if (prefix)
+            params.set('prefix', prefix);
+        if (options.limit !== undefined)
+            params.set('limit', String(options.limit));
+        if (options.offset !== undefined)
+            params.set('offset', String(options.offset));
+        const q = String(params) && `?${params}`;
         const res = await this.api.json(`/buckets/${encodeURIComponent(this.bucket)}/objects${q}`);
         if (res.error)
             return res;
@@ -1464,7 +1483,7 @@ export class RealtimeClient {
         ws.onmessage = (event) => {
             let msg;
             try {
-                msg = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+                msg = parseJson(typeof event.data === 'string' ? event.data : String(event.data));
             }
             catch {
                 return;

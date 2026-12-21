@@ -367,7 +367,7 @@ func trimFailedJobs(ctx context.Context, projectID int64) {
 
 // RunSchedules queues a job for every enabled function whose schedule fires
 // in a minute that started since the last call, up to a few minutes back
-// (the first call only covers the current minute). Each firing is queued
+// (after a restart too, for the functions that existed by then). Each firing is queued
 // once, however often this runs or however many servers run it. The minutes
 // count as done only once all of their firings are queued, so a call that
 // fails leaves them to the next one. A project with MaxPendingJobs pending
@@ -376,7 +376,7 @@ func (rt *Runtime) RunSchedules(ctx context.Context) error {
 	now := date.Now(ctx).UTC().Truncate(time.Minute)
 	rt.mu.Lock()
 	if rt.lastSchedule.IsZero() {
-		rt.lastSchedule = now.Add(-time.Minute)
+		rt.lastSchedule = now.Add(-scheduleCatch)
 	}
 	from := rt.lastSchedule.Add(time.Minute)
 	if earliest := now.Add(-scheduleCatch + time.Minute); from.Before(earliest) {
@@ -414,7 +414,7 @@ func (rt *Runtime) RunSchedules(ctx context.Context) error {
 				continue
 			}
 			for minute := from; !minute.After(now); minute = minute.Add(time.Minute) {
-				if s.Matches(minute) {
+				if s.Matches(minute) && !minute.Before(fn.CreatedAt.Truncate(time.Minute)) {
 					if err := queueFiring(ctx, fn, s, minute); err != nil {
 						return err
 					}

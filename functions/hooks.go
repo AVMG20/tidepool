@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	laravel "go.laravel.com"
+
 	"app/functions/tidepool"
 	"app/models"
 	"app/tursodb"
@@ -110,13 +112,13 @@ func (rt *Runtime) RunAsyncHooks(ctx context.Context) error {
 	}
 	var jobs []*job
 
-	for _, c := range drain(rt.changes) {
+	for _, c := range rt.changes.Drain() {
 		if c.Record == nil && c.OldRecord == nil {
 			continue
 		}
 		state, err := rt.state(ctx, c.Project)
 		if err != nil {
-			return err
+			laravel.Report(ctx, err)
 		}
 		if state == nil {
 			continue
@@ -128,11 +130,7 @@ func (rt *Runtime) RunAsyncHooks(ctx context.Context) error {
 			jobs = append(jobs, &job{inv: invocation{state: state, fn: fn, trigger: event, entry: entryHook, timeout: HookTimeout, user: write.User, write: write}})
 		}
 	}
-	storage, err := rt.storageInvocations(ctx)
-	if err != nil {
-		return err
-	}
-	for _, inv := range storage {
+	for _, inv := range rt.storageInvocations(ctx) {
 		jobs = append(jobs, &job{inv: inv})
 	}
 
@@ -236,21 +234,6 @@ func statusOf(err error, ok int) int {
 		return e.Status
 	}
 	return http.StatusInternalServerError
-}
-
-func drain(ch <-chan tursodb.Change) []tursodb.Change {
-	var out []tursodb.Change
-	for {
-		select {
-		case c, ok := <-ch:
-			if !ok {
-				return out
-			}
-			out = append(out, c)
-		default:
-			return out
-		}
-	}
 }
 
 func claim(claims map[string]any, name string) string {

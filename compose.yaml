@@ -13,6 +13,10 @@ services:
       TIDEPOOL_ADMIN_EMAILS: ${TIDEPOOL_ADMIN_EMAILS:-}
       # Leave empty to have one generated and kept in the volume (/data/app_key).
       APP_KEY: ${APP_KEY:-}
+      # The proxies whose X-Forwarded-* headers count, or * when only a proxy
+      # can reach port 3000. Empty while the port is public: otherwise clients
+      # can fake their IP and get around rate limits.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     volumes:
       - tidepool-data:/data
 

@@ -67,6 +67,8 @@ if (error?.code === 'validation_failed') console.log(error.fields.email)
 const { data } = await tp.from('todos').select('id,title,done')
 ```
 
+Integers beyond 2^53, which a JavaScript number would round, come back as strings of digits. Send them as strings too.
+
 ## Filtering
 
 Chain filters; they combine with AND.

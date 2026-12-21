@@ -82,7 +82,7 @@ func handleTidepool(w http.ResponseWriter, r *http.Request) {
 
 ## Retries
 
-A delivery succeeds on a 2xx response within 10 seconds. Otherwise Tidepool retries after 5 and 30 seconds, for three attempts in total.
+A delivery succeeds on a 2xx response within 10 seconds. Otherwise Tidepool retries after 5 and 30 seconds, for three attempts in total. Retries wait in memory, so a restart of the server drops them.
 
 Retries keep the same `X-Tidepool-Delivery` id, so use it to drop duplicates. Deliveries aren't strictly ordered; compare `commit_timestamp` when order matters.
 

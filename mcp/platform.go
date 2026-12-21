@@ -79,9 +79,12 @@ var accountTools = []tool{
 var platformTools = []tool{
 	{
 		name:        "get_project",
-		description: "The project with its stats: tables, rows, size, functions, webhooks, buckets and users.",
+		description: "The project with its stats: tables, rows, size, functions, webhooks, buckets and users. The anon key gets no stats.",
 		scope:       models.ScopeDataRead,
 		run: func(c *call) (any, error) {
+			if c.principal.Role() == models.RoleAnon {
+				return object{"project": c.project}, nil
+			}
 			stats, err := projects.ProjectStats(c.ctx, c.project)
 			if err != nil {
 				return nil, err

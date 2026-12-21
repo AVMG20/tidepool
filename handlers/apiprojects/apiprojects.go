@@ -41,6 +41,9 @@ func Store(r *web.Request) *web.Response {
 
 func Show(r *web.Request) *web.Response {
 	project := access.From(r).Project
+	if access.From(r).Role() == models.RoleAnon {
+		return web.JSON(map[string]any{"project": project})
+	}
 	stats, err := projects.ProjectStats(r, project)
 	if err != nil {
 		return apierr.Response(err)

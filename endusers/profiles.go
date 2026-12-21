@@ -31,12 +31,12 @@ func EnsureProfiles(ctx context.Context, db *tursodb.DB) error {
 	if err := ensureIdentities(ctx, db); err != nil {
 		return err
 	}
-	t, err := db.Table(ctx, tursodb.UsersTable)
+	t, err := db.Schema(ctx, tursodb.UsersTable)
 	if errors.Is(err, tursodb.ErrNotFound) {
 		t, err = db.CreateTable(ctx, tursodb.TableDef{Name: tursodb.UsersTable, Columns: profileColumns()})
 		if err != nil {
 			// Someone else may have created it first.
-			if t, err = db.Table(ctx, tursodb.UsersTable); err != nil {
+			if t, err = db.Schema(ctx, tursodb.UsersTable); err != nil {
 				return fmt.Errorf("create the users table: %w", err)
 			}
 		}
@@ -116,12 +116,12 @@ func backfill(ctx context.Context, db *tursodb.DB, t *tursodb.Table) error {
 // profileTable returns the users table, creating it again if it's gone, or
 // nil when the project has a users table of its own.
 func profileTable(ctx context.Context, db *tursodb.DB) (*tursodb.Table, error) {
-	t, err := db.Table(ctx, tursodb.UsersTable)
+	t, err := db.Schema(ctx, tursodb.UsersTable)
 	if errors.Is(err, tursodb.ErrNotFound) {
 		if err := EnsureProfiles(ctx, db); err != nil {
 			return nil, err
 		}
-		t, err = db.Table(ctx, tursodb.UsersTable)
+		t, err = db.Schema(ctx, tursodb.UsersTable)
 	}
 	if err != nil {
 		return nil, err

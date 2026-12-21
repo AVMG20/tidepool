@@ -9,6 +9,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"path"
 	"strconv"
 
 	"go.laravel.com/rate"
@@ -32,23 +33,34 @@ func Show(r *web.Request) *web.Response {
 	if res != nil {
 		return res
 	}
-	path, obj, err := services.From(r).Objects.File(access.From(r).Project.Ref, bucket.Name, r.PathValue("path"))
+	file, obj, err := services.From(r).Objects.File(access.From(r).Project.Ref, bucket.Name, r.PathValue("path"))
 	if err != nil {
 		return apierr.Response(err)
 	}
 
-	return Isolate(web.File(path).
-		WithHeader("Content-Type", obj.ContentType).
-		WithHeader("ETag", obj.ETag).
-		WithHeader("Cache-Control", CacheControl(bucket)))
+	return Serve(r, bucket, file, obj.Name, obj.ContentType, obj.ETag)
 }
 
-// Isolate keeps a stored file from running as a page of this origin: an
-// uploaded HTML or SVG file could otherwise script the dashboard with its
-// viewer's session.
-func Isolate(res *web.Response) *web.Response {
-	return res.WithHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'").
+// Serve sends a bucket's file from disk, as an attachment called name with
+// ?download=1. It is kept from running as a page of this origin: an uploaded
+// HTML or SVG file could otherwise script the dashboard with its viewer's
+// session.
+func Serve(r *web.Request, bucket models.Bucket, file, name, contentType, etag string) *web.Response {
+	// Shared caches may keep public files for an hour.
+	cache := "private, max-age=60"
+	if bucket.ReadAccess == models.AccessPublic {
+		cache = "public, max-age=3600"
+	}
+	res := web.File(file).
+		WithHeader("Content-Type", contentType).
+		WithHeader("ETag", etag).
+		WithHeader("Cache-Control", cache).
+		WithHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'").
 		WithHeader("X-Content-Type-Options", "nosniff")
+	if r.URL.Query().Get("download") == "1" {
+		res = res.WithHeader("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(name)}))
+	}
+	return res
 }
 
 // Store uploads a file from a raw body or a multipart "file" field,
@@ -99,14 +111,6 @@ func Destroy(r *web.Request) *web.Response {
 	}
 
 	return web.NoContent()
-}
-
-// CacheControl lets shared caches keep public files for an hour.
-func CacheControl(bucket models.Bucket) string {
-	if bucket.ReadAccess == models.AccessPublic {
-		return "public, max-age=3600"
-	}
-	return "private, max-age=60"
 }
 
 // Readable finds the request's {bucket}, answering 401 or 403 unless the

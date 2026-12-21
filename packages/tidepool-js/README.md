@@ -353,8 +353,8 @@ const { data: thumb } = await avatars.download(`${user.id}/avatar.png`, { transf
 // delete
 await avatars.remove([`${user.id}/avatar.png`])
 
-// list (management API: a service key lists any bucket, the anon key only public ones)
-const { data: files } = await avatars.list(`${user.id}/`)
+// list, at most 1000 at a time (management API: a service key lists any bucket, the anon key only public ones)
+const { data: files } = await avatars.list('products/', { limit: 100, offset: 0 })
 ```
 
 By default a signed-in user may only read and write files under their own folder, `${user.id}/...`; anything else is a `403`. A bucket can instead let any signed-in user (`authenticated`) or only the service key (`service`) read or write, and `public` buckets are readable by anyone with the URL. The anon key never uploads or deletes.

@@ -129,7 +129,7 @@ func Check(source string, http, hooks, jobs bool) error {
 }
 
 func compile(source string) (*program, error) {
-	source, err := prepare(source)
+	source, imports, err := prepare(source)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func compile(source string) (*program, error) {
 	s := &slot{}
 	clk := &clock{}
 	i := interp.New(interp.Options{SourcecodeFilesystem: fstest.MapFS{}, Stdout: io.Discard, Stderr: io.Discard, Env: []string{}})
-	for _, exports := range []interp.Exports{symbols, guardedStdlib(), clk.symbols()} {
+	for _, exports := range []interp.Exports{symbols, ownVars(imports), guardedStdlib(), clk.symbols()} {
 		if err := i.Use(exports); err != nil {
 			return nil, err
 		}
@@ -201,19 +201,20 @@ func compile(source string) (*program, error) {
 // an element of a compiled map, such as w.New["total"] = price * qty,
 // silently ends the function. Parenthesizing the expression avoids it, and
 // keeps line and column numbers stable for build errors.
-func prepare(source string) (string, error) {
+func prepare(source string) (out string, imports []string, err error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", source, parser.SkipObjectResolution)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if file.Name.Name != "main" {
-		return "", fmt.Errorf("%s: the package must be main", fset.Position(file.Name.Pos()))
+		return "", nil, fmt.Errorf("%s: the package must be main", fset.Position(file.Name.Pos()))
 	}
 	for _, imp := range file.Imports {
 		path, _ := strconv.Unquote(imp.Path.Value)
+		imports = append(imports, path)
 		if path != "tidepool" && !slices.Contains(AllowedImports, path) {
-			return "", fmt.Errorf("%s: import %q is not allowed (allowed: tidepool, %s)", fset.Position(imp.Pos()), path, strings.Join(AllowedImports, ", "))
+			return "", nil, fmt.Errorf("%s: import %q is not allowed (allowed: tidepool, %s)", fset.Position(imp.Pos()), path, strings.Join(AllowedImports, ", "))
 		}
 	}
 
@@ -244,21 +245,21 @@ func prepare(source string) (string, error) {
 		return bad == nil
 	})
 	if bad != nil {
-		return "", bad
+		return "", nil, bad
 	}
 	guards, err := guardSource(fset, file, source)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	edits = append(edits, guards...)
 
 	// Apply from the end so earlier offsets stay valid.
 	slices.SortStableFunc(edits, func(a, b edit) int { return cmp.Compare(b.at, a.at) })
-	out := source
+	out = source
 	for _, e := range edits {
 		out = out[:e.at] + e.text + out[e.at:]
 	}
-	return out, nil
+	return out, imports, nil
 }
 
 func buildError(err error) error {

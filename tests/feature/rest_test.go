@@ -137,3 +137,16 @@ func TestTheRESTRootIsTheOpenAPIDocument(t *testing.T) {
 	client.WithToken(f.anon).GetJSON("/rest/v1/"+f.project.Ref+"/").AssertOK().AssertJSONPathWhere("openapi", func(v string) bool { return v != "" })
 	client.WithToken(f.anon).GetJSON("/rest/v1/" + f.project.Ref).AssertOK()
 }
+
+func TestUpdatesAndDeletesRefusePaging(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	todos(t, client, f)
+	c := client.WithToken(f.service)
+	url := "/rest/v1/" + f.project.Ref + "/todos"
+	c.PostJSON(url, map[string]any{"title": "a"}).AssertCreated()
+
+	c.DeleteJSON(url + "?limit=1").AssertBadRequest()
+	c.PatchJSON(url+"?order=id&limit=1", map[string]any{"title": "b"}).AssertBadRequest()
+	c.GetJSON(url).AssertOK().AssertJSONCount("", 1).AssertJSONPath("0.title", "a")
+}
