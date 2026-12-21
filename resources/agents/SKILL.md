@@ -44,7 +44,8 @@ A hook is a Go function attached to a table event. Pick the phase:
 | --- | --- | --- |
 | validate or fill in values | `before_insert`, `before_update`, `before_delete` | change `w.New`, or `tidepool.Reject(422, "…")` |
 | write to other tables atomically | `after_insert`, `after_update`, `after_delete` | same transaction; a Reject rolls everything back |
-| email, HTTP calls, slow work | `on_insert`, `on_update`, `on_delete` | after commit, async, can't reject |
+| quick side effects | `on_insert`, `on_update`, `on_delete` | after commit, async, can't reject, run once |
+| email, embeddings, slow or retryable work | `after_*` hook calling `ctx.Queue("slug", payload)` | runs that function's `func Job` in the background with retries, only if the write commits |
 | limit which rows users can read | `before_select` | add filters for this reader, or reject |
 
 ```go
@@ -72,9 +73,11 @@ invoke_function { slug: "comments-guard", event: "before_insert", table: "commen
 
 Always read the SDK reference before writing a function, and test hooks with `invoke_function` (its writes are rolled back).
 
+For timed work, give a function with `func Job(ctx *tidepool.Context, job *tidepool.Job) error` some `schedules` (cron in UTC, e.g. `["*/15 * * * *"]`); each firing queues a job. Test a Job with `invoke_function { slug, job: <payload> }` and check `list_jobs` for failures.
+
 - Hooks and the write lifecycle: [{{BASE}}/docs/hooks.md]({{BASE}}/docs/hooks.md)
 - Function SDK (Context, DB, Write, Reject, Fetch, imports): [{{BASE}}/docs/functions-sdk.md]({{BASE}}/docs/functions-sdk.md)
-- HTTP functions (your own endpoints): [{{BASE}}/docs/functions.md]({{BASE}}/docs/functions.md)
+- HTTP functions, background jobs and schedules: [{{BASE}}/docs/functions.md]({{BASE}}/docs/functions.md)
 
 ## 4. Build the frontend with the JS client
 
@@ -102,6 +105,7 @@ Every call returns `{ data, error }` and never throws. Only the anon key goes in
 - `describe_table`, then insert a sample row and read it back.
 - Act as a real user: `create_user`, `issue_user_token`, then call REST with that token. MCP itself runs as a trusted service and bypasses `owner`, `read_only`, `hidden` and `before_select`.
 - Raw SQL (`run_sql`) skips hooks, rules and `updated()` columns; use the row tools for data.
+- `get_project_logs { level: "error" }` lists what failed lately: client API requests, functions, jobs and webhook deliveries.
 
 ## Everything else
 

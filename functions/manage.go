@@ -35,6 +35,9 @@ type Input struct {
 	Public      *bool                  `json:"public"`
 	Enabled     *bool                  `json:"enabled"`
 	Hooks       *[]models.FunctionHook `json:"hooks"`
+	// Schedules are cron expressions (UTC); each firing queues a job for
+	// the function's Job.
+	Schedules *[]string `json:"schedules"`
 	// Template starts a new function from one of Templates (its source and
 	// triggers) when no source is given.
 	Template *string `json:"template"`
@@ -59,6 +62,7 @@ func List(ctx context.Context, project *models.Project) ([]models.Function, erro
 func (rt *Runtime) Create(ctx context.Context, project *models.Project, in Input) (models.Function, error) {
 	fn := models.Function{ProjectID: project.ID, Source: Templates[0].Source, HTTP: true, Enabled: true, Version: 1}
 	fn.Hooks.V = []models.FunctionHook{}
+	fn.Schedules.V = []string{}
 	if in.Slug == nil {
 		return fn, fmt.Errorf("%w: slug is required", tursodb.ErrInvalid)
 	}
@@ -67,11 +71,15 @@ func (rt *Runtime) Create(ctx context.Context, project *models.Project, in Input
 		if !ok {
 			return fn, fmt.Errorf("%w: unknown template %q (use one of %s)", tursodb.ErrInvalid, *in.Template, templateNames())
 		}
-		fn.Source, fn.HTTP, fn.Hooks.V = t.Source, t.HTTP, t.Hooks
+		fn.Source, fn.HTTP, fn.Hooks.V, fn.Schedules.V = t.Source, t.HTTP, t.Hooks, t.Schedules
 	} else if in.Source == nil && in.HTTP != nil && !*in.HTTP {
 		fn.Source = hookTemplate
-	} else if in.Source != nil && in.HTTP == nil && hookPattern.MatchString(*in.Source) && !handlePattern.MatchString(*in.Source) {
-		// Source with only a Hook is a hook function: don't serve HTTP.
+		if in.Schedules != nil && len(*in.Schedules) > 0 && in.Hooks == nil {
+			fn.Source = jobTemplate
+		}
+	} else if in.Source != nil && in.HTTP == nil && !handlePattern.MatchString(*in.Source) &&
+		(hookPattern.MatchString(*in.Source) || jobPattern.MatchString(*in.Source)) {
+		// Source with only a Hook or Job doesn't serve HTTP.
 		fn.HTTP = false
 	}
 	if err := apply(&fn, in); err != nil {
@@ -121,9 +129,12 @@ func (rt *Runtime) Update(ctx context.Context, project *models.Project, fn model
 	return fn, nil
 }
 
-// Delete removes a function and its logs.
+// Delete removes a function, its logs and its jobs.
 func (rt *Runtime) Delete(ctx context.Context, project *models.Project, fn models.Function) error {
 	if _, err := model.Query[models.FunctionLog]().WhereEq("function_id", fn.ID).Delete(ctx); err != nil {
+		return err
+	}
+	if _, err := model.Query[models.FunctionJob]().WhereEq("function_id", fn.ID).Delete(ctx); err != nil {
 		return err
 	}
 	if err := model.Delete(ctx, &fn); err != nil {
@@ -212,6 +223,22 @@ func apply(fn *models.Function, in Input) error {
 		}
 		fn.Hooks.V = hooks
 	}
+	if in.Schedules != nil {
+		schedules := []string{}
+		for _, expr := range *in.Schedules {
+			s, err := ParseSchedule(expr)
+			if err != nil {
+				return fmt.Errorf("%w: %w", tursodb.ErrInvalid, err)
+			}
+			if !slices.Contains(schedules, s.Expr) {
+				schedules = append(schedules, s.Expr)
+			}
+		}
+		if len(schedules) > MaxSchedules {
+			return fmt.Errorf("%w: a function may have at most %d schedules", tursodb.ErrInvalid, MaxSchedules)
+		}
+		fn.Schedules.V = schedules
+	}
 	return nil
 }
 
@@ -224,7 +251,7 @@ func templateNames() string {
 }
 
 func buildErrorOf(fn models.Function) *string {
-	if err := Check(fn.Source, fn.HTTP, len(fn.Hooks.V) > 0); err != nil {
+	if err := Check(fn.Source, fn.HTTP, len(fn.Hooks.V) > 0, len(fn.Schedules.V) > 0); err != nil {
 		msg := err.Error()
 		return &msg
 	}

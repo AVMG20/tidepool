@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=app /out/app ./app
 COPY --from=assets /src/public ./public
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/tidepool-entrypoint
 
 # The control-plane database, every project's Turso file, uploads and the
 # image cache all live on the /data volume.
@@ -53,5 +54,11 @@ ENV APP_ENV=production \
 USER app
 EXPOSE 3000
 
-# Migrations run as the deploy's before step (./app migrate --force).
+# The entrypoint runs migrations before the server starts (set
+# TIDEPOOL_MIGRATE=false when a deploy step runs them) and keeps a generated
+# APP_KEY in /data when none is given.
+VOLUME /data
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3000 && printf 'GET /up HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200' <&3"]
+ENTRYPOINT ["tidepool-entrypoint"]
 CMD ["./app"]

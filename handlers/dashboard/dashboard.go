@@ -14,6 +14,7 @@ import (
 
 	"app/access"
 	"app/models"
+	"app/projects"
 )
 
 const TokenTTL = 12 * time.Hour
@@ -36,12 +37,12 @@ func Props(r *web.Request) (inertia.Props, error) {
 	p := access.From(r)
 	project := p.Project
 
-	projects, err := model.Query[models.Project]().Where("user_id", "=", project.UserID).OrderBy("name").Get(r)
+	owned, err := model.Query[models.Project]().Where("user_id", "=", project.UserID).OrderBy("name").Get(r)
 	if err != nil {
 		return nil, err
 	}
-	switcher := make([]map[string]string, len(projects))
-	for i, pr := range projects {
+	switcher := make([]map[string]string, len(owned))
+	for i, pr := range owned {
 		switcher[i] = map[string]string{"ref": pr.Ref, "name": pr.Name}
 	}
 
@@ -60,6 +61,10 @@ func Props(r *web.Request) (inertia.Props, error) {
 	if err != nil {
 		return nil, err
 	}
+	features, err := projects.FeatureStates(r, project)
+	if err != nil {
+		return nil, err
+	}
 
 	return inertia.Props{
 		"project": map[string]any{
@@ -68,6 +73,7 @@ func Props(r *web.Request) (inertia.Props, error) {
 			"created_at": project.CreatedAt,
 			"api_url":    BaseURL(r),
 			"anon_key":   anonKey,
+			"features":   features,
 		},
 		"projects": switcher,
 		"token":    token,

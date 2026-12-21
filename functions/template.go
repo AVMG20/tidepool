@@ -20,15 +20,17 @@ type FunctionTemplate struct {
 	Source      string                `json:"source"`
 	HTTP        bool                  `json:"http"`
 	Hooks       []models.FunctionHook `json:"hooks"`
+	Schedules   []string              `json:"schedules"`
 }
 
 // Templates are the starting points offered to people and agents. The
 // first one is used when a function is created without source.
 var Templates = []FunctionTemplate{
-	{Name: "http", Description: "An HTTP endpoint that reads a JSON body or query parameter and answers JSON.", Source: httpTemplate, HTTP: true, Hooks: []models.FunctionHook{}},
-	{Name: "hook", Description: "A hook for every phase: before validates and changes the row, after writes elsewhere in the same transaction, on runs after commit.", Source: hookTemplate, Hooks: []models.FunctionHook{}},
-	{Name: "webshop-orders", Description: "Prices an order from the products table and checks the stock (before_insert), then takes the stock and writes an audit row atomically (after_insert).", Source: ordersTemplate, Hooks: []models.FunctionHook{{Table: "orders", Event: "before_insert"}, {Table: "orders", Event: "after_insert"}}},
-	{Name: "notify", Description: "Calls an external API after a row is committed (on_insert), e.g. to send an email; reads the API key from a secret.", Source: notifyTemplate, Hooks: []models.FunctionHook{{Table: "orders", Event: "on_insert"}}},
+	{Name: "http", Description: "An HTTP endpoint that reads a JSON body or query parameter and answers JSON.", Source: httpTemplate, HTTP: true, Hooks: []models.FunctionHook{}, Schedules: []string{}},
+	{Name: "hook", Description: "A hook for every phase: before validates and changes the row, after writes elsewhere in the same transaction, on runs after commit.", Source: hookTemplate, Hooks: []models.FunctionHook{}, Schedules: []string{}},
+	{Name: "webshop-orders", Description: "Prices an order from the products table and checks the stock (before_insert), then takes the stock and writes an audit row atomically (after_insert).", Source: ordersTemplate, Hooks: []models.FunctionHook{{Table: "orders", Event: "before_insert"}, {Table: "orders", Event: "after_insert"}}, Schedules: []string{}},
+	{Name: "notify", Description: "Queues a receipt email when an order is committed (after_insert queues a job only if the write commits); its Job calls the mail API with retries, reading the API key from a secret.", Source: notifyTemplate, Hooks: []models.FunctionHook{{Table: "orders", Event: "after_insert"}}, Schedules: []string{}},
+	{Name: "job", Description: "Runs queued jobs and schedules, e.g. calling an embeddings API and storing the vector; hourly it queues the rows still missing one.", Source: jobTemplate, Hooks: []models.FunctionHook{}, Schedules: []string{"@hourly"}},
 }
 
 // FindTemplate returns the template called name.
@@ -168,15 +170,85 @@ const notifyTemplate = `package main
 
 import "tidepool"
 
-// Attach to {orders, on_insert}: runs after the order is committed. Set the
-// MAILER_KEY secret first.
+// Attach to {orders, after_insert}: queues the receipt in the order's
+// transaction, so it is only sent if the order commits. Set the MAILER_KEY
+// secret first.
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	return ctx.Queue(ctx.Function, map[string]any{"order": w.New["id"], "total": w.New["total"]})
+}
+
+// Job sends the receipt. An error retries it (3 attempts, with backoff).
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	var order map[string]any
+	if err := job.JSON(&order); err != nil {
+		return err
+	}
 	res, err := ctx.Fetch("POST", "https://api.mailer.example/send", map[string]any{
-		"template": "receipt", "order": w.New["id"], "total": w.New["total"],
+		"template": "receipt", "order": order["order"], "total": order["total"],
 	}, map[string]string{"Authorization": "Bearer " + ctx.Env("MAILER_KEY")})
-	if err != nil || !res.OK() {
-		ctx.Log("receipt not sent for order", w.New["id"], err)
+	if err != nil {
+		return err
+	}
+	if !res.OK() {
+		return tidepool.Reject(res.Status, "mailer answered "+res.Text())
 	}
 	return nil
+}
+`
+
+const jobTemplate = `package main
+
+import (
+	"fmt"
+
+	"tidepool"
+)
+
+// Job runs for jobs queued with ctx.Queue(ctx.Function, payload) and for
+// each firing of the function's schedules (job.Schedule set, no payload).
+// Returning an error retries the job (3 attempts, with backoff). Set the
+// EMBEDDINGS_KEY secret and add an embedding column to documents.
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	if job.Schedule != "" {
+		// Hourly: queue one job per document that has no embedding yet.
+		rows, err := ctx.DB.Query("SELECT id FROM documents WHERE embedding IS NULL LIMIT 100")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := ctx.Queue(ctx.Function, map[string]any{"id": row["id"]}); err != nil {
+				return err
+			}
+		}
+		ctx.Log("queued", len(rows), "documents")
+		return nil
+	}
+
+	var in struct {
+		ID int64 ` + "`json:\"id\"`" + `
+	}
+	if err := job.JSON(&in); err != nil {
+		return err
+	}
+	doc, err := ctx.DB.First("SELECT body FROM documents WHERE id = ?", in.ID)
+	if err != nil || doc == nil {
+		return err
+	}
+	res, err := ctx.Fetch("POST", "https://api.embeddings.example/v1/embed", map[string]any{"input": doc["body"]},
+		map[string]string{"Authorization": "Bearer " + ctx.Env("EMBEDDINGS_KEY")})
+	if err != nil {
+		return err
+	}
+	if !res.OK() {
+		return fmt.Errorf("embeddings API answered %d (attempt %d of %d)", res.Status, job.Attempt, job.MaxAttempts)
+	}
+	var out struct {
+		Embedding []float64 ` + "`json:\"embedding\"`" + `
+	}
+	if err := res.JSON(&out); err != nil {
+		return err
+	}
+	_, err = ctx.DB.Update("documents", tidepool.Where{"id": in.ID}, map[string]any{"embedding": out.Embedding})
+	return err
 }
 `

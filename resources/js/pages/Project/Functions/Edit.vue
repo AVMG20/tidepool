@@ -14,6 +14,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import { toast } from 'vue-sonner';
 import CodeEditor from '@/components/CodeEditor.vue';
 import HooksEditor from '@/components/functions/HooksEditor.vue';
+import JobsPanel from '@/components/functions/JobsPanel.vue';
 import LogsPanel from '@/components/functions/LogsPanel.vue';
 import { errorPosition } from '@/components/functions/templates';
 import TestPanel from '@/components/functions/TestPanel.vue';
@@ -36,9 +37,9 @@ import { useCopy } from '@/composables/useCopy';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { FunctionHook, FunctionLog, ProjectProps, TidepoolFunction } from '@/types';
+import type { FunctionHook, FunctionJob, FunctionLog, ProjectProps, TidepoolFunction } from '@/types';
 
-const props = defineProps<{ function: TidepoolFunction; logs: FunctionLog[]; tables: string[]; sdk: string }>();
+const props = defineProps<{ function: TidepoolFunction; logs: FunctionLog[]; jobs: FunctionJob[]; tables: string[]; sdk: string }>();
 
 const page = usePage<ProjectProps>();
 const project = computed(() => page.props.project);
@@ -56,6 +57,7 @@ interface Draft {
     public: boolean;
     enabled: boolean;
     hooks: FunctionHook[];
+    schedules: string[];
 }
 
 function draftOf(f: TidepoolFunction): Draft {
@@ -66,6 +68,7 @@ function draftOf(f: TidepoolFunction): Draft {
         public: f.public,
         enabled: f.enabled,
         hooks: (f.hooks ?? []).map((h) => ({ ...h })),
+        schedules: [...(f.schedules ?? [])],
     };
 }
 
@@ -73,6 +76,7 @@ const draft = ref<Draft>(draftOf(fn.value));
 const saved = ref(JSON.stringify(draft.value));
 const dirty = computed(() => JSON.stringify(draft.value) !== saved.value);
 const hasHookFunc = computed(() => /func\s+Hook\s*\(/.test(draft.value.source));
+const hasJobFunc = computed(() => /func\s+Job\s*\(/.test(draft.value.source));
 const endpoint = computed(() => `${project.value.api_url}/functions/v1/${project.value.ref}/${fn.value.slug}`);
 
 // ---- Saving ----------------------------------------------------------------
@@ -152,7 +156,15 @@ onBeforeUnmount(() => {
 
 // ---- Right panel -------------------------------------------------------------
 
-const panel = ref<'sdk' | 'hooks' | 'test' | 'logs'>(props.function.http ? 'test' : 'hooks');
+type Panel = 'sdk' | 'hooks' | 'jobs' | 'test' | 'logs';
+
+function initialPanel(f: TidepoolFunction): Panel {
+    if (f.http) return 'test';
+    if (!f.hooks?.length && (f.schedules?.length || /func\s+Job\s*\(/.test(f.source))) return 'jobs';
+    return 'hooks';
+}
+
+const panel = ref<Panel>(initialPanel(props.function));
 const logsPanel = ref<InstanceType<typeof LogsPanel>>();
 </script>
 
@@ -185,7 +197,11 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                             Public
                         </label>
                     </TooltipTrigger>
-                    <TooltipContent>Public functions answer without an API key</TooltipContent>
+                    <TooltipContent>{{
+                        draft.http
+                            ? 'Public functions answer without an API key'
+                            : 'Only HTTP functions can be public. Turn on HTTP first.'
+                    }}</TooltipContent>
                 </Tooltip>
                 <label class="flex items-center gap-2 text-xs text-muted-foreground">
                     <Switch v-model="draft.enabled" aria-label="Enabled" />
@@ -262,6 +278,10 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                                 Hooks
                                 <span v-if="draft.hooks.length" class="rounded bg-secondary px-1 font-mono text-[10px]">{{ draft.hooks.length }}</span>
                             </TabsTrigger>
+                            <TabsTrigger value="jobs">
+                                Jobs
+                                <span v-if="draft.schedules.length" class="rounded bg-secondary px-1 font-mono text-[10px]">{{ draft.schedules.length }}</span>
+                            </TabsTrigger>
                             <TabsTrigger value="logs">Logs</TabsTrigger>
                             <TabsTrigger value="sdk">SDK</TabsTrigger>
                         </TabsList>
@@ -280,6 +300,18 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                     </div>
                     <div v-show="panel === 'hooks'" class="h-full overflow-y-auto">
                         <HooksEditor v-model="draft.hooks" :tables="tables ?? []" :has-hook-func="hasHookFunc" />
+                    </div>
+                    <div v-show="panel === 'jobs'" class="h-full overflow-y-auto">
+                        <JobsPanel
+                            v-model:schedules="draft.schedules"
+                            :slug="fn.slug"
+                            :jobs="jobs ?? []"
+                            :has-job-func="hasJobFunc"
+                            :enabled="draft.enabled"
+                            :dirty="dirty"
+                            :active="panel === 'jobs'"
+                            @invoked="logsPanel?.refresh()"
+                        />
                     </div>
                     <div v-show="panel === 'logs'" class="h-full">
                         <LogsPanel ref="logsPanel" :slug="fn.slug" :initial="logs ?? []" :active="panel === 'logs'" />

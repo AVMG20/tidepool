@@ -266,6 +266,34 @@ export declare class AuthClient {
         user: User;
         session: Session;
     }>>;
+    /**
+     * Start signing in with an OAuth provider enabled on the project ("github",
+     * "google", "discord" or a custom connection's slug). In a browser this
+     * navigates away; the user comes back to `redirectTo` with `?code=`, which
+     * `exchangeCodeForSession` turns into a session. `redirectTo` must be on
+     * the project's redirect allowlist.
+     */
+    signInWithOAuth(credentials: {
+        provider: string;
+        options?: {
+            redirectTo?: string;
+            scopes?: string;
+            skipBrowserRedirect?: boolean;
+        };
+    }): Promise<Result<{
+        provider: string;
+        url: string;
+    }>>;
+    /**
+     * Finish an OAuth sign-in: trade the one-time `code` from the redirect URL
+     * for a session. The code works once, within five minutes, and only with
+     * the verifier `signInWithOAuth` stored in this browser.
+     */
+    exchangeCodeForSession(code: string): Promise<Result<{
+        user: User;
+        session: Session;
+    }>>;
+    private get verifierKey();
     /** Fetch the signed-in user from the server (validates the access token). */
     getUser(jwt?: string): Promise<Result<{
         user: User;

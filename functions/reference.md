@@ -1,6 +1,6 @@
 # Tidepool functions SDK
 
-Functions are Go source files (`package main`) interpreted at runtime, so saving deploys them. A function can serve HTTP, run as hooks on row writes and client reads, or both. Business rules live here: there is no RLS, keys only grant coarse scopes.
+Functions are Go source files (`package main`) interpreted at runtime, so saving deploys them. A function can serve HTTP, run as hooks on row writes and client reads, run queued jobs and schedules, or any mix of these. Business rules live here: there is no RLS, keys only grant coarse scopes.
 
 ```go
 package main
@@ -17,6 +17,12 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	return nil
 }
+
+// Jobs: runs for jobs queued with ctx.Queue and for each firing of the
+// function's schedules.
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	return nil
+}
 ```
 
 ## Triggers
@@ -30,6 +36,8 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 | **after** | `after_insert`, `after_update`, `after_delete` | in the same transaction, right after the row is written; `w.New` is the stored row with its generated `id` and defaults, `w.Old` the previous row | write to other tables with `ctx.DB` (atomically: everything commits or rolls back together), `Reject` to roll back the whole write |
 | **on** | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously (within about a second), best effort | side effects outside the database: emails, `ctx.Fetch` to other APIs. Cannot reject; an error is only logged |
 | **read** | `before_select` | before every read by a client (the anon key or an end user), never for the service role, MCP, the dashboard or functions | limit the rows with `w.Where`, `w.Filter` and `w.Or` (see Read scope); `Reject` denies the read |
+
+- **Jobs and schedules**: `Job` runs queued work (see Jobs and schedules); timeout 30s per attempt.
 
 Writes a hook makes with `ctx.DB.Insert/Update/Delete` run that table's own hooks too, in the same transaction, and are published (realtime, webhooks, on hooks) only after the outer write commits. Nesting stops at 8 levels with a 422 (`hooks nested writes more than 8 levels deep`), which usually means a hook triggers itself.
 
@@ -123,6 +131,57 @@ deleted, err := ctx.DB.Delete("posts", tidepool.Where{"id": 1})
 - Inside before and after hooks, all of them run in the write's transaction: they see the rows written so far and commit or roll back with the write. In HTTP functions and on hooks, each data-plane call is its own transaction.
 - Functions act with the service role: they can read and write every table.
 
+## Jobs and schedules
+
+`Job` runs work in the background, with retries: slow or flaky calls (emails, embeddings, other APIs) that shouldn't hold up a request or a write.
+
+```go
+// In a hook or Handle: queue work for a function's Job (here this one).
+err := ctx.Queue(ctx.Function, map[string]any{"order": w.New["id"]})
+err = ctx.QueueIn(10*time.Minute, "reminders", map[string]any{"user": ctx.User.ID})
+
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	var in struct {
+		Order int64 `json:"order"`
+	}
+	if err := job.JSON(&in); err != nil {
+		return err
+	}
+	// ... returning an error retries the job
+	return nil
+}
+```
+
+- `ctx.Queue(function, payload)` and `ctx.QueueIn(delay, function, payload)` queue a job for the `Job` of `function`, a slug in this project (`ctx.Function` for this one). The function must exist and have a `Job`. The payload is encoded as JSON (at most 64 KiB; queue an id rather than a large row).
+- Queued from a before or after hook, the job only exists if the write commits: a `Reject`, a failed write and hook tests queue nothing. Elsewhere (Handle, on hooks, Job) it is queued right away.
+- `tidepool.Job` has `ID`, `Function`, `Schedule` (the cron expression that queued it, `""` for `ctx.Queue`), `Payload` (`json.RawMessage`, `null` for schedules), `Attempt` (1-based), `MaxAttempts` and `QueuedAt`; `job.JSON(&v)` decodes the payload.
+- **Retries.** A job gets 3 attempts. An error (or a panic or timeout) retries it after 10s × attempt² (10s, then 40s); after the last attempt it is kept as `failed` (the newest 100 per project), where it can be retried or deleted. A disabled function's jobs fail the same way. Successful jobs are removed. A job may run more than once (after a crash, or a retry after partial work), so make it idempotent.
+- **Schedules.** A function's `schedules` are up to 10 cron expressions in UTC. Each firing queues a job for its `Job` (with `job.Schedule` set and a null payload), so schedules get the same retries and logs. A function with schedules needs a `Job` (a build error otherwise).
+- **Cron syntax.** Five fields: minute (0-59), hour (0-23), day of month (1-31), month (1-12 or `jan`-`dec`), day of week (0-7, 0 and 7 are Sunday, or `sun`-`sat`). Each field takes `*`, a value, a range `1-5`, a list `1,15`, and steps `*/15` or `0-30/10`. When both day fields are restricted, a day matches either (`0 9 1 * mon` runs on the 1st and every Monday). Macros: `@hourly`, `@daily` (or `@midnight`), `@weekly` (Sunday), `@monthly`, `@yearly` (or `@annually`). Examples: `*/5 * * * *` every 5 minutes, `0 9 * * mon-fri` 09:00 UTC on weekdays, `30 2 1 * *` 02:30 on the 1st of each month.
+- **Limits.** 10,000 pending jobs per project, and 1,000 queued by the hooks of one write. Jobs run on up to 8 workers per server (at most 4 for one project), so a job may start a little after its time.
+- Every run is recorded in the function's logs with trigger `job` (queued) or `cron` (a schedule): `job #12 ok`, `job #12 attempt 1/3, retrying in 10s: ...` or `job #12 failed permanently after 3 attempts: ...`.
+- The API lists and manages them: `GET /api/v1/projects/{ref}/jobs?function=&status=` (`pending`, `running`, `failed`), `POST .../functions/{slug}/jobs` (`{"payload": ..., "delay_seconds": 0}`), `POST .../jobs/{id}/retry`, `DELETE .../jobs/{id}` and `GET .../schedules` (with each schedule's next run). MCP: `queue_job`, `list_jobs`, `retry_job`, `delete_job`, `list_schedules`.
+
+## Security helpers
+
+```go
+sealed, err := ctx.Encrypt(apiToken)    // "v1.…": store it in a text column
+plain, err := ctx.Decrypt(row["token"])  // fails if the value was changed
+
+hash, err := tidepool.HashPassword(pw)    // bcrypt
+ok := tidepool.CheckPassword(hash, pw)
+
+tidepool.Hash(data)           // hex SHA-256
+tidepool.HMAC(secret, body)   // hex HMAC-SHA256, e.g. to check a webhook signature
+tidepool.Equal(a, b)          // constant-time comparison of secrets
+tidepool.RandomToken(32)      // 32 random bytes as base64url (43 characters)
+tidepool.UUID()               // random UUID v4
+```
+
+- `ctx.Encrypt` seals text with AES-256-GCM under a key of this project's own (derived from the server's key and the project ref), so no other project can open it; each call gives a different value. `ctx.Decrypt` fails with a clear error when the value was tampered with, cut short, or encrypted by another project. Use it for third-party tokens and other secrets your app stores per row; use project secrets (`ctx.Env`) for your own keys.
+- `HashPassword` costs about 50-100ms by design; a hook has 2s.
+- To verify a signature, compare with `tidepool.Equal(tidepool.HMAC(ctx.Env("SIGNING_SECRET"), req.Text()), sig)`, never with `==`.
+
 ## Rejecting
 
 ```go
@@ -137,7 +196,7 @@ return tidepool.Reject(403, "only the author can edit a post")
 
 ## Limits
 
-- **Time.** HTTP functions get 10s, hooks 2s (also for loading the function and its package-level variables). At the deadline the function stops wherever it is: loops, `time.Sleep`, channel waits and `ctx.DB`/`ctx.Fetch` calls all end, and the caller gets a 504 (a hook rejects its write).
+- **Time.** HTTP functions get 10s, hooks 2s, job attempts 30s (also for loading the function and its package-level variables). At the deadline the function stops wherever it is: loops, `time.Sleep`, channel waits and `ctx.DB`/`ctx.Fetch` calls all end, and the caller gets a 504 (a hook rejects its write).
 - **Memory per allocation.** One `make`, `strings.Repeat`, `bytes.Repeat`, `strings.Replace`/`ReplaceAll` (and the `bytes` versions) or array may take at most 64 MiB. A bigger one panics with a message such as `make of 1099511627776 elements (1 bytes each) is over the 64 MiB limit per allocation`, which ends the call as an error (500), not the server. Arrays longer than that are a build error.
 - **Memory overall.** When the server's heap passes 80% of its memory limit (GOMEMLIMIT), every running function is stopped with a 503 (`out_of_memory`). Slices and maps that grow in a loop count too, so page through data with `ctx.DB.Select` and `Limit` instead of loading everything.
 - A panic, including one from these limits, becomes the function's error; it never takes the server down.
@@ -211,7 +270,7 @@ func number(v any) float64 {
 }
 ```
 
-A second function on `{orders, on_insert}` sends the receipt once the order is committed:
+A second function on `{orders, after_insert}` queues the receipt in the order's transaction, so it is only sent if the order commits, and its `Job` retries the mail API when it fails:
 
 ```go
 package main
@@ -219,11 +278,22 @@ package main
 import "tidepool"
 
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	return ctx.Queue(ctx.Function, map[string]any{"order": w.New["id"], "total": w.New["total"]})
+}
+
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	var order map[string]any
+	if err := job.JSON(&order); err != nil {
+		return err
+	}
 	res, err := ctx.Fetch("POST", "https://api.mailer.example/send", map[string]any{
-		"template": "receipt", "order": w.New["id"], "total": w.New["total"],
+		"template": "receipt", "order": order["order"], "total": order["total"],
 	}, map[string]string{"Authorization": "Bearer " + ctx.Env("MAILER_KEY")})
-	if err != nil || !res.OK() {
-		ctx.Log("receipt not sent for order", w.New["id"], err)
+	if err != nil {
+		return err
+	}
+	if !res.OK() {
+		return tidepool.Reject(res.Status, "mailer answered "+res.Text())
 	}
 	return nil
 }
@@ -303,5 +373,7 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 
 - HTTP: `{"method": "POST", "path": "/", "query": {}, "headers": {}, "body": {...}}` returns `{status, headers, body, logs, error, duration_ms}`.
 - Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` (any phase) returns `{accepted, status, error, new, logs, duration_ms}`. Everything the hook writes is rolled back. A `before_select` test also returns `scope`, the conditions it set (`[[{column, op, value}, ...], ...]`: every group must hold, any condition within one); pass `"user": {"role": "authenticated", "id": "..."}` to run it as a client.
+
+- Job: `{"job": {...}}` runs `Job` once with that payload, or `{"schedule": "@daily"}` as if that schedule fired; it returns `{ok, error, logs, duration_ms}`. Nothing is queued or retried, and its writes are kept.
 
 Every invocation is recorded in the function's logs (`GET .../functions/{slug}/logs`, MCP `get_function_logs`).

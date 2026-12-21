@@ -115,16 +115,19 @@ Use `"method": "tools/list"` to see every tool with its schema.
 
 | Area | Tools |
 | --- | --- |
-| Projects | `list_projects`, `create_project`, `delete_project`, `get_project`, `rename_project` |
+| Projects | `list_projects`, `create_project`, `delete_project`, `get_project`, `rename_project`, `set_project_features` |
 | Schema | `list_tables`, `describe_table`, `create_table`, `rename_table`, `drop_table`, `add_column`, `alter_column`, `rename_column`, `drop_column`, `create_index`, `drop_index` |
 | Rows | `select_rows`, `insert_rows`, `update_rows`, `delete_rows`, `vector_search`, `execute_sql` |
 | Saved queries | `list_saved_queries`, `create_saved_query`, `update_saved_query`, `delete_saved_query` |
 | Backups | `list_backups`, `create_backup`, `restore_backup`, `delete_backup` |
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `invoke_function`, `get_function_logs`, `get_sdk_reference` |
+| Jobs & schedules | `list_schedules`, `queue_job`, `list_jobs`, `retry_job`, `delete_job` |
+| Logs | `get_project_logs` |
 | Secrets | `list_secrets`, `set_secret`, `delete_secret` |
 | Webhooks | `list_webhooks`, `create_webhook`, `update_webhook`, `delete_webhook`, `list_webhook_deliveries`, `test_webhook` |
 | Storage | `list_buckets`, `create_bucket`, `update_bucket`, `delete_bucket`, `list_objects`, `upload_object`, `read_object`, `delete_object`, `get_object_url` |
 | Users & keys | `list_users`, `create_user`, `issue_user_token`, `sign_out_user`, `delete_user`, `list_tokens`, `create_token`, `delete_token` |
+| OAuth sign-in | `list_oauth_providers`, `enable_oauth_provider`, `disable_oauth_provider`, `set_auth_redirect_urls`, `list_oauth_connections` (account server) |
 | Docs | `get_docs`, `get_openapi`, `get_llms_txt`, `get_realtime_info` |
 
 `list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`. `execute_sql` is raw SQL: it skips hooks and validation rules. Saved queries and backups need the `sql` scope.
@@ -151,6 +154,8 @@ Over MCP, the agent can call `get_llms_txt`, `get_sdk_reference` and `get_docs` 
 ## Tips for agent workflows
 
 - Ask the agent to put invariants in `before_*` hooks and test them with `invoke_function`.
+- Have it move slow work (emails, embeddings, API calls) into a `Job` queued with `ctx.Queue`, or onto `schedules`, and check `list_jobs` for failures.
+- After a change, have it check `get_project_logs` with `level: "error"` for failed requests, functions, jobs and webhooks.
 - Have it `create_backup` before a risky migration.
 - After a schema change, have it `describe_table`, insert a sample row and read it back.
 - Watch along on the dashboard's **Realtime** page.

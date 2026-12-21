@@ -4,7 +4,7 @@ Functions hold a project's business logic as plain Go. Tidepool interprets them 
 
 ## Writing a function
 
-A function is a `package main` file that imports `tidepool`. Define `Handle` to serve HTTP, `Hook` to run on row writes, or both.
+A function is a `package main` file that imports `tidepool`. Define `Handle` to serve HTTP, `Hook` to run on row writes, `Job` to run queued jobs and schedules, or any mix of them.
 
 ```go
 package main
@@ -18,9 +18,13 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	return nil
 }
+
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	return nil
+}
 ```
 
-Each function has a `slug`, and the switches `http` (serve `Handle`), `public` (allow calls without a key), `enabled`, and a list of `hooks`.
+Each function has a `slug`, and the switches `http` (serve `Handle`), `public` (allow calls without a key), `enabled`, a list of `hooks` and a list of `schedules`.
 
 ## Creating a function
 
@@ -177,19 +181,114 @@ An `on_*` hook that writes to the table it watches triggers itself again, so gua
 
 Hooks run for writes through REST, MCP, the dashboard and `ctx.DB.Insert/Update/Delete`. Raw SQL doesn't run hooks. `table` may be `"*"`. Hooks time out after 2 seconds, and a `before_*` or `after_*` hook that times out rejects the write.
 
-## Reading secrets
+## Background jobs
 
-Store API keys as project secrets and read them with `ctx.Env`. Values are write-only: the API only lists names.
+Slow or flaky work (emails, embeddings, third-party APIs) doesn't belong in a request or a write. Queue it as a job instead, and the function's `Job` runs it in the background with retries.
 
-```bash
-curl -X PUT https://your-tidepool.example.com/api/v1/projects/<ref>/secrets/MAIL_API_KEY \
-  -H "Authorization: Bearer tp_sk_..." \
-  -H "Content-Type: application/json" \
-  -d '{"value": "re_123..."}'
+```go
+// after_insert on documents: embed the text once the row is safely stored.
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	return ctx.Queue("embed", map[string]any{"id": w.New["id"]})
+}
 ```
 
 ```go
-key := ctx.Env("MAIL_API_KEY") // "" when unset
+// The embed function.
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	var input struct {
+		ID int64 `json:"id"`
+	}
+	if err := job.JSON(&input); err != nil {
+		return err
+	}
+	doc, err := ctx.DB.First("SELECT body FROM documents WHERE id = ?", input.ID)
+	if err != nil || doc == nil {
+		return err
+	}
+	res, err := ctx.Fetch("POST", "https://api.example.com/embed", map[string]any{"input": doc["body"]},
+		map[string]string{"Authorization": "Bearer " + ctx.Env("EMBED_API_KEY")})
+	if err != nil {
+		return err
+	}
+	if !res.OK() {
+		return fmt.Errorf("embedding API answered %d", res.Status)
+	}
+	var out struct {
+		Vector []float64 `json:"vector"`
+	}
+	if err := res.JSON(&out); err != nil {
+		return err
+	}
+	_, err = ctx.DB.Update("documents", tidepool.Where{"id": input.ID}, map[string]any{"embedding": out.Vector})
+	return err
+}
+```
+
+- `ctx.Queue(function, payload)` queues a job for the `Job` of any function in the project; `ctx.QueueIn(delay, function, payload)` runs it no earlier than `delay` from now. The payload is sent as JSON (at most 64 KiB) and read back with `job.JSON(&v)`.
+- Queued from a `before_*` or `after_*` hook, the job only exists if the write commits: a rejected or rolled-back write queues nothing.
+- Jobs start within a second. A job that returns an error or runs longer than 30 seconds is retried after 10s, 40s, 90s… (10s × attempt²), up to 3 attempts. After the last attempt it stays in the queue as `failed`, so you can read its error and retry it. Successful jobs are removed.
+- Every run is logged like any other invocation, with trigger `job` (or `cron`).
+- A project holds at most 10,000 pending jobs.
+
+You can also queue a job from outside, for example a backfill:
+
+```bash
+curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/embed/jobs \
+  -H "Authorization: Bearer tp_sk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"id": 42}, "delay_seconds": 0}'
+```
+
+`GET …/jobs?status=failed` lists failed jobs with their `last_error`; `POST …/jobs/<id>/retry` runs one again and `DELETE …/jobs/<id>` drops it. The function editor's **Jobs** tab shows the queue too.
+
+## Schedules
+
+Give a function `schedules` to run its `Job` on a timer. Each is a cron expression in UTC:
+
+```bash
+curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/functions/cleanup \
+  -H "Authorization: Bearer tp_sk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"schedules": ["*/15 * * * *", "0 3 * * mon-fri"]}'
+```
+
+| Field | Values |
+| --- | --- |
+| minute | 0-59 |
+| hour | 0-23 (UTC) |
+| day of month | 1-31 |
+| month | 1-12 or `jan`-`dec` |
+| day of week | 0-7 (0 and 7 are Sunday) or `sun`-`sat` |
+
+Fields take `*`, lists (`1,15`), ranges (`9-17`) and steps (`*/5`, `0-30/10`). When both day fields are restricted, either one matching is enough, as in standard cron. The macros `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly` (or `@annually`) work too. A function has at most 10 schedules.
+
+Each firing queues a job, so schedules get the same retries and logs as `ctx.Queue`. In `Job`, `job.Schedule` is the expression that fired and the payload is `null`:
+
+```go
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	if job.Schedule != "" {
+		_, err := ctx.DB.Exec("DELETE FROM sessions WHERE expires_at < datetime('now')")
+		return err
+	}
+	return nil
+}
+```
+
+A disabled function's schedules don't fire, and firings missed while the server was down are not made up for. `GET …/schedules` lists every schedule with its `next_run`.
+
+## Environment variables
+
+Store API keys for third-party services (an AI provider, email, payments) as project environment variables, also called secrets, and read them with `ctx.Env`. Add them under **Settings → Environment variables** (or on the Functions page), with the `set_secret` MCP tool, or through the API. Values are write-only: the API only lists names.
+
+```bash
+curl -X PUT https://your-tidepool.example.com/api/v1/projects/<ref>/secrets/OPENAI_API_KEY \
+  -H "Authorization: Bearer tp_sk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"value": "sk-..."}'
+```
+
+```go
+key := ctx.Env("OPENAI_API_KEY") // "" when unset
 ```
 
 ## Calling other services
@@ -216,7 +315,7 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/s
   -d '{"method": "POST", "path": "/", "body": {"email": "ada@example.com"}}'
 ```
 
-An HTTP test returns `{status, headers, body, logs, error, duration_ms}`. To test a hook, send `{"event": "before_insert", "table": "comments", "new": {…}, "old": {…}}` and get back `{accepted, status, error, new, logs, duration_ms}`.
+An HTTP test returns `{status, headers, body, logs, error, duration_ms}`. To test a hook, send `{"event": "before_insert", "table": "comments", "new": {…}, "old": {…}}` and get back `{accepted, status, error, new, logs, duration_ms}`. To test a `Job`, send `{"job": <payload>}` (or `{"schedule": "*/5 * * * *"}` for a schedule firing) and get back `{ok, error, logs, duration_ms}`; it runs once, right away, without the queue or retries.
 
 ## Reading logs
 
@@ -226,6 +325,8 @@ Every invocation, real or test, is logged with its trigger, status and duration,
 curl https://your-tidepool.example.com/api/v1/projects/<ref>/functions/subscribe/logs \
   -H "Authorization: Bearer tp_sk_..."
 ```
+
+For the whole project at once, open the **Logs** page: every function call, job and schedule run, webhook delivery and failed client API request (REST, auth, storage and function calls that answered 400 or more), each marked OK or failed. The same list is at `GET /api/v1/projects/<ref>/logs?source=&level=&limit=&before=` (`source` is `api`, `function`, `job` or `webhook`; `level` is `ok` or `error`; `before` is the `id` of the last entry of the previous page) and in the MCP tool `get_project_logs`. The project overview sums up the last 24 hours.
 
 ## SDK reference
 
@@ -239,6 +340,7 @@ curl https://your-tidepool.example.com/api/v1/projects/<ref>/functions/subscribe
 | `ctx.Env(name)` | a project secret, or `""` |
 | `ctx.Log(args...)`, `ctx.Logf(format, args...)` | write to the function's logs |
 | `ctx.Fetch(method, url, body, headers)` | outbound HTTP; the response has `Status`, `Headers`, `Body`, `OK()`, `Text()`, `JSON(&v)` |
+| `ctx.Queue(function, payload)`, `ctx.QueueIn(delay, function, payload)` | queue a job for a function's `Job` |
 
 ### tidepool.Request
 
@@ -251,6 +353,10 @@ curl https://your-tidepool.example.com/api/v1/projects/<ref>/functions/subscribe
 In a `before_select` hook, `w.Where(column, value)`, `w.Filter(column, op, value)` and `w.Or(tidepool.Eq(...), tidepool.Eq(...))` limit the rows the client reads. Conditions: `tidepool.Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `In(column, values...)` and `Is(column, nil|true|false)`.
 
 Values in `New` arrive as the client sent them (`float64` numbers, `bool` booleans). Values read with `ctx.DB` are SQL values: `int64`, `float64`, `string`, `[]byte` or `nil`, with booleans as `int64` 0 or 1.
+
+### tidepool.Job
+
+`ID`, `Function`, `Schedule` (the cron expression that queued it, `""` for `ctx.Queue`), `Payload` (raw JSON, `null` for schedules), `Attempt` (from 1), `MaxAttempts` and `QueuedAt`, plus `job.JSON(&v)` to decode the payload.
 
 ### ctx.DB
 
@@ -286,4 +392,9 @@ There is no `os`, `net`, `os/exec`, `syscall`, `reflect`, `unsafe` or `plugin`, 
 | `GET`, `PATCH`, `DELETE …/functions/<slug>` | read, change, delete |
 | `POST …/functions/<slug>/invoke` | test run |
 | `GET …/functions/<slug>/logs` | latest logs, newest first |
+| `POST …/functions/<slug>/jobs` | queue a job: `{payload, delay_seconds}` |
+| `GET …/jobs?function=&status=&limit=` | pending, running and failed jobs, newest first |
+| `POST …/jobs/<id>/retry`, `DELETE …/jobs/<id>` | retry or delete a job |
+| `GET …/schedules` | every schedule with its function and `next_run` |
+| `GET …/logs?source=&level=&limit=&before=` | the project's activity log, newest first |
 | `GET …/secrets`, `PUT`/`DELETE …/secrets/<name>` | secrets |

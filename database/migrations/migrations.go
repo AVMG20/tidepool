@@ -14,4 +14,8 @@ var All = []db.Migration{
 	{Name: "2026_12_21_100003_create_invites_table", Run: createInvitesTable},
 	{Name: "2026_12_21_200000_rename_after_hooks", Run: renameAfterHooks},
 	{Name: "2026_12_21_300000_add_project_lookup_indexes", Run: addProjectLookupIndexes},
+	{Name: "2026_12_21_400000_add_schedules_and_jobs", Run: addSchedulesAndJobs},
+	{Name: "2026_12_21_400001_create_request_logs_table", Run: createRequestLogsTable},
+	{Name: "2026_12_21_500000_create_oauth_tables", Run: createOAuthTables},
+	{Name: "2026_12_21_600000_add_features_to_projects", Run: addFeaturesToProjects},
 }

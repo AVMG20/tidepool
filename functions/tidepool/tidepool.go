@@ -5,13 +5,15 @@ package tidepool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
-// Context is the first argument of Handle and Hook.
+// Context is the first argument of Handle, Hook and Job.
 type Context struct {
 	DB       *DB
 	User     User
@@ -21,9 +23,15 @@ type Context struct {
 	ctx   context.Context
 	env   map[string]string
 	fetch *http.Client
+	queue QueueFunc
+	key   []byte
 	mu    sync.Mutex
 	logs  []string
 }
+
+// QueueFunc queues a job for function's Job, run after delay. The runtime
+// provides it.
+type QueueFunc func(function string, payload any, delay time.Duration) error
 
 // User is the caller: role "service", "anon" or "authenticated", the end
 // user's id and the claims of their JWT.
@@ -43,10 +51,49 @@ type Options struct {
 	Function string
 	Env      map[string]string
 	Fetch    *http.Client
+	Queue    QueueFunc
+	// Key is the project's 32-byte key for Encrypt and Decrypt.
+	Key []byte
 }
 
 func NewContext(o Options) *Context {
-	return &Context{DB: o.DB, User: o.User, Project: o.Project, Function: o.Function, ctx: o.Ctx, env: o.Env, fetch: o.Fetch}
+	return &Context{DB: o.DB, User: o.User, Project: o.Project, Function: o.Function, ctx: o.Ctx, env: o.Env, fetch: o.Fetch, queue: o.Queue, key: o.Key}
+}
+
+// Queue queues a job for the Job of function (a slug of this project) with
+// payload encoded as JSON. Queued from a before or after hook, the job only
+// exists if the write commits.
+func (c *Context) Queue(function string, payload any) error {
+	return c.QueueIn(0, function, payload)
+}
+
+// QueueIn queues a job like Queue that runs no earlier than delay from now.
+func (c *Context) QueueIn(delay time.Duration, function string, payload any) error {
+	if c.queue == nil {
+		return errors.New("jobs cannot be queued here")
+	}
+	return c.queue(function, payload, delay)
+}
+
+// Job is a queued run of a function's Job: queued with ctx.Queue or the
+// API (Schedule is ""), or by one of the function's schedules (Schedule is
+// the cron expression and Payload is null).
+type Job struct {
+	ID          int64           `json:"id"`
+	Function    string          `json:"function"`
+	Schedule    string          `json:"schedule"`
+	Payload     json.RawMessage `json:"payload"`
+	Attempt     int             `json:"attempt"`
+	MaxAttempts int             `json:"max_attempts"`
+	QueuedAt    time.Time       `json:"queued_at"`
+}
+
+// JSON decodes the job's payload into v.
+func (j *Job) JSON(v any) error {
+	if err := json.Unmarshal(j.Payload, v); err != nil {
+		return fmt.Errorf("invalid job payload: %w", err)
+	}
+	return nil
 }
 
 // Env returns a project secret, or "" when it is not set.

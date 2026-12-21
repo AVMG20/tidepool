@@ -2,6 +2,32 @@
 
 Tidepool is one Go binary plus a `public/` and a `storage/` directory. This page covers building and running it, the settings it reads, and the admin page for registration and quotas.
 
+## Running with Docker
+
+The quickest way to run Tidepool is the Docker image built from the repository. Everything it stores (the control-plane database, project databases, uploads, backups and its app key) lives in one volume at `/data`.
+
+```bash
+git clone <repository> tidepool && cd tidepool
+TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d
+```
+
+Open `http://localhost:3000` and register with the admin email. Set `APP_URL` to the public address when it isn't `http://localhost:3000`; it is used in API URLs, snippets, invite links and the OAuth callback.
+
+Without Compose:
+
+```bash
+docker build -t tidepool .
+docker run -d --name tidepool -p 3000:3000 \
+  -e APP_URL=https://tidepool.example.com \
+  -e TIDEPOOL_ADMIN_EMAILS=you@example.com \
+  -v tidepool-data:/data \
+  tidepool
+```
+
+On start the container runs migrations (set `TIDEPOOL_MIGRATE=false` if your deploy runs `./app migrate --force` itself) and, when `APP_KEY` is empty, generates one and keeps it in `/data/app_key`. That key encrypts sessions, OAuth client secrets and values from `ctx.Encrypt`, so back it up with the volume, or pass your own `APP_KEY`. The container runs as user 1000: a bind mount instead of a named volume must be writable by it (`chown -R 1000:1000 ./data`). It has a health check on `/up`; put it behind a TLS proxy as described [below](#putting-it-behind-a-proxy).
+
+To upgrade, pull the new code and run `docker compose up -d --build`; migrations run on start.
+
 ## Building
 
 Build the frontend, then the binary.

@@ -587,6 +587,20 @@ async function withTabLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
     return locks.request(name, fn);
 }
 
+function base64url(bytes: Uint8Array): string {
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randomVerifier(): string {
+    return base64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+async function pkceChallenge(verifier: string): Promise<string> {
+    return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+}
+
 function now(): number {
     return Math.floor(Date.now() / 1000);
 }
@@ -687,6 +701,58 @@ export class AuthClient {
         if (res.error) return res;
         const session = this.store(res.data, 'SIGNED_IN');
         return ok({ user: session.user, session }, res.status);
+    }
+
+    /**
+     * Start signing in with an OAuth provider enabled on the project ("github",
+     * "google", "discord" or a custom connection's slug). In a browser this
+     * navigates away; the user comes back to `redirectTo` with `?code=`, which
+     * `exchangeCodeForSession` turns into a session. `redirectTo` must be on
+     * the project's redirect allowlist.
+     */
+    async signInWithOAuth(credentials: {
+        provider: string;
+        options?: { redirectTo?: string; scopes?: string; skipBrowserRedirect?: boolean };
+    }): Promise<Result<{ provider: string; url: string }>> {
+        const verifier = randomVerifier();
+        if (!this.storage) {
+            return fail({ code: 'no_storage', message: 'signInWithOAuth needs storage to keep the PKCE verifier until the user comes back' }, 0);
+        }
+        this.storage.setItem(this.verifierKey, verifier);
+        const query = new URLSearchParams({
+            provider: credentials.provider,
+            code_challenge: await pkceChallenge(verifier),
+            code_challenge_method: 'S256',
+        });
+        const { redirectTo, scopes, skipBrowserRedirect } = credentials.options ?? {};
+        if (redirectTo) query.set('redirect_to', redirectTo);
+        if (scopes) query.set('scopes', scopes);
+        const url = `${this.keyHttp.url}/authorize?${query}`;
+        const w = globalThis as { location?: { assign(url: string): void } };
+        if (!skipBrowserRedirect && w.location) w.location.assign(url);
+        return ok({ provider: credentials.provider, url }, 200);
+    }
+
+    /**
+     * Finish an OAuth sign-in: trade the one-time `code` from the redirect URL
+     * for a session. The code works once, within five minutes, and only with
+     * the verifier `signInWithOAuth` stored in this browser.
+     */
+    async exchangeCodeForSession(code: string): Promise<Result<{ user: User; session: Session }>> {
+        const verifier = this.storage?.getItem(this.verifierKey);
+        if (!verifier) return fail({ code: 'no_verifier', message: 'No OAuth sign-in was started in this browser' }, 400);
+        const res = await this.keyHttp.json<TokenResponse>('/token?grant_type=pkce', {
+            method: 'POST',
+            json: { auth_code: code, code_verifier: verifier },
+        });
+        this.storage?.removeItem(this.verifierKey);
+        if (res.error) return res;
+        const session = this.store(res.data, 'SIGNED_IN');
+        return ok({ user: session.user, session }, res.status);
+    }
+
+    private get verifierKey(): string {
+        return `${this.storageKey}-code-verifier`;
     }
 
     /** Fetch the signed-in user from the server (validates the access token). */

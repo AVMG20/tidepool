@@ -28,7 +28,7 @@ func run(t *testing.T, source string, timeout time.Duration) (any, error, time.D
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	value, err, _ := p.call(ctx, entryHandle, tidepool.NewContext(tidepool.Options{Ctx: ctx}), &tidepool.Request{}, nil)
+	value, err, _ := p.call(ctx, entryHandle, tidepool.NewContext(tidepool.Options{Ctx: ctx}), &tidepool.Request{}, nil, nil)
 	return value, err, time.Since(start)
 }
 
@@ -103,10 +103,10 @@ func TestHugeAllocationsFailInsteadOfCrashing(t *testing.T) {
 		t.Fatalf("small allocations should work, got %v, %v", value, err)
 	}
 
-	if err := Check(handler(`var a [1 << 40]byte; return len(a), nil`), true, false); err == nil || !strings.Contains(err.Error(), "arrays may hold") {
+	if err := Check(handler(`var a [1 << 40]byte; return len(a), nil`), true, false, false); err == nil || !strings.Contains(err.Error(), "arrays may hold") {
 		t.Fatalf("want a build error for a huge array, got %v", err)
 	}
-	if err := Check("package main\n\nimport \"tidepool\"\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {\n\tb := make([]int, 2)\n\treturn b, undefined\n}\n", true, false); err == nil || !strings.HasPrefix(err.Error(), "7:12") {
+	if err := Check("package main\n\nimport \"tidepool\"\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {\n\tb := make([]int, 2)\n\treturn b, undefined\n}\n", true, false, false); err == nil || !strings.HasPrefix(err.Error(), "7:12") {
 		t.Fatalf("guarding make must keep build error positions, got %v", err)
 	}
 }

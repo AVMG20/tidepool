@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/access"
+	"app/activity"
 	"app/admin"
 	"app/handlers/accounttokens"
 	"app/handlers/adminbackups"
@@ -32,6 +33,7 @@ import (
 	"app/handlers/invites"
 	"app/handlers/nearest"
 	"app/handlers/projectbackups"
+	"app/handlers/projectfeatures"
 	"app/handlers/projectlist"
 	"app/handlers/projecttokens"
 	"app/handlers/projectusers"
@@ -112,6 +114,8 @@ func platformAPI(route *routing.Router, cfg *config.Config) {
 	project.Get("/", apiprojects.Show)
 	project.Patch("/", apiprojects.Update)
 	project.Delete("/", apiprojects.Destroy)
+	project.Get("/features", projectfeatures.Show)
+	project.Patch("/features", projectfeatures.Update)
 
 	project.Get("/tokens", projecttokens.Index)
 	project.Post("/tokens", projecttokens.Store)
@@ -160,7 +164,7 @@ func platformAPI(route *routing.Router, cfg *config.Config) {
 }
 
 func platformBare(route *routing.Router, cfg *config.Config) {
-	data := route.Prefix("/rest/v1/{ref}").Middleware(access.Client{})
+	data := route.Prefix("/rest/v1/{ref}").Middleware(activity.RecordFailures{}, access.Client{})
 	read := data.Middleware(access.Scope(models.ScopeDataRead))
 	read.Get("/", rest.Schema)
 	read.Get("/{table}", rest.Index)
@@ -171,7 +175,7 @@ func platformBare(route *routing.Router, cfg *config.Config) {
 	write.Patch("/{table}", rest.Update)
 	write.Delete("/{table}", rest.Destroy)
 
-	users := route.Prefix("/auth/v1/{ref}").Middleware(access.Client{})
+	users := route.Prefix("/auth/v1/{ref}").Middleware(activity.RecordFailures{}, access.Client{})
 	signIn := users.Middleware(middleware.ThrottlePerMinute(30).WithBucket("end-user-auth"), access.Scope(models.ScopeDataRead))
 	signIn.Post("/signup", signups.Store)
 	signIn.Post("/token", authtokens.Store)
@@ -179,7 +183,7 @@ func platformBare(route *routing.Router, cfg *config.Config) {
 	signIn.Put("/user", authuser.Update)
 	users.Get("/user", authuser.Show)
 
-	files := route.Prefix("/storage/v1/{ref}").Middleware(access.Client{})
+	files := route.Prefix("/storage/v1/{ref}").Middleware(activity.RecordFailures{}, access.Client{})
 	files.Get("/object/{bucket}/{path...}", storageobjects.Show)
 	files.Match([]string{http.MethodPut, http.MethodPost}, "/object/{bucket}/{path...}", storageobjects.Store).
 		Limits(web.Limits{Body: 512 << 20, Uploads: 512 << 20})

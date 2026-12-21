@@ -14,26 +14,43 @@ import (
 
 // Page is one documentation page.
 type Page struct {
-	Slug, Title, Summary string
+	Slug    string `json:"slug"`
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	Group   string `json:"group"`
 }
 
-// Pages lists the docs in reading order. Keep it in sync with the nav in
-// resources/js/pages/Docs/Show.vue.
+// Pages lists the docs in reading order, which is also the order of the
+// docs site's sidebar and its previous/next links.
 var Pages = []Page{
-	{"getting-started", "Getting started", "Create a project, a table and your first rows."},
-	{"tokens", "Tokens & scopes", "Account tokens, project keys (anon and service) and their scopes."},
-	{"js-client", "JS client", "The @tidepool/js client: queries, auth, storage, functions and realtime."},
-	{"rest", "REST API", "Every table as a REST endpoint: filters, ordering, paging, counts and vector search."},
-	{"auth", "Auth", "End-user sign-up and sign-in, sessions and JWTs."},
-	{"storage", "Storage & image transforms", "Buckets, uploads and resized webp/jpeg images."},
-	{"realtime", "Realtime", "Row changes, broadcast and presence over WebSockets."},
-	{"functions", "Go functions & hooks", "HTTP functions: your own endpoints written in Go."},
-	{"hooks", "Table hooks", "Business rules: before, after and on hooks on every write, and read scoping."},
-	{"functions-sdk", "Function SDK reference", "The tidepool package: Context, DB, Write, Reject, Fetch and allowed imports."},
-	{"webhooks", "Webhooks", "Signed HTTP callbacks on row changes."},
-	{"mcp", "MCP & agents", "Connect an agent over MCP and the full tool list."},
-	{"backups", "Backups", "Download a project's database, and back it up and restore it."},
-	{"self-hosting", "Self-hosting", "Run Tidepool on your own server."},
+	{"getting-started", "Getting started", "Create a project, a table and your first rows.", "Getting started"},
+	{"tokens", "Tokens & scopes", "Account tokens, project keys (anon and service) and their scopes.", "Getting started"},
+	{"js-client", "JS client", "The @tidepool/js client: queries, auth, storage, functions and realtime.", "Getting started"},
+	{"rest", "REST API", "Every table as a REST endpoint: filters, ordering, paging, counts and vector search.", "Database"},
+	{"backups", "Backups", "Download a project's database, and back it up and restore it.", "Database"},
+	{"auth", "Users & sessions", "End-user sign-up and sign-in, sessions and JWTs.", "Auth"},
+	{"oauth", "OAuth sign-in", "Sign users in with Discord, Google, GitHub or your own OAuth provider.", "Auth"},
+	{"functions", "Go functions", "HTTP functions: your own endpoints written in Go.", "Functions & jobs"},
+	{"hooks", "Table hooks", "Business rules: before, after and on hooks on every write, and read scoping.", "Functions & jobs"},
+	{"jobs", "Jobs & schedules", "A durable job queue with retries, and cron schedules that queue jobs.", "Functions & jobs"},
+	{"secrets", "Environment & encryption", "Project environment variables, encrypting stored values, hashing and tokens.", "Functions & jobs"},
+	{"functions-sdk", "Function SDK reference", "The tidepool package: Context, DB, Write, Job, Reject, Fetch and allowed imports.", "Functions & jobs"},
+	{"realtime", "Realtime", "Row changes, broadcast and presence over WebSockets.", "Realtime & storage"},
+	{"storage", "Storage & image transforms", "Buckets, uploads and resized webp/jpeg images.", "Realtime & storage"},
+	{"webhooks", "Webhooks", "Signed HTTP callbacks on row changes.", "Realtime & storage"},
+	{"mcp", "MCP & agents", "Connect an agent over MCP and the full tool list.", "Agents"},
+	{"logs", "Logs & health", "The project's activity log and health summary: failed requests, functions, jobs and webhooks.", "Operate"},
+	{"self-hosting", "Self-hosting", "Run Tidepool on your own server.", "Operate"},
+}
+
+// Find returns the page with the given slug.
+func Find(slug string) (Page, int, bool) {
+	for i, p := range Pages {
+		if p.Slug == slug {
+			return p, i, true
+		}
+	}
+	return Page{}, -1, false
 }
 
 const placeholder = "https://your-tidepool.example.com"
@@ -44,7 +61,7 @@ func Markdown(slug, base string) (string, bool) {
 	if slug == "functions-sdk" {
 		return fill(functions.Reference, base), true
 	}
-	if !known(slug) {
+	if _, _, ok := Find(slug); !ok {
 		return "", false
 	}
 	b, err := fs.ReadFile(resources.Docs, slug+".md")
@@ -76,15 +93,22 @@ func Index(base string) string {
 	w("- JS client: `npm install @tidepool/js`, or import %s/sdk/tidepool.js", base)
 	w("- A project's own guide (URLs, keys, every table with example calls): %s/api/v1/projects/<ref>/llms.txt, or the MCP tool `get_llms_txt`", base)
 	w("")
-	w("## Docs")
-	w("")
+	group := ""
 	for _, p := range Pages {
+		if p.Group != group {
+			if group != "" {
+				w("")
+			}
+			group = p.Group
+			w("## %s", group)
+			w("")
+		}
 		w("- [%s](%s/docs/%s.md): %s", p.Title, base, p.Slug, p.Summary)
 	}
 	w("")
 	w("## Optional")
 	w("")
-	w("- [Every page in one file](%s/llms-full.txt)", base)
+	w("- [Every page in one file](%s/docs/llms-full.txt)", base)
 	w("- [Tidepool skill for Claude Code](%s/skill.md): `mkdir -p ~/.claude/skills/tidepool && curl -fsSL %s/skill.md -o ~/.claude/skills/tidepool/SKILL.md`", base, base)
 	return b.String()
 }
@@ -102,15 +126,6 @@ func Full(base string) string {
 	}
 	b.WriteString("\n")
 	return b.String()
-}
-
-func known(slug string) bool {
-	for _, p := range Pages {
-		if p.Slug == slug {
-			return true
-		}
-	}
-	return false
 }
 
 func fill(s, base string) string {

@@ -164,6 +164,8 @@ There is no row-level security. Keys grant coarse scopes (an anon key can read, 
 - on_insert/update/delete: after commit, asynchronously, for side effects outside the database (emails, ctx.Fetch). Cannot reject.
 Writes a hook makes run that table's hooks too, up to 8 levels deep.
 
+Slow or retryable work (emails, embeddings, third-party APIs) goes in a function's func Job(ctx, job): queue it with ctx.Queue("slug", payload) from any function (from a hook it is only queued if the write commits), or give the function schedules (5-field cron in UTC, e.g. "*/15 * * * *"). Jobs run in the background with up to 3 attempts; list_jobs shows pending and failed ones.
+
 Hooks only run on writes, so scope reads explicitly, or every client can read every row (REST and realtime):
 - Zero code: mark the column that holds the end user's id as the table's owner (set_column_access owner: true, or owner in create_table/add_column; text or uuid). Client inserts fill it with the signed-in user's id, clients can't change it, and they only read, update, delete and get realtime changes of their own rows. The anon key sees nothing and can't write.
 - Code: a before_select hook runs for every client read (REST select, count and nearest, the rows a client update/delete may touch, and realtime subscriptions). It adds column conditions with w.Where("user_id", ctx.User.ID), w.Filter("level", "lte", 3) and w.Or(tidepool.Eq("public", true), tidepool.Eq("user_id", ctx.User.ID)), all ANDed with the client's own filters, or denies the read with tidepool.Reject. It never runs for the service role, MCP, the dashboard or functions. Both stack (AND).
@@ -176,7 +178,7 @@ Typical workflow:
 1. get_project and list_tables to see what exists; list_hooks to see which tables have which hooks.
 2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions; read_only columns can only be set by hooks). timestamps: true adds created_at and updated_at, kept up to date for you. references adds an enforced foreign key (on_delete cascade, set null or restrict).
 3. get_sdk_reference, then create_function with source (or a template) and hooks, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}].
-4. invoke_function to test it (an HTTP request or a fake write), get_function_logs to debug, update_function to fix.
+4. invoke_function to test it (an HTTP request, a fake write or a job payload), get_function_logs to debug, update_function to fix. get_project_logs {"level":"error"} shows what failed lately across the project (client API errors, functions, jobs, webhooks).
 5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else (raw SQL skips hooks and rules).
 6. MCP calls with an account token or a service key are trusted (they may set read_only columns and see hidden ones). To check what an app's users get, create_user + issue_user_token and call the REST API (get_llms_txt has the URLs) with that token, or with the anon key from list_tokens.
 7. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.

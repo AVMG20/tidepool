@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"time"
 
 	"go.laravel.com/db"
@@ -28,11 +29,44 @@ type Function struct {
 	HTTP        bool                    `json:"http" db:"http"`
 	Public      bool                    `json:"public"`
 	Hooks       db.JSON[[]FunctionHook] `json:"hooks"`
+	Schedules   db.JSON[[]string]       `json:"schedules"`
 	Enabled     bool                    `json:"enabled"`
 	Version     int64                   `json:"version"`
 	BuildError  *string                 `json:"build_error"`
 	CreatedAt   time.Time               `json:"created_at"`
 	UpdatedAt   time.Time               `json:"updated_at"`
+}
+
+// Job statuses. A job is pending until a worker claims it, running while
+// its Job runs, and failed once it used up its attempts. Successful jobs are
+// deleted, except schedule firings: they are kept as done for a few minutes
+// to dedupe the firing, and never listed.
+const (
+	JobPending = "pending"
+	JobRunning = "running"
+	JobFailed  = "failed"
+	JobDone    = "done"
+)
+
+// FunctionJob is a queued run of a function's Job: queued by ctx.Queue, the
+// API, or a schedule firing (Schedule set, UniqueKey deduping the firing).
+type FunctionJob struct {
+	model.Model
+
+	ID          int64                    `json:"id"`
+	ProjectID   int64                    `json:"project_id"`
+	FunctionID  int64                    `json:"function_id"`
+	Schedule    string                   `json:"schedule"`
+	Payload     db.JSON[json.RawMessage] `json:"payload"`
+	Status      string                   `json:"status"`
+	Attempts    int64                    `json:"attempts"`
+	MaxAttempts int64                    `json:"max_attempts"`
+	RunAt       time.Time                `json:"run_at"`
+	StartedAt   *time.Time               `json:"started_at"`
+	LastError   *string                  `json:"last_error"`
+	UniqueKey   *string                  `json:"-"`
+	CreatedAt   time.Time                `json:"created_at"`
+	UpdatedAt   time.Time                `json:"updated_at"`
 }
 
 // FunctionLog is one invocation or log line of a function.

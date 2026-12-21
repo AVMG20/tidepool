@@ -13,6 +13,7 @@ func API(route *routing.Router, cfg *config.Config) {
 
 	platformAPI(route, cfg)
 	logicAPI(route, cfg)
+	oauthAPI(route, cfg)
 }
 
 func version(*web.Request) *web.Response {

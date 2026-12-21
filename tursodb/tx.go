@@ -21,6 +21,11 @@ type txScope struct {
 	depth   int
 	dry     bool
 	pending *[]Change
+	after   *[]func()
+	// mark is how many after-commit callbacks were queued when a nested
+	// write began: they are its outer write's, and survive its failure.
+	mark int
+	done bool
 }
 
 type txKey struct{}
@@ -35,7 +40,7 @@ func (d *DB) begin(ctx context.Context) (context.Context, *txScope, error) {
 				Message: fmt.Sprintf("hooks nested writes more than %d levels deep: a hook probably triggers itself (check its table and event)", MaxHookDepth),
 			}
 		}
-		s := &txScope{db: d, tx: outer.tx, depth: outer.depth + 1, dry: outer.dry, pending: outer.pending}
+		s := &txScope{db: d, tx: outer.tx, depth: outer.depth + 1, dry: outer.dry, pending: outer.pending, after: outer.after, mark: len(*outer.after)}
 		return context.WithValue(ctx, txKey{}, s), s, nil
 	}
 
@@ -43,7 +48,7 @@ func (d *DB) begin(ctx context.Context) (context.Context, *txScope, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	s := &txScope{db: d, tx: tx, pending: &[]Change{}}
+	s := &txScope{db: d, tx: tx, pending: &[]Change{}, after: &[]func(){}}
 	return context.WithValue(ctx, txKey{}, s), s, nil
 }
 
@@ -54,6 +59,7 @@ func (s *txScope) record(c Change) {
 // commit commits a top-level write and publishes every change made in it,
 // nested writes included. A nested write commits with its outer write.
 func (s *txScope) commit() error {
+	s.done = true
 	if s.depth > 0 || s.dry {
 		return nil
 	}
@@ -63,10 +69,41 @@ func (s *txScope) commit() error {
 	for _, c := range *s.pending {
 		s.db.manager.Bus.Publish(c)
 	}
+	for _, fn := range *s.after {
+		fn()
+	}
 	return nil
 }
 
+// AfterCommit runs fn once the write whose hook ctx belongs to commits, and
+// never when it rolls back or is a dry run. Without a write in ctx, fn runs
+// right away.
+func AfterCommit(ctx context.Context, fn func()) {
+	s, ok := ctx.Value(txKey{}).(*txScope)
+	if !ok {
+		fn()
+		return
+	}
+	*s.after = append(*s.after, fn)
+}
+
+// rollback ends a write that failed (and is a no-op after commit). A failed
+// nested write drops the callbacks its hooks queued even when the outer
+// hook ignores the error and its write commits.
+// AfterCommitCount is how many callbacks wait for the commit of the write
+// ctx belongs to, 0 without a write.
+func AfterCommitCount(ctx context.Context) int {
+	if s, ok := ctx.Value(txKey{}).(*txScope); ok {
+		return len(*s.after)
+	}
+	return 0
+}
+
 func (s *txScope) rollback() {
+	if s.depth > 0 && !s.done {
+		*s.after = (*s.after)[:s.mark]
+		return
+	}
 	if s.depth == 0 && !s.dry {
 		s.tx.Rollback()
 	}
@@ -93,6 +130,6 @@ func (d *DB) DryRun(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx
 	}
 	defer tx.Rollback()
 
-	s := &txScope{db: d, tx: tx, dry: true, pending: &[]Change{}}
+	s := &txScope{db: d, tx: tx, dry: true, pending: &[]Change{}, after: &[]func(){}}
 	return fn(context.WithValue(ctx, txKey{}, s), tx)
 }

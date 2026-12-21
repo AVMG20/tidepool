@@ -155,6 +155,9 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 		for _, h := range fn.Hooks.V {
 			traits = append(traits, h.Event+" on "+h.Table)
 		}
+		for _, cron := range fn.Schedules.V {
+			traits = append(traits, "cron "+cron+" UTC")
+		}
 		if !fn.Enabled {
 			traits = append(traits, "disabled")
 		}

@@ -2,14 +2,18 @@ package dashboard
 
 import (
 	"net/http"
+	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/access"
+	"app/activity"
 	"app/backups"
 	"app/endusers"
+	"app/functions"
 	"app/models"
 	"app/projects"
 	"app/services"
@@ -26,7 +30,12 @@ func Overview(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return Render(r, "Project/Overview", inertia.Props{"stats": stats, "tables": tables})
+	health, err := activity.Summary(r, access.From(r).Project, date.Now(r).Add(-24*time.Hour))
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Overview", inertia.Props{"stats": stats, "tables": tables, "health": health})
 }
 
 func TableEditor(r *web.Request) *web.Response {
@@ -135,12 +144,18 @@ func Docs(r *web.Request) *web.Response {
 }
 
 func Settings(r *web.Request) *web.Response {
-	list, err := services.From(r).Backups.List(access.From(r).Project.Ref)
+	project := access.From(r).Project
+	list, err := services.From(r).Backups.List(project.Ref)
+	if err != nil {
+		return web.Fail(err)
+	}
+	secrets, err := functions.Secrets(r, project)
 	if err != nil {
 		return web.Fail(err)
 	}
 
 	return Render(r, "Project/Settings", inertia.Props{
+		"secrets":      secrets,
 		"backups":      list,
 		"auto_backups": projects.AutoBackups(r),
 		"max_manual":   backups.MaxManual,

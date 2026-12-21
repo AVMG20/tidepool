@@ -42,13 +42,19 @@ func sandboxSymbols() interp.Exports {
 			"DB":            reflect.ValueOf((*tidepool.DB)(nil)),
 			"Error":         reflect.ValueOf((*tidepool.Error)(nil)),
 			"FetchResponse": reflect.ValueOf((*tidepool.FetchResponse)(nil)),
+			"Job":           reflect.ValueOf((*tidepool.Job)(nil)),
 			"Query":         reflect.ValueOf((*tidepool.Query)(nil)),
 			"Request":       reflect.ValueOf((*tidepool.Request)(nil)),
 			"Response":      reflect.ValueOf((*tidepool.Response)(nil)),
 			"User":          reflect.ValueOf((*tidepool.User)(nil)),
 			"Where":         reflect.ValueOf((*tidepool.Where)(nil)),
 			"Write":         reflect.ValueOf((*tidepool.Write)(nil)),
+			"CheckPassword": reflect.ValueOf(tidepool.CheckPassword),
 			"Eq":            reflect.ValueOf(tidepool.Eq),
+			"Equal":         reflect.ValueOf(tidepool.Equal),
+			"HMAC":          reflect.ValueOf(tidepool.HMAC),
+			"Hash":          reflect.ValueOf(tidepool.Hash),
+			"HashPassword":  reflect.ValueOf(tidepool.HashPassword),
 			"Gt":            reflect.ValueOf(tidepool.Gt),
 			"Gte":           reflect.ValueOf(tidepool.Gte),
 			"In":            reflect.ValueOf(tidepool.In),
@@ -57,9 +63,11 @@ func sandboxSymbols() interp.Exports {
 			"Lt":            reflect.ValueOf(tidepool.Lt),
 			"Lte":           reflect.ValueOf(tidepool.Lte),
 			"Neq":           reflect.ValueOf(tidepool.Neq),
+			"RandomToken":   reflect.ValueOf(tidepool.RandomToken),
 			"Redirect":      reflect.ValueOf(tidepool.Redirect),
 			"Reject":        reflect.ValueOf(tidepool.Reject),
 			"Text":          reflect.ValueOf(tidepool.Text),
+			"UUID":          reflect.ValueOf(tidepool.UUID),
 		},
 	}
 	for key, syms := range stdlib.Symbols {
@@ -74,6 +82,7 @@ func sandboxSymbols() interp.Exports {
 const (
 	entryHandle = "TidepoolHandle"
 	entryHook   = "TidepoolHook"
+	entryJob    = "TidepoolJob"
 )
 
 // program is one interpreter with a function's source loaded. It runs one
@@ -85,6 +94,7 @@ type program struct {
 	clock  *clock
 	handle bool
 	hook   bool
+	job    bool
 	uses   int
 }
 
@@ -92,14 +102,16 @@ type slot struct {
 	ctx   *tidepool.Context
 	req   *tidepool.Request
 	write *tidepool.Write
+	job   *tidepool.Job
 	value any
 	err   error
 	done  bool
 }
 
-// Check validates source for a function that serves HTTP and/or runs hooks,
-// returning a build error with line:column positions.
-func Check(source string, http, hooks bool) error {
+// Check validates source for a function that serves HTTP, runs hooks and/or
+// runs jobs (it has schedules), returning a build error with line:column
+// positions.
+func Check(source string, http, hooks, jobs bool) error {
 	p, err := compile(source)
 	if err != nil {
 		return err
@@ -109,6 +121,9 @@ func Check(source string, http, hooks bool) error {
 	}
 	if hooks && !p.hook {
 		return errors.New("a function with hooks needs func Hook(ctx *tidepool.Context, w *tidepool.Write) error; remove its hooks for an HTTP-only function")
+	}
+	if jobs && !p.job {
+		return errors.New("a function with schedules needs func Job(ctx *tidepool.Context, job *tidepool.Job) error; each firing queues a job for it")
 	}
 	return nil
 }
@@ -131,6 +146,7 @@ func compile(source string) (*program, error) {
 		"Context":     reflect.ValueOf(func() *tidepool.Context { return s.ctx }),
 		"Request":     reflect.ValueOf(func() *tidepool.Request { return s.req }),
 		"Write":       reflect.ValueOf(func() *tidepool.Write { return s.write }),
+		"Job":         reflect.ValueOf(func() *tidepool.Job { return s.job }),
 		"Return":      reflect.ValueOf(func(v any, err error) { s.value, s.err, s.done = v, err, true }),
 		"ReturnError": reflect.ValueOf(func(err error) { s.err, s.done = err, true }),
 	}})
@@ -163,7 +179,14 @@ func compile(source string) (*program, error) {
 		p.hook = true
 		helper += "func " + entryHook + "() { tidepoolcall.ReturnError(Hook(tidepoolcall.Context(), tidepoolcall.Write())) }\n"
 	}
-	if p.handle || p.hook {
+	if v, err := i.Eval("main.Job"); err == nil {
+		if _, ok := v.Interface().(func(*tidepool.Context, *tidepool.Job) error); !ok {
+			return nil, fmt.Errorf("Job must be func(ctx *tidepool.Context, job *tidepool.Job) error, not %s", v.Type())
+		}
+		p.job = true
+		helper += "func " + entryJob + "() { tidepoolcall.ReturnError(Job(tidepoolcall.Context(), tidepoolcall.Job())) }\n"
+	}
+	if p.handle || p.hook || p.job {
 		if _, err := i.Eval(helper); err != nil {
 			return nil, fmt.Errorf("preparing the function: %w", err)
 		}
@@ -248,8 +271,8 @@ func buildError(err error) error {
 
 // call runs entry with the slot filled. ok is false when the interpreter
 // must not be reused (it timed out or panicked).
-func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, req *tidepool.Request, w *tidepool.Write) (value any, err error, ok bool) {
-	*p.slot = slot{ctx: c, req: req, write: w}
+func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, req *tidepool.Request, w *tidepool.Write, job *tidepool.Job) (value any, err error, ok bool) {
+	*p.slot = slot{ctx: c, req: req, write: w, job: job}
 	p.clock.set(ctx)
 	p.uses++
 

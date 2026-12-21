@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { router, usePage } from '@inertiajs/vue3';
-import { BookOpen, FolderKanban, KeyRound, LogOut, Moon, Shield, Sun } from '@lucide/vue';
+import { BookOpen, FolderKanban, KeyRound, LogIn, LogOut, Moon, Shield, Sun } from '@lucide/vue';
 import { computed } from 'vue';
 import {
     DropdownMenu,
@@ -45,6 +45,9 @@ const { theme, toggle } = useTheme();
             </DropdownMenuItem>
             <DropdownMenuItem as-child>
                 <Link href="/account/tokens"><KeyRound /> Account tokens</Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem as-child>
+                <Link href="/account/oauth"><LogIn /> OAuth connections</Link>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="user.is_admin" as-child>
                 <Link href="/admin"><Shield /> Admin</Link>

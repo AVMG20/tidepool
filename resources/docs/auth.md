@@ -1,6 +1,6 @@
 # Auth
 
-Each project has its own end users, who sign in with email and password. Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Users and sessions are stored in the project database (in the hidden `_tp_users` and `_tp_sessions` tables), separate from Tidepool accounts.
+Each project has its own end users, who sign in with email and password or [with GitHub, Google, Discord or any OAuth provider](/docs/oauth). Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Users and sessions are stored in the project database (in the hidden `_tp_users` and `_tp_sessions` tables), separate from Tidepool accounts.
 
 ## Signing up
 
@@ -50,6 +50,20 @@ curl -X POST https://your-tidepool.example.com/auth/v1/<ref>/token \
 ```
 
 Sign-in, sign-up, refresh, sign-out and password changes share a limit of 30 requests a minute per client.
+
+## Signing in with OAuth
+
+Users can also sign in with GitHub, Google, Discord, or any OAuth 2.0 / OpenID Connect provider. Add the OAuth app once under **Account → OAuth connections**, then switch it on in the project's **Social sign-in** card and list your app's redirect URLs.
+
+```ts
+await tp.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: 'https://app.example.com/auth/callback' } })
+
+// on /auth/callback
+const code = new URLSearchParams(location.search).get('code')
+if (code) await tp.auth.exchangeCodeForSession(code)
+```
+
+The result is a normal session. A provider account whose verified email matches an existing user is linked to that user, and that user's password is removed. See [OAuth sign-in](/docs/oauth) for provider setup, the redirect allowlist, the HTTP flow and error codes.
 
 ## Getting the current user
 

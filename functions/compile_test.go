@@ -26,7 +26,7 @@ func TestHooksCanAssignExpressionsToWriteValues(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		w := &tidepool.Write{New: map[string]any{"q": 2.0}}
-		if _, err, _ := p.call(context.Background(), entryHook, tidepool.NewContext(tidepool.Options{}), nil, w); err != nil {
+		if _, err, _ := p.call(context.Background(), entryHook, tidepool.NewContext(tidepool.Options{}), nil, w, nil); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if w.New["v"] != tc.want || w.New["after"] != true {
@@ -36,7 +36,7 @@ func TestHooksCanAssignExpressionsToWriteValues(t *testing.T) {
 }
 
 func TestBuildErrorsKeepTheirPositions(t *testing.T) {
-	err := Check("package main\n\nimport \"tidepool\"\n\nfunc Hook(ctx *tidepool.Context, w *tidepool.Write) error {\n\tw.New[\"a\"] = 1 + 1\n\treturn undefined\n}\n", false, true)
+	err := Check("package main\n\nimport \"tidepool\"\n\nfunc Hook(ctx *tidepool.Context, w *tidepool.Write) error {\n\tw.New[\"a\"] = 1 + 1\n\treturn undefined\n}\n", false, true, false)
 	if err == nil || err.Error()[:3] != "7:9" {
 		t.Fatalf("want an error at 7:9, got %v", err)
 	}

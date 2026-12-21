@@ -7,17 +7,20 @@ import Field from '@/components/Field.vue';
 import KeyValue from '@/components/KeyValue.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import BackupsSection from '@/components/project/BackupsSection.vue';
+import EnvVarsCard from '@/components/project/EnvVarsCard.vue';
+import FeatureList from '@/components/project/FeatureList.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { apiRequest } from '@/composables/useApi';
 import { confirm } from '@/composables/useConfirm';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatDate } from '@/lib/format';
-import type { Backup, BackupSettings, Project } from '@/types';
+import type { Backup, BackupSettings, Project, Secret } from '@/types';
 
 const props = defineProps<{
     project: Project;
     token: string;
+    secrets: Secret[];
     backups: Backup[];
     auto_backups: BackupSettings;
     max_manual: number;
@@ -76,7 +79,7 @@ async function destroy() {
 
 <template>
     <ProjectLayout title="Settings">
-        <PageHeader title="Project settings" description="General information, backups and irreversible actions." />
+        <PageHeader title="Project settings" description="General information, environment variables, backups and irreversible actions." />
 
         <section aria-labelledby="general-heading" class="flex flex-col gap-3">
             <h2 id="general-heading" class="text-sm font-medium">General</h2>
@@ -101,6 +104,20 @@ async function destroy() {
                 ]"
             />
         </section>
+
+        <section id="features" aria-labelledby="features-heading" class="flex scroll-mt-6 flex-col gap-3">
+            <div>
+                <h2 id="features-heading" class="text-sm font-medium">Features</h2>
+                <p class="text-xs text-muted-foreground">
+                    Choose which sections appear in the sidebar. Hidden features keep working through the API and MCP.
+                </p>
+            </div>
+            <div class="rounded-lg border bg-card px-4 py-1.5">
+                <FeatureList :features="project.features ?? []" />
+            </div>
+        </section>
+
+        <EnvVarsCard :initial="secrets ?? []" />
 
         <BackupsSection :project="project" :backups="backups" :auto="auto_backups" :max-manual="max_manual" />
 

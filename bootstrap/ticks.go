@@ -23,6 +23,26 @@ var ticks = []laravel.Tick{
 		},
 	},
 	{
+		// Starts due jobs in the background, up to the free workers.
+		Name:        "functions:jobs",
+		Every:       500 * time.Millisecond,
+		Immediately: true,
+		When:        serverOnly,
+		Run: func(ctx context.Context) error {
+			return services.From(ctx).Functions.RunJobs(ctx)
+		},
+	},
+	{
+		// Queues a job for each schedule firing; the jobs tick runs them.
+		Name:        "functions:schedules",
+		Every:       5 * time.Second,
+		Immediately: true,
+		When:        serverOnly,
+		Run: func(ctx context.Context) error {
+			return services.From(ctx).Functions.RunSchedules(ctx)
+		},
+	},
+	{
 		Name:        "webhooks:deliver",
 		Every:       250 * time.Millisecond,
 		Immediately: true,

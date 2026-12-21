@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"time"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 )
 
@@ -12,13 +13,16 @@ import (
 type Project struct {
 	model.Model
 
-	ID        int64     `json:"id"`
-	UserID    int64     `json:"user_id"`
-	Ref       string    `json:"ref"`
-	Name      string    `json:"name"`
-	JWTSecret string    `json:"-"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        int64  `json:"id"`
+	UserID    int64  `json:"user_id"`
+	Ref       string `json:"ref"`
+	Name      string `json:"name"`
+	JWTSecret string `json:"-"`
+	// Features are the optional dashboard sections switched on for this
+	// project (see projects.Features). They never limit the APIs.
+	Features  db.JSON[[]string] `json:"features" db:",default"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 const refAlphabet = "abcdefghijklmnopqrstuvwxyz"

@@ -13,8 +13,8 @@ import (
 	"app/tursodb"
 )
 
-// TestInput is a test run: an HTTP request, or with Event set, a fake write
-// for the function's Hook.
+// TestInput is a test run: an HTTP request, with Event set a fake write
+// for the function's Hook, or with Job or Schedule set a run of its Job.
 type TestInput struct {
 	Method  string            `json:"method"`
 	Path    string            `json:"path"`
@@ -26,6 +26,11 @@ type TestInput struct {
 	Table string         `json:"table"`
 	New   map[string]any `json:"new"`
 	Old   map[string]any `json:"old"`
+
+	// Job is the payload of a test job; Schedule runs Job as if that
+	// schedule fired (with a null payload).
+	Job      json.RawMessage `json:"job"`
+	Schedule string          `json:"schedule"`
 
 	// User runs the test as someone else than the caller, such as an anon
 	// client or a signed-in end user: {role, id, email, claims}.
@@ -44,7 +49,7 @@ type TestReply struct {
 }
 
 // Test runs fn once without publishing it, as the given caller. It returns a
-// TestReply for HTTP runs and a HookTest for hook runs.
+// TestReply for HTTP runs, a HookTest for hook runs and a JobTest for jobs.
 func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.Function, in TestInput, user tidepool.User) (any, error) {
 	if in.User != nil {
 		user = *in.User
@@ -57,6 +62,17 @@ func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.
 		if !slices.Contains([]string{models.RoleAnon, "authenticated", models.RoleService}, user.Role) {
 			return nil, fmt.Errorf("%w: user.role must be anon, authenticated or service", tursodb.ErrInvalid)
 		}
+	}
+	if in.Job != nil || in.Schedule != "" {
+		schedule := ""
+		if in.Schedule != "" {
+			s, err := ParseSchedule(in.Schedule)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", tursodb.ErrInvalid, err)
+			}
+			schedule = s.Expr
+		}
+		return rt.TestJob(ctx, project, fn, in.Job, schedule)
 	}
 	if in.Event != "" {
 		if !slices.Contains(Events, in.Event) {

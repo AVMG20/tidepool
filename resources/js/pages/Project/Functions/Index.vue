@@ -3,13 +3,13 @@ import { router, usePage } from '@inertiajs/vue3';
 import {
     AlertTriangle,
     ArrowRight,
+    Clock,
     Code2,
     Globe,
     KeyRound,
     Loader2,
     Lock,
     Plus,
-    Trash2,
     Zap,
 } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
@@ -17,7 +17,8 @@ import { toast } from 'vue-sonner';
 import CodeBlock from '@/components/CodeBlock.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import Field from '@/components/Field.vue';
-import { functionTemplates, type FunctionTemplate } from '@/components/functions/templates';
+import JobsList from '@/components/functions/JobsList.vue';
+import { functionTemplates, jobTemplate, type FunctionTemplate } from '@/components/functions/templates';
 import HooksByTable from '@/components/hooks/HooksByTable.vue';
 import { eventLabel, hookDescription, hookSlug, hookTemplate, parseEvent, PHASE_INFO, READ_INFO } from '@/components/hooks/templates';
 import PageHeader from '@/components/PageHeader.vue';
@@ -34,13 +35,22 @@ import {
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useApi } from '@/composables/useApi';
-import { confirm } from '@/composables/useConfirm';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
+import { cronHint, formatUTC, timeUntil } from '@/lib/cron';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { HOOK_EVENTS, type HookEvent, type ProjectProps, type Secret, type Table, type TidepoolFunction } from '@/types';
+import {
+    HOOK_EVENTS,
+    type FunctionJob,
+    type FunctionSchedule,
+    type HookEvent,
+    type ProjectProps,
+    type Secret,
+    type Table,
+    type TidepoolFunction,
+} from '@/types';
 
-const props = defineProps<{ functions: TidepoolFunction[]; secrets: Secret[] }>();
+const props = defineProps<{ functions: TidepoolFunction[]; secrets: Secret[]; schedules: FunctionSchedule[]; jobs: FunctionJob[] }>();
 
 const page = usePage<ProjectProps>();
 const project = computed(() => page.props.project);
@@ -53,9 +63,24 @@ function hookChips(fn: TidepoolFunction) {
     return { shown: hooks.slice(0, 4), more: Math.max(0, hooks.length - 4) };
 }
 
+function scheduleTitle(fn: TidepoolFunction, schedule: string) {
+    const s = (props.schedules ?? []).find((x) => x.function === fn.slug && x.schedule === schedule);
+    const hint = cronHint(schedule);
+    const next = s?.next_run ? `next ${formatUTC(s.next_run)} (${timeUntil(s.next_run)})` : 'paused';
+    return [hint.description, next].filter(Boolean).join(' · ');
+}
+
 // ---- Create ---------------------------------------------------------------
 
-type Kind = 'http' | 'hook';
+type Kind = 'http' | 'hook' | 'job';
+
+const KINDS: Record<Kind, { name: string; icon: typeof Globe; description: string }> = {
+    http: { name: 'HTTP endpoint', icon: Globe, description: 'Called at /functions/v1/{ref}/{slug} by apps and webhooks.' },
+    hook: { name: 'Table hook', icon: Zap, description: 'Runs before, after or on insert, update or delete of a table.' },
+    job: { name: 'Background job', icon: Clock, description: 'Runs queued jobs with retries, and on a cron schedule.' },
+};
+
+const JOB_SLUG = 'scheduled-job';
 
 const createOpen = ref(false);
 const kind = ref<Kind | null>(null);
@@ -64,6 +89,8 @@ const slug = ref('');
 const description = ref('');
 const hookTable = ref('');
 const hookEvent = ref<HookEvent>('before_insert');
+const schedule = ref('');
+const scheduleHint = computed(() => (schedule.value.trim() ? cronHint(schedule.value) : null));
 const tables = ref<string[] | null>(null);
 const creating = ref(false);
 const createError = ref<string | null>(null);
@@ -83,17 +110,21 @@ function openCreate(preset: { kind?: Kind; template?: FunctionTemplate; event?: 
     hookEvent.value = preset.event ?? 'before_insert';
     slug.value = '';
     description.value = '';
+    schedule.value = preset.kind === 'job' ? '0 * * * *' : '';
     createError.value = null;
     createOpen.value = true;
     if (kind.value === 'hook') prefillHook();
+    if (kind.value === 'job') slug.value = JOB_SLUG;
 }
 
 function choose(k: Kind) {
     kind.value = k;
     createError.value = null;
     if (k === 'hook') prefillHook();
-    else slug.value = '';
+    else slug.value = k === 'job' ? JOB_SLUG : '';
+    if (k === 'job' && !schedule.value) schedule.value = '0 * * * *';
 }
+
 
 let lastPrefill = { slug: '', description: '' };
 /** Prefills slug and description from the table and event, unless the user typed their own. */
@@ -118,17 +149,31 @@ watch(createOpen, async (open) => {
 
 async function create() {
     if (!kind.value) {
-        createError.value = 'Choose an HTTP endpoint or a table hook first.';
+        createError.value = 'Choose an HTTP endpoint, a table hook or a background job first.';
         return;
     }
     if (!slugValid.value) {
         createError.value = 'Use 1-63 lowercase letters, digits, dashes or underscores, starting with a letter or digit.';
         return;
     }
+    if (kind.value === 'job' && scheduleHint.value?.error) {
+        createError.value = `Schedule: ${scheduleHint.value.error}`;
+        return;
+    }
     creating.value = true;
     createError.value = null;
     const body =
-        kind.value === 'hook'
+        kind.value === 'job'
+            ? {
+                  slug: slug.value,
+                  description: description.value.trim() || 'Runs queued jobs and schedules.',
+                  source: jobTemplate.replace('{slug}', slug.value),
+                  http: false,
+                  public: false,
+                  hooks: [],
+                  schedules: schedule.value.trim() ? [schedule.value.trim()] : [],
+              }
+            : kind.value === 'hook'
             ? {
                   slug: slug.value,
                   description: description.value.trim() || hookDescription(hookTable.value || '*', hookEvent.value),
@@ -173,58 +218,13 @@ const starters: { name: string; description: string; preset: { kind: Kind; templ
         description: 'An on_insert hook that calls a webhook after commit.',
         preset: { kind: 'hook', event: 'on_insert' },
     },
+    {
+        name: 'Scheduled job',
+        description: 'A Job that runs every hour and for work queued with ctx.Queue.',
+        preset: { kind: 'job' },
+    },
 ];
 
-// ---- Secrets --------------------------------------------------------------
-
-const secrets = ref<Secret[]>([...(props.secrets ?? [])]);
-const secretName = ref('');
-const secretValue = ref('');
-const savingSecret = ref(false);
-const secretNameValid = computed(() => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(secretName.value));
-
-async function saveSecret() {
-    if (!secretNameValid.value) {
-        toast.error('Secret names use letters, digits and underscores', { description: 'For example STRIPE_KEY.' });
-        return;
-    }
-    if (!secretValue.value) {
-        toast.error('Enter a value for the secret');
-        return;
-    }
-    savingSecret.value = true;
-    const name = secretName.value;
-    const res = await api.put<Secret>(`/secrets/${encodeURIComponent(name)}`, { value: secretValue.value });
-    savingSecret.value = false;
-    if (res.error) return toast.error('Could not save the secret', { description: res.error.message });
-    const existing = secrets.value.findIndex((s) => s.name === name);
-    const row: Secret = { name, created_at: res.data?.created_at ?? new Date().toISOString() };
-    if (existing >= 0) secrets.value[existing] = row;
-    else secrets.value = [...secrets.value, row].sort((a, b) => a.name.localeCompare(b.name));
-    toast.success(existing >= 0 ? `Updated ${name}` : `Added ${name}`);
-    secretName.value = '';
-    secretValue.value = '';
-}
-
-function editSecret(s: Secret) {
-    secretName.value = s.name;
-    secretValue.value = '';
-    document.getElementById('secret-value')?.focus();
-}
-
-async function deleteSecret(s: Secret) {
-    const ok = await confirm({
-        title: `Delete ${s.name}?`,
-        description: 'Functions that read it with ctx.Env will get an empty string from now on.',
-        confirmText: 'Delete secret',
-        destructive: true,
-    });
-    if (!ok) return;
-    const res = await api.del(`/secrets/${encodeURIComponent(s.name)}`);
-    if (res.error) return toast.error('Could not delete the secret', { description: res.error.message });
-    secrets.value = secrets.value.filter((x) => x.name !== s.name);
-    toast.success(`Deleted ${s.name}`);
-}
 </script>
 
 <template>
@@ -236,10 +236,20 @@ async function deleteSecret(s: Secret) {
             <Button @click="openCreate()"><Plus /> New function</Button>
         </PageHeader>
 
-        <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div class="grid gap-6">
             <!-- Functions -->
             <section aria-labelledby="fn-heading" class="flex min-w-0 flex-col gap-3">
                 <h2 id="fn-heading" class="sr-only">Your functions</h2>
+                <p class="flex items-start gap-2 rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
+                    <KeyRound class="mt-0.5 size-3.5 shrink-0 text-brand-text" />
+                    <span>
+                        Secrets for functions (API keys) live in
+                        <Link :href="`/project/${project.ref}/settings#env`" class="font-medium text-foreground underline-offset-2 hover:underline">
+                            Settings → Environment variables</Link
+                        ><template v-if="secrets?.length"> ({{ secrets.length }} set)</template>. Read them with
+                        <code class="font-mono text-foreground">ctx.Env("NAME")</code>.
+                    </span>
+                </p>
 
                 <EmptyState
                     v-if="!functions.length"
@@ -247,7 +257,7 @@ async function deleteSecret(s: Secret) {
                     title="No functions yet"
                     description="Start from a template. Business rules belong in hooks: they run on every write, whether it comes from REST, MCP or the dashboard."
                 >
-                    <div class="mt-2 grid w-full max-w-2xl gap-2 text-left sm:grid-cols-3">
+                    <div class="mt-2 grid w-full max-w-2xl gap-2 text-left sm:grid-cols-2">
                         <button
                             v-for="c in starters"
                             :key="c.name"
@@ -256,10 +266,10 @@ async function deleteSecret(s: Secret) {
                             @click="openCreate(c.preset)"
                         >
                             <span class="flex items-center gap-1.5 text-sm font-medium">
-                                <component :is="c.preset.kind === 'http' ? Globe : Zap" class="size-3.5 text-brand-text" />
+                                <component :is="KINDS[c.preset.kind].icon" class="size-3.5 text-brand-text" />
                                 {{ c.name }}
                             </span>
-                            <span class="text-xs text-muted-foreground">{{ c.description }}</span>
+                            <span class="text-xs wrap-anywhere text-muted-foreground">{{ c.description }}</span>
                         </button>
                     </div>
                 </EmptyState>
@@ -290,7 +300,7 @@ async function deleteSecret(s: Secret) {
                                     <Badge v-if="fn.build_error" variant="destructive">build error</Badge>
                                 </div>
                                 <p class="truncate text-xs text-muted-foreground">{{ fn.description || 'No description' }}</p>
-                                <div v-if="fn.http || fn.hooks?.length" class="flex flex-wrap items-center gap-1" aria-label="Triggers">
+                                <div v-if="fn.http || fn.hooks?.length || fn.schedules?.length" class="flex flex-wrap items-center gap-1" aria-label="Triggers">
                                     <span
                                         v-if="fn.http"
                                         class="inline-flex max-w-full items-center gap-1 rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
@@ -308,6 +318,15 @@ async function deleteSecret(s: Secret) {
                                         {{ h.table === '*' ? 'every table' : h.table }} · {{ h.event }}
                                     </span>
                                     <span v-if="hookChips(fn).more" class="text-[11px] text-muted-foreground">+{{ hookChips(fn).more }} more</span>
+                                    <span
+                                        v-for="cron in fn.schedules ?? []"
+                                        :key="cron"
+                                        class="inline-flex items-center gap-1 rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                                        :title="scheduleTitle(fn, cron)"
+                                    >
+                                        <Clock class="size-3 shrink-0 text-brand-text" />
+                                        {{ cron }}
+                                    </span>
                                 </div>
                             </div>
                             <div class="flex shrink-0 items-center gap-4 text-xs text-muted-foreground">
@@ -319,6 +338,10 @@ async function deleteSecret(s: Secret) {
                     </li>
                 </ul>
 
+                <div v-if="jobs?.length || schedules?.length" class="mt-3">
+                    <JobsList :initial="jobs ?? []" :function-url="editUrl" :active="true" />
+                </div>
+
                 <section aria-labelledby="hooks-heading" class="mt-3 flex flex-col gap-2">
                     <div class="flex items-baseline justify-between gap-2">
                         <h2 id="hooks-heading" class="text-sm font-medium">Hooks by table</h2>
@@ -328,89 +351,6 @@ async function deleteSecret(s: Secret) {
                 </section>
             </section>
 
-            <!-- Secrets -->
-            <section aria-labelledby="secrets-heading" class="flex flex-col gap-3">
-                <div class="flex flex-col gap-4 rounded-lg border bg-card p-4">
-                    <div class="flex items-start gap-3">
-                        <div class="flex size-8 shrink-0 items-center justify-center rounded-md border bg-surface-2 text-muted-foreground">
-                            <KeyRound class="size-4" />
-                        </div>
-                        <div class="min-w-0">
-                            <h2 id="secrets-heading" class="text-sm font-medium">Secrets</h2>
-                            <p class="text-xs text-muted-foreground">
-                                Environment values for every function in this project. Read them with
-                                <code class="rounded border bg-muted px-1 font-mono text-[11px]">ctx.Env("NAME")</code>. Values are
-                                write-only: they are never shown again after saving.
-                            </p>
-                        </div>
-                    </div>
-
-                    <form novalidate class="flex flex-col gap-2" @submit.prevent="saveSecret">
-                        <div class="grid grid-cols-2 gap-2">
-                            <Field label="Name" for="secret-name">
-                                <Input
-                                    id="secret-name"
-                                    v-model="secretName"
-                                    placeholder="STRIPE_KEY"
-                                    autocomplete="off"
-                                    spellcheck="false"
-                                    class="font-mono text-xs"
-                                    :aria-invalid="!!secretName && !secretNameValid"
-                                />
-                            </Field>
-                            <Field label="Value" for="secret-value">
-                                <Input
-                                    id="secret-value"
-                                    v-model="secretValue"
-                                    type="password"
-                                    placeholder="••••••••"
-                                    autocomplete="new-password"
-                                    class="font-mono text-xs"
-                                />
-                            </Field>
-                        </div>
-                        <p v-if="secretName && !secretNameValid" class="text-xs text-destructive">
-                            Use letters, digits and underscores, starting with a letter or underscore.
-                        </p>
-                        <Button
-                            type="submit"
-                            variant="outline"
-                            size="sm"
-                            class="self-end"
-                            :disabled="savingSecret"
-                        >
-                            <Loader2 v-if="savingSecret" class="animate-spin" />
-                            {{ secrets.some((s) => s.name === secretName) ? 'Update secret' : 'Add secret' }}
-                        </Button>
-                    </form>
-
-                    <ul v-if="secrets.length" class="divide-y rounded-md border">
-                        <li v-for="s in secrets" :key="s.name" class="group flex items-center gap-2 px-3 py-2">
-                            <button
-                                type="button"
-                                class="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground hover:text-brand-text"
-                                :title="`Replace the value of ${s.name}`"
-                                @click="editSecret(s)"
-                            >
-                                {{ s.name }}
-                            </button>
-                            <span class="shrink-0 text-[11px] text-muted-foreground">{{ timeAgo(s.created_at) }}</span>
-                            <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                :aria-label="`Delete ${s.name}`"
-                                class="hover:text-destructive"
-                                @click="deleteSecret(s)"
-                            >
-                                <Trash2 />
-                            </Button>
-                        </li>
-                    </ul>
-                    <p v-else class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-                        No secrets yet. Add API keys and webhook URLs here instead of hard-coding them.
-                    </p>
-                </div>
-            </section>
         </div>
 
         <!-- New function -->
@@ -425,36 +365,32 @@ async function deleteSecret(s: Secret) {
                                     ? 'What should start it? You can add more triggers in the editor later.'
                                     : kind === 'http'
                                       ? 'An HTTP endpoint answers every method at its URL.'
-                                      : 'A table hook runs on every write to a table.'
+                                      : kind === 'hook'
+                                        ? 'A table hook runs on every write to a table.'
+                                        : 'A background job runs work queued with ctx.Queue, and on its schedules.'
                             }}
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div role="radiogroup" aria-label="Trigger" class="grid gap-2 sm:grid-cols-2">
+                    <div role="radiogroup" aria-label="Trigger" class="grid gap-2 sm:grid-cols-3">
                         <button
-                            v-for="k in (['http', 'hook'] as const)"
+                            v-for="k in (['http', 'hook', 'job'] as const)"
                             :key="k"
                             type="button"
                             role="radio"
                             :aria-checked="kind === k"
                             :class="
                                 cn(
-                                    'flex items-start gap-3 rounded-lg border bg-surface-2 p-3 text-left hover:border-border-strong',
+                                    'flex min-w-0 items-start gap-3 rounded-lg border bg-surface-2 p-3 text-left hover:border-border-strong',
                                     kind === k && 'border-brand/60 bg-brand/5',
                                 )
                             "
                             @click="choose(k)"
                         >
-                            <component :is="k === 'http' ? Globe : Zap" class="mt-0.5 size-4 shrink-0 text-brand-text" />
-                            <span class="flex flex-col gap-0.5">
-                                <span class="text-sm font-medium">{{ k === 'http' ? 'HTTP endpoint' : 'Table hook' }}</span>
-                                <span class="text-xs text-muted-foreground">
-                                    {{
-                                        k === 'http'
-                                            ? `Called at /functions/v1/${project.ref}/{slug} by apps and webhooks.`
-                                            : 'Runs before, after or on insert, update or delete of a table.'
-                                    }}
-                                </span>
+                            <component :is="KINDS[k].icon" class="mt-0.5 size-4 shrink-0 text-brand-text" />
+                            <span class="flex min-w-0 flex-col gap-0.5">
+                                <span class="text-sm font-medium">{{ KINDS[k].name }}</span>
+                                <span class="text-xs wrap-anywhere text-muted-foreground">{{ KINDS[k].description.replace('{ref}', project.ref) }}</span>
                             </span>
                         </button>
                     </div>
@@ -467,14 +403,14 @@ async function deleteSecret(s: Secret) {
                                 :key="t.key"
                                 :class="
                                     cn(
-                                        'flex cursor-pointer flex-col gap-1 rounded-lg border bg-surface-2 p-3 hover:border-border-strong',
+                                        'flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg border bg-surface-2 p-3 hover:border-border-strong',
                                         template.key === t.key && 'border-brand/60 bg-brand/5',
                                     )
                                 "
                             >
                                 <input v-model="template" type="radio" name="template" :value="t" class="sr-only" />
                                 <span class="text-sm font-medium">{{ t.name }}</span>
-                                <span class="text-xs text-muted-foreground">{{ t.description }}</span>
+                                <span class="text-xs wrap-anywhere text-muted-foreground">{{ t.description }}</span>
                             </label>
                         </fieldset>
                     </template>
@@ -508,6 +444,21 @@ async function deleteSecret(s: Secret) {
                         </div>
                         <p class="-mt-1 text-xs text-muted-foreground">{{ hookHint }}</p>
                     </template>
+
+                    <Field
+                        v-if="kind === 'job'"
+                        label="Schedule"
+                        for="fn-schedule"
+                        optional
+                        :error="scheduleHint?.error"
+                        :hint="
+                            scheduleHint?.next
+                                ? `${scheduleHint.description ?? 'Cron in UTC'} · next ${formatUTC(scheduleHint.next)}`
+                                : 'Cron in UTC, e.g. */15 * * * * or @daily. Leave empty for queued jobs only.'
+                        "
+                    >
+                        <Input id="fn-schedule" v-model="schedule" placeholder="0 * * * *" autocomplete="off" spellcheck="false" class="font-mono text-xs" />
+                    </Field>
 
                     <template v-if="kind">
                         <div class="grid gap-3 sm:grid-cols-2">

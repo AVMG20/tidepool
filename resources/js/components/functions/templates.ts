@@ -62,6 +62,31 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
     },
 ];
 
+/** Starter source for a background function: queued jobs and schedules. */
+export const jobTemplate = `package main
+
+import "tidepool"
+
+// Job runs for every job queued with ctx.Queue("{slug}", payload) and for
+// every firing of the function's schedules (then job.Schedule is set and
+// the payload is null). Returning an error retries the job with backoff.
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	if job.Schedule != "" {
+		ctx.Log("scheduled run", job.Schedule)
+		return nil
+	}
+
+	var input struct {
+		ID int64 \`json:"id"\`
+	}
+	if err := job.JSON(&input); err != nil {
+		return err
+	}
+	ctx.Log("processing", input.ID, "attempt", job.Attempt, "of", job.MaxAttempts)
+	return nil
+}
+`;
+
 /** Parses "7:3: undefined: foo" style positions out of a yaegi or go/parser error. */
 export function errorPosition(message: string | null | undefined): { line: number; column: number } | null {
     if (!message) return null;

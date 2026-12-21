@@ -11,4 +11,5 @@ import (
 func Bare(route *routing.Router, cfg *config.Config) {
 	platformBare(route, cfg)
 	logicBare(route, cfg)
+	oauthBare(route, cfg)
 }

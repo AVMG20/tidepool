@@ -166,6 +166,9 @@ func Delete(ctx context.Context, db *tursodb.DB, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("%w: user %q", tursodb.ErrNotFound, id)
 	}
+	if err := deleteIdentities(ctx, db, id); err != nil {
+		return err
+	}
 	_, err = SignOutEverywhere(ctx, db, id, "")
 	return err
 }

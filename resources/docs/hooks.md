@@ -146,6 +146,19 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 }
 ```
 
+## Queueing slow work
+
+A hook should finish in milliseconds. Anything slow or that must not be lost when a call fails (sending an email, calling an embeddings API) is better queued as a job from an `after_*` hook than done in an `on_*` hook:
+
+```go
+// after_insert on orders
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	return ctx.Queue("order-emails", map[string]any{"order_id": w.New["id"]})
+}
+```
+
+The job is only queued if the write commits, runs in the background within a second, and is retried up to 3 times when the `order-emails` function's `Job` returns an error. See [background jobs](/docs/functions#background-jobs).
+
 ## Testing a hook
 
 Invoke a hook without writing anything. Its SQL is rolled back:
@@ -178,4 +191,4 @@ Turn a function off with the switch in the Hooks view, or `PATCH .../functions/<
 
 ## Limits
 
-Hooks time out after 2 seconds; a before or after hook that times out rejects the write, and a read hook that times out denies the read. Read hooks only write to the function's logs when they fail or log something. `on_*` hooks are best-effort: they run once, and failures show up in the function's logs. An `on_*` hook that writes to the table it watches triggers itself again, so guard against loops.
+Hooks time out after 2 seconds; a before or after hook that times out rejects the write, and a read hook that times out denies the read. Read hooks only write to the function's logs when they fail or log something. `on_*` hooks are best-effort: they run once, and failures show up in the function's logs; queue a job for work that must be retried. An `on_*` hook that writes to the table it watches triggers itself again, so guard against loops.

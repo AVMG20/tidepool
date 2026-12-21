@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"app/activity"
 	"app/agentdocs"
 	"app/functions"
 	"app/models"
@@ -31,21 +32,30 @@ var hooksParam = object{
 	},
 }
 
+var schedulesParam = object{
+	"type":  "array",
+	"items": object{"type": "string"},
+	"description": `When the function's Job runs on a timer: up to 10 cron expressions in UTC, e.g. ["*/5 * * * *", "0 9 * * mon-fri"]. ` +
+		"Five fields (minute hour day-of-month month day-of-week) with *, lists, ranges, steps and month/day names, or @hourly, @daily, @weekly, @monthly, @yearly. " +
+		"Each firing queues a job for func Job (Job.Schedule set, payload null), with the same retries and logs as ctx.Queue. Replaces the current schedules; [] removes them.",
+}
+
 func functionParams(slugDescription string) object {
 	return object{
 		"slug":        str(slugDescription),
-		"source":      str("Go source: package main, import \"tidepool\", with func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) for HTTP and/or func Hook(ctx *tidepool.Context, w *tidepool.Write) error for hooks. Call get_sdk_reference first."),
+		"source":      str("Go source: package main, import \"tidepool\", with func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) for HTTP, func Hook(ctx *tidepool.Context, w *tidepool.Write) error for hooks and/or func Job(ctx *tidepool.Context, job *tidepool.Job) error for queued jobs and schedules. Call get_sdk_reference first."),
 		"description": str("What the function does."),
 		"http":        boolean("Serve Handle at /functions/v1/{ref}/{slug}. Defaults to true, except for a source that only has func Hook: pass false for a hook-only function."),
 		"public":      boolean("Allow calls without a key (default false)."),
 		"enabled":     boolean("Run the function (default true)."),
 		"hooks":       hooksParam,
+		"schedules":   schedulesParam,
 	}
 }
 
 func templateParam() object {
 	names := make([]string, len(functions.Templates))
-	desc := "Start from a template when no source is given (it also sets http and hooks unless you pass them):"
+	desc := "Start from a template when no source is given (it also sets http, hooks and schedules unless you pass them):"
 	for i, t := range functions.Templates {
 		names[i] = t.Name
 		desc += " " + t.Name + ": " + t.Description
@@ -56,7 +66,7 @@ func templateParam() object {
 var functionTools = []tool{
 	{
 		name:        "list_functions",
-		description: "List the project's Go functions with their triggers (HTTP URL, hooks), state and build errors.",
+		description: "List the project's Go functions with their triggers (HTTP URL, hooks, schedules with the next run), state and build errors.",
 		scope:       models.ScopeFunctions,
 		run: func(c *call) (any, error) {
 			fns, err := functions.List(c.ctx, c.project)
@@ -88,7 +98,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "create_function",
-		description: "Create a Go function: an HTTP endpoint (Handle) and/or hooks (Hook) on table writes. It deploys when saved. Pass source (read get_sdk_reference first) or a template. If the code does not build, the function is saved with its build error and this tool reports it so you can fix it with update_function.",
+		description: "Create a Go function: an HTTP endpoint (Handle), hooks (Hook) on table writes and/or a background worker (Job) for queued jobs and cron schedules. It deploys when saved. Pass source (read get_sdk_reference first) or a template. If the code does not build, the function is saved with its build error and this tool reports it so you can fix it with update_function.",
 		params: func() object {
 			p := functionParams("Unique name: lowercase letters, digits, - and _.")
 			p["template"] = templateParam()
@@ -110,7 +120,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "update_function",
-		description: "Change a function's source, description, hooks, http, public or enabled flags (only the arguments you pass change). Saving deploys it.",
+		description: "Change a function's source, description, hooks, schedules, http, public or enabled flags (only the arguments you pass change). Saving deploys it.",
 		params: func() object {
 			p := functionParams("The function to change.")
 			p["new_slug"] = str("Rename the function.")
@@ -140,7 +150,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "delete_function",
-		description: "Delete a function, its hooks and its logs.",
+		description: "Delete a function, its hooks, schedules, queued jobs and logs.",
 		params:      object{"slug": str("The function's slug.")},
 		required:    []string{"slug"},
 		scope:       models.ScopeFunctions,
@@ -157,18 +167,20 @@ var functionTools = []tool{
 	},
 	{
 		name:        "invoke_function",
-		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. A before_select hook also returns the scope it set (groups of {column, op, value}; every group must hold, any condition in a group); pass user to test it as a client. It runs as you (the service role) unless user says otherwise, e.g. {\"role\":\"anon\"} or {\"role\":\"authenticated\",\"id\":\"<user id>\"}. To test the whole chain for real, use insert_rows.",
+		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. A before_select hook also returns the scope it set (groups of {column, op, value}; every group must hold, any condition in a group); pass user to test it as a client. It runs as you (the service role) unless user says otherwise, e.g. {\"role\":\"anon\"} or {\"role\":\"authenticated\",\"id\":\"<user id>\"}. For a Job pass job (the payload) or schedule (a cron expression) and get {ok, error, logs}; it runs once now, without the queue or retries. To test the whole chain for real, use insert_rows or queue_job.",
 		params: object{
-			"slug":    str("The function's slug."),
-			"method":  str("HTTP method (default GET, or POST with a body)."),
-			"path":    str("Path after the slug, e.g. /items/1."),
-			"query":   anyObject("Query parameters (name → value)."),
-			"headers": anyObject("Request headers (name → value)."),
-			"body":    object{"description": "Request body: a JSON value, or a string sent as is."},
-			"event":   object{"type": "string", "enum": functions.Events, "description": "Test the Hook with a fake write instead of HTTP."},
-			"table":   str("Table of the fake write (default: the table of the function's hook for event)."),
-			"new":     anyObject("w.New of the fake write."),
-			"old":     anyObject("w.Old of the fake write."),
+			"slug":     str("The function's slug."),
+			"method":   str("HTTP method (default GET, or POST with a body)."),
+			"path":     str("Path after the slug, e.g. /items/1."),
+			"query":    anyObject("Query parameters (name → value)."),
+			"headers":  anyObject("Request headers (name → value)."),
+			"body":     object{"description": "Request body: a JSON value, or a string sent as is."},
+			"event":    object{"type": "string", "enum": functions.Events, "description": "Test the Hook with a fake write instead of HTTP."},
+			"table":    str("Table of the fake write (default: the table of the function's hook for event)."),
+			"new":      anyObject("w.New of the fake write."),
+			"old":      anyObject("w.Old of the fake write."),
+			"job":      object{"description": "Test the Job with this payload (any JSON value) instead of HTTP."},
+			"schedule": str("Test the Job as a firing of this cron expression (payload null)."),
 			"user": object{
 				"type":        "object",
 				"description": "Who calls, as ctx.User (default: you, with role service).",
@@ -204,6 +216,102 @@ var functionTools = []tool{
 		},
 	},
 	{
+		name:        "list_schedules",
+		description: "Every cron schedule in the project with its function, whether it is enabled and its next run (UTC).",
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			return functions.Schedules(c.ctx, c.project)
+		},
+	},
+	{
+		name:        "queue_job",
+		description: "Queue a job for a function's Job, as ctx.Queue does: it runs in the background within a second (or after delay_seconds), is retried up to 3 times with backoff on error, and is logged with trigger job. Returns the queued job.",
+		params: object{
+			"slug":          str("The function whose Job runs."),
+			"payload":       object{"description": "Any JSON value, read with job.JSON(&v). At most 64 KiB."},
+			"delay_seconds": integer("Run after this many seconds (default 0)."),
+		},
+		required: []string{"slug"},
+		scope:    models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fn, err := c.function()
+			if err != nil {
+				return nil, err
+			}
+			var in functions.QueueInput
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			return services.From(c.ctx).Functions.Enqueue(c.ctx, c.project, fn, in)
+		},
+	},
+	{
+		name:        "list_jobs",
+		description: "Jobs that are pending, running or failed (out of attempts), newest first, with attempts and last_error. Successful jobs are removed; read get_function_logs for their output.",
+		params: object{
+			"slug":   str("Only this function's jobs."),
+			"status": object{"type": "string", "enum": []string{models.JobPending, models.JobRunning, models.JobFailed}, "description": "Only jobs with this status."},
+			"limit":  integer("How many (default 50)."),
+		},
+		scope: models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			limit, err := c.int("limit", 50)
+			if err != nil {
+				return nil, err
+			}
+			return functions.Jobs(c.ctx, c.project, functions.JobFilter{Function: c.optStr("slug"), Status: c.optStr("status"), Limit: limit})
+		},
+	},
+	{
+		name:        "retry_job",
+		description: "Run a failed job again now, with its attempts reset.",
+		params:      object{"id": integer("The job's id (see list_jobs).")},
+		required:    []string{"id"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			job, err := c.job()
+			if err != nil {
+				return nil, err
+			}
+			return functions.RetryJob(c.ctx, job)
+		},
+	},
+	{
+		name:        "delete_job",
+		description: "Delete a pending or failed job so it never runs (again).",
+		params:      object{"id": integer("The job's id (see list_jobs).")},
+		required:    []string{"id"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			job, err := c.job()
+			if err != nil {
+				return nil, err
+			}
+			if err := functions.DeleteJob(c.ctx, job); err != nil {
+				return nil, err
+			}
+			return object{"deleted": job.ID}, nil
+		},
+	},
+	{
+		name:        "get_project_logs",
+		description: "The project's activity log, newest first: failed client API requests (REST, auth, storage, functions; with method, path, status and error), function invocations, job and schedule runs, and webhook deliveries, each with level ok or error. Check it after a change to see whether everything works. Page with before (the id of the last entry you got).",
+		params: object{
+			"source": object{"type": "string", "enum": []string{activity.SourceAPI, activity.SourceFunction, activity.SourceJob, activity.SourceWebhook}, "description": "Only this source (default all)."},
+			"level":  object{"type": "string", "enum": []string{activity.LevelOK, activity.LevelError}, "description": "Only successes or only errors (default both)."},
+			"limit":  integer("How many entries (default 50, at most 200)."),
+			"before": str("Entries older than this entry id, e.g. fn-12."),
+		},
+		scope: models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			limit, err := c.int("limit", 50)
+			if err != nil {
+				return nil, err
+			}
+			return activity.List(c.ctx, c.project, activity.Filter{Source: c.optStr("source"), Level: c.optStr("level"), Limit: limit, Before: c.optStr("before")})
+		},
+	},
+	{
 		name:        "list_hooks",
 		description: "Which tables have which hooks: every {table, event} with its phase (before, after, on), operation and function, in the order they run.",
 		scope:       models.ScopeFunctions,
@@ -231,7 +339,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "get_sdk_reference",
-		description: "The Go functions SDK reference (Markdown): triggers, Context, DB, Request, Write, Reject, allowed imports and examples. Read it before writing a function.",
+		description: "The Go functions SDK reference (Markdown): triggers, Context, DB, Request, Write, Job, ctx.Queue, Reject, allowed imports and examples. Read it before writing a function.",
 		run: func(c *call) (any, error) {
 			return functions.Reference, nil
 		},
@@ -450,6 +558,14 @@ func (c *call) function() (models.Function, error) {
 	return functions.Find(c.ctx, c.project, slug)
 }
 
+func (c *call) job() (models.FunctionJob, error) {
+	id, err := c.id("id")
+	if err != nil {
+		return models.FunctionJob{}, err
+	}
+	return functions.FindJob(c.ctx, c.project, id)
+}
+
 func (c *call) webhook() (models.Webhook, error) {
 	id, err := c.id("id")
 	if err != nil {
@@ -466,6 +582,8 @@ func summary(c *call, fn models.Function) object {
 		"public":      fn.Public,
 		"enabled":     fn.Enabled,
 		"hooks":       fn.Hooks.V,
+		"schedules":   fn.Schedules.V,
+		"next_run":    functions.NextRun(fn),
 		"version":     fn.Version,
 		"build_error": fn.BuildError,
 		"updated_at":  fn.UpdatedAt,

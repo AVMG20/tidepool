@@ -8,6 +8,7 @@ import {
     Home,
     KeyRound,
     Radio,
+    ScrollText,
     Settings,
     Table2,
     Terminal,
@@ -15,6 +16,7 @@ import {
     Webhook,
 } from '@lucide/vue';
 import type { Component } from 'vue';
+import type { ProjectFeature } from '@/types';
 
 export interface NavItem {
     key: string;
@@ -38,6 +40,7 @@ export const projectNav: NavItem[][] = [
         { key: 'functions', label: 'Functions', icon: Code2, path: '/functions', description: 'Go functions and hooks' },
         { key: 'realtime', label: 'Realtime', icon: Radio, path: '/realtime', description: 'Live change inspector' },
         { key: 'webhooks', label: 'Webhooks', icon: Webhook, path: '/webhooks', description: 'Outbound change events' },
+        { key: 'logs', label: 'Logs', icon: ScrollText, path: '/logs', description: 'What ran and what failed' },
     ],
     [
         { key: 'api-keys', label: 'API keys', icon: KeyRound, path: '/api-keys', description: 'Keys and scopes' },
@@ -57,3 +60,11 @@ export function activeNavKey(url: string, ref: string): string {
     return match?.key ?? 'overview';
 }
 
+/**
+ * Optional sections (projects.Features on the server) show only when the
+ * project switched them on or already uses them; the rest always show.
+ */
+export function visibleProjectNav(features: ProjectFeature[] | undefined): NavItem[][] {
+    const hidden = new Set((features ?? []).filter((f) => !f.visible).map((f) => f.key));
+    return projectNav.map((group) => group.filter((item) => !hidden.has(item.key))).filter((group) => group.length > 0);
+}

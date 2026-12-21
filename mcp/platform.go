@@ -484,6 +484,29 @@ var platformTools = []tool{
 		},
 	},
 	{
+		name:        "set_project_features",
+		description: "Show or hide optional sections of the project's dashboard sidebar: true shows one, false hides it unless the project already uses it. Only the human dashboard changes; every API and MCP tool keeps working. Returns each feature with enabled, in_use and visible.",
+		params:      featureParams(),
+		scope:       scopeManage,
+		run: func(c *call) (any, error) {
+			changes := map[string]bool{}
+			for _, f := range projects.Features {
+				if _, ok := c.args[f.Key]; !ok {
+					continue
+				}
+				var on bool
+				if err := c.arg(f.Key, &on); err != nil {
+					return nil, err
+				}
+				changes[f.Key] = on
+			}
+			if err := projects.SetFeatures(c.ctx, c.project, changes); err != nil {
+				return nil, err
+			}
+			return projects.FeatureStates(c.ctx, c.project)
+		},
+	},
+	{
 		name:        "get_realtime_info",
 		description: "How apps receive live changes: the project's WebSocket URL and its message protocol (table subscriptions with filters, broadcast, presence).",
 		scope:       models.ScopeDataRead,
@@ -491,6 +514,14 @@ var platformTools = []tool{
 			return realtimeGuide(c), nil
 		},
 	},
+}
+
+func featureParams() object {
+	params := object{}
+	for _, f := range projects.Features {
+		params[f.Key] = boolean(f.Description + ".")
+	}
+	return params
 }
 
 func (c *call) readableBucket(name string) (models.Bucket, error) {

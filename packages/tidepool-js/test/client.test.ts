@@ -766,3 +766,36 @@ describe('realtime', () => {
         expect(tp.getChannels()).toHaveLength(0);
     });
 });
+
+describe('OAuth sign-in', () => {
+    it('sends the user to the provider with a PKCE challenge and exchanges the code once', async () => {
+        const { store, storage } = memoryStorage();
+        const m = mockFetch(json(tokenResponse('r1')));
+        const tp = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { storage } });
+
+        const { data, error } = await tp.auth.signInWithOAuth({
+            provider: 'github',
+            options: { redirectTo: 'https://app.example.com/callback', skipBrowserRedirect: true },
+        });
+        expect(error).toBeNull();
+        const url = new URL(data!.url);
+        expect(url.origin + url.pathname).toBe(`${URL_}/auth/v1/${REF}/authorize`);
+        expect(url.searchParams.get('provider')).toBe('github');
+        expect(url.searchParams.get('redirect_to')).toBe('https://app.example.com/callback');
+        expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+        const verifier = store.get(`tidepool.auth.${REF}-code-verifier`)!;
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+        const challenge = btoa(String.fromCharCode(...digest)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        expect(url.searchParams.get('code_challenge')).toBe(challenge);
+
+        const signedIn = await tp.auth.exchangeCodeForSession('one-time');
+        expect(signedIn.data?.user).toEqual(user);
+        expect(m.calls[0]!.url).toBe(`${URL_}/auth/v1/${REF}/token?grant_type=pkce`);
+        expect(m.calls[0]!.headers.Authorization).toBe(KEY_AUTH);
+        expect(m.calls[0]!.body).toEqual({ auth_code: 'one-time', code_verifier: verifier });
+        expect(store.has(`tidepool.auth.${REF}-code-verifier`)).toBe(false);
+
+        const again = await tp.auth.exchangeCodeForSession('one-time');
+        expect(again.error?.code).toBe('no_verifier');
+    });
+});

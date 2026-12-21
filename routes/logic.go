@@ -6,13 +6,18 @@ import (
 	"go.laravel.com/routing"
 
 	"app/access"
+	"app/activity"
 	"app/handlers/apidocs"
 	"app/handlers/dashboard"
 	"app/handlers/functionendpoints"
 	"app/handlers/functioninvocations"
+	"app/handlers/functionjobs"
 	"app/handlers/functionlogs"
+	"app/handlers/jobretries"
 	"app/handlers/projectfunctions"
 	"app/handlers/projecthooks"
+	"app/handlers/projectlogs"
+	"app/handlers/projectschedules"
 	"app/handlers/projectsecrets"
 	"app/handlers/projectwebhooks"
 	"app/handlers/realtimesockets"
@@ -30,6 +35,7 @@ func logicWeb(route *routing.Router, cfg *config.Config) {
 		route.Get("/functions", dashboard.Functions)
 		route.Get("/functions/{slug}", dashboard.Function)
 		route.Get("/webhooks", dashboard.Webhooks)
+		route.Get("/logs", dashboard.Logs)
 		route.Get("/realtime", dashboard.Realtime)
 		route.Get("/mcp", dashboard.Mcp)
 	})
@@ -46,7 +52,13 @@ func logicAPI(route *routing.Router, cfg *config.Config) {
 	fns.Delete("/functions/{slug}", projectfunctions.Destroy)
 	fns.Post("/functions/{slug}/invoke", functioninvocations.Store)
 	fns.Get("/functions/{slug}/logs", functionlogs.Index)
+	fns.Post("/functions/{slug}/jobs", functionjobs.Store)
 	fns.Get("/hooks", projecthooks.Index)
+	fns.Get("/schedules", projectschedules.Index)
+	fns.Get("/jobs", functionjobs.Index)
+	fns.Get("/logs", projectlogs.Index)
+	fns.Delete("/jobs/{id}", functionjobs.Destroy)
+	fns.Post("/jobs/{id}/retry", jobretries.Store)
 	fns.Get("/secrets", projectsecrets.Index)
 	fns.Put("/secrets/{name}", projectsecrets.Update)
 	fns.Delete("/secrets/{name}", projectsecrets.Destroy)
@@ -67,7 +79,7 @@ func logicAPI(route *routing.Router, cfg *config.Config) {
 }
 
 func logicBare(route *routing.Router, cfg *config.Config) {
-	fns := route.Prefix("/functions/v1/{ref}").Middleware(access.Client{})
+	fns := route.Prefix("/functions/v1/{ref}").Middleware(activity.RecordFailures{}, access.Client{})
 	fns.Any("/{slug}", functionendpoints.Handle)
 	fns.Any("/{slug}/{path...}", functionendpoints.Handle)
 

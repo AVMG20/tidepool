@@ -49,6 +49,40 @@ func TestAgentsCanReadTheDocsAsMarkdown(t *testing.T) {
 	}
 }
 
+func TestDocsSiteServesAgentsTheSamePages(t *testing.T) {
+	client := platform(t)
+
+	index := client.Get("/docs/llms.txt").AssertOK().AssertHeader("Content-Type", "text/markdown; charset=utf-8").Body
+	for _, want := range []string{"## Functions & jobs", "/docs/jobs.md", "/docs/secrets.md", "/docs/logs.md", "/docs/oauth.md", "/docs/llms-full.txt"} {
+		if !strings.Contains(index, want) {
+			t.Errorf("/docs/llms.txt is missing %q", want)
+		}
+	}
+
+	full := client.Get("/docs/llms-full.txt").AssertOK().AssertHeader("Content-Type", "text/markdown; charset=utf-8").Body
+	for _, want := range []string{"# Jobs & schedules", "# Environment & encryption", "# Logs & health", "# OAuth sign-in", "# Tidepool functions SDK"} {
+		if !strings.Contains(full, want) {
+			t.Errorf("/docs/llms-full.txt is missing %q", want)
+		}
+	}
+	if full != client.Get("/llms-full.txt").AssertOK().Body {
+		t.Error("/docs/llms-full.txt and /llms-full.txt should be the same file")
+	}
+
+	jobs := client.Get("/docs/jobs.md").AssertOK().Body
+	if !strings.HasPrefix(jobs, "# Jobs & schedules") || !strings.Contains(jobs, "ctx.Queue") {
+		t.Errorf("jobs.md should be the raw page: %.200s", jobs)
+	}
+
+	client.Get("/docs/jobs").AssertOK().AssertInertia("Docs/Show").
+		AssertProp("slug", "jobs").
+		AssertProp("page.title", "Jobs & schedules").
+		AssertProp("prev.slug", "hooks").
+		AssertProp("next.slug", "secrets")
+	client.Get("/docs").AssertOK().AssertInertia("Docs/Show").AssertProp("page.slug", "getting-started")
+	client.Get("/docs/nope").AssertOK().AssertInertia("Docs/Show").AssertProp("slug", "nope")
+}
+
 func TestMCPServesDocsPages(t *testing.T) {
 	client := platform(t)
 	f := newProject(t, client)

@@ -75,7 +75,7 @@ func TestMCPToolsAreWellFormed(t *testing.T) {
 	name := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	projectTools := project.rpc("tools/list", nil)["tools"].([]any)
 	accountTools := account.rpc("tools/list", nil)["tools"].([]any)
-	if len(projectTools) < 45 || len(accountTools) != len(projectTools)+3 {
+	if len(projectTools) < 45 || len(accountTools) != len(projectTools)+4 {
 		t.Fatalf("got %d project tools and %d account tools", len(projectTools), len(accountTools))
 	}
 
@@ -406,5 +406,50 @@ func TestMCPScopeErrorsSayWhatToDo(t *testing.T) {
 	}
 	if text, _ := m.call("rename_project", map[string]any{"name": "x"}); !strings.Contains(text, "account token") || strings.Contains(text, "managing keys") {
 		t.Errorf("unexpected manage error %s", text)
+	}
+}
+
+func TestMCPManagesJobsAndSchedules(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	m := &mcpClient{t: t, client: client, path: "/mcp/" + f.project.Ref, token: f.service}
+
+	fn := m.ok("create_function", map[string]any{"slug": "mailer", "http": false, "source": mailerJob, "schedules": []string{"0 9 * * *"}}).(map[string]any)
+	if fn["schedules"].([]any)[0] != "0 9 * * *" || !strings.Contains(fn["next_run"].(string), "T09:00:00") {
+		t.Fatalf("the summary should hold the schedules and next run, got %v", fn)
+	}
+	if text, failed := m.call("update_function", map[string]any{"slug": "mailer", "schedules": []string{"every day"}}); !failed || !strings.Contains(text, "every day") {
+		t.Fatalf("a bad schedule should be refused, got %s", text)
+	}
+	if text, failed := m.call("update_function", map[string]any{"slug": "mailer", "source": "package main\n\nimport \"tidepool\"\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) { return nil, nil }\n"}); !failed || !strings.Contains(text, "Job") {
+		t.Fatalf("schedules without func Job should not build, got %s", text)
+	}
+	m.ok("update_function", map[string]any{"slug": "mailer", "source": mailerJob})
+
+	if schedules := m.ok("list_schedules", nil).([]any); len(schedules) != 1 || schedules[0].(map[string]any)["function"] != "mailer" {
+		t.Fatalf("unexpected schedules %v", schedules)
+	}
+
+	test := m.ok("invoke_function", map[string]any{"slug": "mailer", "job": map[string]any{"to": "ada@example.com"}}).(map[string]any)
+	if test["ok"] != true || test["logs"].([]any)[0] != "mailing ada@example.com" {
+		t.Fatalf("unexpected job test %v", test)
+	}
+
+	job := m.ok("queue_job", map[string]any{"slug": "mailer", "payload": map[string]any{"to": "ada@example.com"}, "delay_seconds": 60}).(map[string]any)
+	if job["status"] != "pending" {
+		t.Fatalf("unexpected job %v", job)
+	}
+	if jobs := m.ok("list_jobs", map[string]any{"slug": "mailer", "status": "pending"}).([]any); len(jobs) != 1 || jobs[0].(map[string]any)["function"] != "mailer" {
+		t.Fatalf("unexpected jobs %v", jobs)
+	}
+	if text, failed := m.call("retry_job", map[string]any{"id": job["id"]}); !failed || !strings.Contains(text, "only failed jobs") {
+		t.Fatalf("only failed jobs can be retried, got %s", text)
+	}
+	m.ok("delete_job", map[string]any{"id": job["id"]})
+	if jobs := m.ok("list_jobs", nil).([]any); len(jobs) != 0 {
+		t.Fatalf("the job should be gone, got %v", jobs)
+	}
+	if text, failed := m.call("delete_job", map[string]any{"id": job["id"]}); !failed || !strings.Contains(text, "does not exist") {
+		t.Fatalf("deleting a missing job should fail, got %s", text)
 	}
 }

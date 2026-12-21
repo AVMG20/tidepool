@@ -2,6 +2,7 @@ package tursodb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -95,5 +96,102 @@ func TestHooksCannotNestWritesForever(t *testing.T) {
 	}
 	if rows, _, _ := db.Select(ctx, "loops", Query{}); len(rows) != 0 {
 		t.Fatalf("nothing should be written, got %v", rows)
+	}
+}
+
+func TestAfterCommitRunsOnlyOnceTheWriteCommits(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(t.TempDir())
+	defer m.Close()
+	db, err := m.Create(ctx, "hookproj3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"orders", "audit"} {
+		if _, err := db.CreateTable(ctx, TableDef{Name: name, Columns: []ColumnDef{{Name: "note", Type: KindText}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var ran []string
+	m.OnWrite(func(ctx context.Context, w *Write) error {
+		if w.Phase != "after" {
+			return nil
+		}
+		note, _ := w.New["note"].(string)
+		AfterCommit(ctx, func() { ran = append(ran, w.Table.Name+":"+note) })
+		if len(ran) > 0 {
+			t.Errorf("%s ran before the commit", ran)
+		}
+		if w.Table.Name == "orders" {
+			if _, err := db.Insert(ctx, "audit", []map[string]any{{"note": note}}, w.Actor); err != nil {
+				return err
+			}
+		}
+		if note == "refuse" {
+			return &RejectedError{Status: 422, Message: "refused"}
+		}
+		return nil
+	})
+	actor := Actor{Role: "service", Source: "test"}
+
+	if _, err := db.Insert(ctx, "orders", []map[string]any{{"note": "ok"}}, actor); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ran, ",") != "orders:ok,audit:ok" {
+		t.Fatalf("callbacks of the write and its nested writes should run after commit, got %v", ran)
+	}
+
+	ran = nil
+	if _, err := db.Insert(ctx, "orders", []map[string]any{{"note": "refuse"}}, actor); err == nil {
+		t.Fatal("want the rejection")
+	}
+	err = db.DryRun(ctx, func(ctx context.Context, _ *sql.Tx) error {
+		_, err := db.Insert(ctx, "orders", []map[string]any{{"note": "dry"}}, actor)
+		return err
+	})
+	if err != nil || len(ran) != 0 {
+		t.Fatalf("rolled back and dry writes must not run callbacks, got %v, %v", ran, err)
+	}
+
+	AfterCommit(ctx, func() { ran = append(ran, "now") })
+	if len(ran) != 1 {
+		t.Fatal("without a write, the callback runs right away")
+	}
+}
+
+func TestAFailedNestedWriteDropsItsAfterCommitCallbacks(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(t.TempDir())
+	defer m.Close()
+	db, err := m.Create(ctx, "hookproj4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"orders", "audit"} {
+		if _, err := db.CreateTable(ctx, TableDef{Name: name, Columns: []ColumnDef{{Name: "note", Type: KindText}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var ran []string
+	m.OnWrite(func(ctx context.Context, w *Write) error {
+		if w.Phase != "before" {
+			return nil
+		}
+		AfterCommit(ctx, func() { ran = append(ran, w.Table.Name) })
+		if w.Table.Name == "audit" {
+			return &RejectedError{Status: 422, Message: "refused"}
+		}
+		// The order goes through even though its audit row is refused.
+		db.Insert(ctx, "audit", []map[string]any{{"note": "x"}}, w.Actor)
+		return nil
+	})
+
+	if _, err := db.Insert(ctx, "orders", []map[string]any{{"note": "ok"}}, Actor{Role: "service", Source: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ran, ",") != "orders" {
+		t.Fatalf("only the committed write's callback should run, got %v", ran)
 	}
 }

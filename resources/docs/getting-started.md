@@ -35,6 +35,21 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects \
 
 The response holds `project`, `anon_key` and `service_key`.
 
+### Dashboard features
+
+A new project's sidebar shows only the basics: overview, Table editor, SQL editor, Database, API keys and settings. Authentication, Storage, Functions, Realtime, Webhooks, Logs, API docs and MCP & agents appear once you switch them on under **Settings → Features** (or **+** at the bottom of the sidebar), or as soon as the project uses them, for example when it has a bucket, a function or end users. Features only shape the dashboard: every API and MCP tool works whether a feature is on or not.
+
+Agents and scripts can switch them with an account token, or with the `set_project_features` MCP tool:
+
+```bash
+curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/features \
+  -H "Authorization: Bearer tp_pat_..." \
+  -H "Content-Type: application/json" \
+  -d '{"storage": true, "realtime": false}'
+```
+
+Keys are `auth`, `storage`, `functions`, `realtime`, `webhooks`, `logs`, `docs` and `mcp`. `GET` on the same URL lists each feature with `enabled`, `in_use` and `visible`.
+
 ## Creating a table
 
 Use the Table editor, the SQL editor or the management API. A table without a primary key gets an `id`: an auto-increment integer, or a UUID with `"id_type": "uuid"`. `timestamps` adds `created_at` and `updated_at`.

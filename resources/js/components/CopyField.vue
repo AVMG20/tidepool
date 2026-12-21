@@ -10,6 +10,8 @@ const props = defineProps<{
     description?: string;
     /** Hide the value behind dots until revealed. */
     secret?: boolean;
+    /** Show the whole value over several lines instead of a one-line input. */
+    wrap?: boolean;
     class?: string;
 }>();
 
@@ -21,8 +23,22 @@ const id = `copy-${Math.random().toString(36).slice(2, 9)}`;
 <template>
     <div :class="cn('flex flex-col gap-1.5', props.class)">
         <label v-if="label" :for="id" class="text-xs font-medium text-muted-foreground">{{ label }}</label>
-        <div class="flex h-8 items-stretch overflow-hidden rounded-md border bg-surface-2 focus-within:border-brand/60">
+        <div
+            :class="
+                cn(
+                    'flex items-stretch overflow-hidden rounded-md border bg-surface-2 focus-within:border-brand/60',
+                    wrap ? 'min-h-8' : 'h-8',
+                )
+            "
+        >
+            <output
+                v-if="wrap && !secret"
+                :id="id"
+                class="min-w-0 flex-1 self-center px-2.5 py-1.5 font-mono text-xs break-all text-foreground select-all"
+                >{{ value }}</output
+            >
             <input
+                v-else
                 :id="id"
                 readonly
                 :value="secret && !revealed ? '•'.repeat(Math.min(value.length, 40)) : value"

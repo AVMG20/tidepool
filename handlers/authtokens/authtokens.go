@@ -1,6 +1,7 @@
 // Package authtokens issues end-user sessions at /auth/v1/{ref}/token: with
-// a password (the default grant), or with ?grant_type=refresh_token for the
-// next access token of a session.
+// a password (the default grant), with ?grant_type=refresh_token for the
+// next access token of a session, or with ?grant_type=pkce for the one-time
+// code an OAuth sign-in redirected back with.
 package authtokens
 
 import (
@@ -19,6 +20,8 @@ type grant struct {
 	Email        string `json:"email"`
 	Password     string `json:"password"`
 	RefreshToken string `json:"refresh_token"`
+	AuthCode     string `json:"auth_code"`
+	CodeVerifier string `json:"code_verifier"`
 }
 
 func Store(r *web.Request) *web.Response {
@@ -56,6 +59,13 @@ func Store(r *web.Request) *web.Response {
 			return apierr.Response(err)
 		}
 		return web.JSON(session)
+
+	case "pkce":
+		session, err := endusers.ExchangeAuthCode(r, db, project, in.AuthCode, in.CodeVerifier, r.UserAgent())
+		if err != nil {
+			return apierr.Response(err)
+		}
+		return web.JSON(session)
 	}
-	return apierr.New(http.StatusBadRequest, "unsupported_grant_type", "grant_type must be password (the default) or refresh_token")
+	return apierr.New(http.StatusBadRequest, "unsupported_grant_type", "grant_type must be password (the default), refresh_token or pkce")
 }

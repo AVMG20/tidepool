@@ -8,6 +8,7 @@ import EmptyState from '@/components/EmptyState.vue';
 import Field from '@/components/Field.vue';
 import JsonView from '@/components/JsonView.vue';
 import PageHeader from '@/components/PageHeader.vue';
+import OAuthProvidersCard from '@/components/project/OAuthProvidersCard.vue';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -125,6 +126,15 @@ function hasData(u: EndUser) {
     return !!u.data && typeof u.data === 'object' && Object.keys(u.data).length > 0;
 }
 
+const endpoints = [
+    { method: 'POST', path: 'signup' },
+    { method: 'POST', path: 'token' },
+    { method: 'POST', path: 'token?grant_type=refresh_token' },
+    { method: 'POST', path: 'logout' },
+    { method: 'GET', path: 'user' },
+    { method: 'GET', path: 'authorize?provider=' },
+];
+
 const base = computed(() => `${props.project.api_url}/auth/v1/${props.project.ref}`);
 const jsSnippet = `// Sign up and sign in; the session is kept in localStorage and refreshed automatically
 await tp.auth.signUp({ email, password, options: { data: { name: 'Ada' } } })
@@ -160,7 +170,9 @@ const curlSnippet = computed(
                         <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                         <Input v-model="query" placeholder="Search by email or id" aria-label="Search users" class="pl-8" />
                     </div>
-                    <span class="ml-auto text-xs text-muted-foreground tabular-nums">{{ formatNumber(users.length) }} users</span>
+                    <span class="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                        >{{ formatNumber(users.length) }} users</span
+                    >
                 </div>
 
                 <EmptyState
@@ -238,31 +250,35 @@ const curlSnippet = computed(
                 </div>
             </section>
 
-            <aside class="flex flex-col gap-4 self-start rounded-lg border bg-card p-4">
-                <div>
-                    <h2 class="text-sm font-medium">Auth endpoints</h2>
-                    <p class="mt-1 text-xs text-muted-foreground">
-                        Email and password auth. Access tokens are HS256 JWTs valid for an hour; the refresh token keeps a session going until it goes unused
-                        for 30 days.
-                    </p>
-                </div>
-                <ul class="flex flex-col gap-1.5 font-mono text-xs">
-                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/signup</span></li>
-                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/token</span></li>
-                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/token?grant_type=refresh_token</span></li>
-                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/logout</span></li>
-                    <li class="flex gap-2"><span class="w-10 text-info">GET</span><span class="truncate">/auth/v1/{{ project.ref }}/user</span></li>
-                </ul>
-                <Tabs default-value="js">
-                    <TabsList>
-                        <TabsTrigger value="js">JS client</TabsTrigger>
-                        <TabsTrigger value="curl">curl</TabsTrigger>
-                    </TabsList>
-                    <TabsContent value="js" class="mt-3"><CodeBlock :code="jsSnippet" language="typescript" bare /></TabsContent>
-                    <TabsContent value="curl" class="mt-3"><CodeBlock :code="curlSnippet" language="bash" bare /></TabsContent>
-                </Tabs>
-                <Link href="/docs/auth" class="text-xs text-brand-text hover:underline">Auth guide →</Link>
-            </aside>
+            <div class="flex flex-col gap-6 self-start">
+                <OAuthProvidersCard />
+                <aside class="flex flex-col gap-4 rounded-lg border bg-card p-4">
+                    <div>
+                        <h2 class="text-sm font-medium">Auth endpoints</h2>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                            Email and password auth. Access tokens are HS256 JWTs valid for an hour; the refresh token keeps a session going until it goes unused
+                            for 30 days.
+                        </p>
+                    </div>
+                    <ul class="flex flex-col gap-1.5 font-mono text-xs">
+                        <li v-for="e in endpoints" :key="e.path" class="grid grid-cols-[2.5rem_minmax(0,1fr)] gap-2">
+                            <span :class="e.method === 'GET' ? 'text-info' : 'text-brand-text'">{{ e.method }}</span>
+                            <span class="truncate" :title="`/auth/v1/${project.ref}/${e.path}`"
+                                >/auth/v1/{{ project.ref }}/{{ e.path }}</span
+                            >
+                        </li>
+                    </ul>
+                    <Tabs default-value="js">
+                        <TabsList>
+                            <TabsTrigger value="js">JS client</TabsTrigger>
+                            <TabsTrigger value="curl">curl</TabsTrigger>
+                        </TabsList>
+                        <TabsContent value="js" class="mt-3"><CodeBlock :code="jsSnippet" language="typescript" bare /></TabsContent>
+                        <TabsContent value="curl" class="mt-3"><CodeBlock :code="curlSnippet" language="bash" bare /></TabsContent>
+                    </Tabs>
+                    <Link href="/docs/auth" class="text-xs text-brand-text hover:underline">Auth guide →</Link>
+                </aside>
+            </div>
         </div>
 
         <Dialog v-model:open="creating">

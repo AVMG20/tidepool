@@ -19,6 +19,7 @@ import EmptyState from '@/components/EmptyState.vue';
 import BusinessLogicCard from '@/components/hooks/BusinessLogicCard.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import StatCard from '@/components/StatCard.vue';
+import HealthCard from '@/components/project/HealthCard.vue';
 import ServiceKeyDialog from '@/components/project/ServiceKeyDialog.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,9 +27,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatBytes, formatDate, formatNumber } from '@/lib/format';
 import { claudeMcp, curlSelect, jsClient, mcpUrl, npmInstall } from '@/lib/snippets';
-import type { Project, ProjectStats, Table } from '@/types';
+import type { ActivityTotals, Project, ProjectStats, Table } from '@/types';
 
-const props = defineProps<{ project: Project; stats: ProjectStats; tables: Table[] }>();
+const props = defineProps<{ project: Project; stats: ProjectStats; tables: Table[]; health: ActivityTotals }>();
 
 const base = computed(() => `/project/${props.project.ref}`);
 const info = computed(() => ({ url: props.project.api_url, ref: props.project.ref, anonKey: props.project.anon_key }));
@@ -89,6 +90,8 @@ const steps = computed(() => [
             <StatCard label="Buckets" :value="formatNumber(stats.buckets)" :icon="FolderOpen" :href="`${base}/storage`" />
             <StatCard label="MCP" value="Ready" :icon="Bot" :href="`${base}/mcp`" hint="Agents can manage everything" />
         </section>
+
+        <HealthCard v-if="health && (stats.tables || stats.functions || stats.webhooks)" :health="health" :logs-url="`${base}/logs`" />
 
         <section v-if="stats.tables === 0" aria-labelledby="start-heading" class="rounded-lg border bg-card">
             <div class="border-b px-4 py-3">

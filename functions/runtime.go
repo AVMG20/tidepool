@@ -3,7 +3,10 @@
 package functions
 
 import (
+	"cmp"
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -27,6 +30,7 @@ import (
 const (
 	HTTPTimeout = 10 * time.Second
 	HookTimeout = 2 * time.Second
+	JobTimeout  = 30 * time.Second
 
 	cacheTTL     = 5 * time.Second
 	maxUses      = 1000
@@ -47,12 +51,21 @@ type Runtime struct {
 	// owner has used up their storage quota.
 	CheckStorage func(ctx context.Context, project *models.Project) error
 
+	// AppKey is the server's APP_KEY, from which each project's key for
+	// ctx.Encrypt is derived.
+	AppKey string
+
 	watchdog *watchdog
 
 	mu       sync.Mutex
 	pools    map[string]*pool
 	projects map[string]*projectState
 	pruned   time.Time
+
+	runningJobs  int
+	projectJobs  map[int64]int
+	jobsDone     sync.WaitGroup
+	lastSchedule time.Time
 }
 
 type pool struct {
@@ -94,6 +107,8 @@ type Result struct {
 	Err      error
 	Logs     []string
 	Duration time.Duration
+	// Message replaces the "<trigger> ok" line logged for a success.
+	Message string
 }
 
 type invocation struct {
@@ -106,6 +121,7 @@ type invocation struct {
 	tx      *sql.Tx
 	req     *tidepool.Request
 	write   *tidepool.Write
+	job     *tidepool.Job
 }
 
 func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
@@ -127,9 +143,9 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 	if err != nil {
 		return Result{Err: fmt.Errorf("function %s does not build: %w", inv.fn.Slug, err)}
 	}
-	if (inv.entry == entryHandle && !prog.handle) || (inv.entry == entryHook && !prog.hook) {
+	if (inv.entry == entryHandle && !prog.handle) || (inv.entry == entryHook && !prog.hook) || (inv.entry == entryJob && !prog.job) {
 		rt.release(prog, true)
-		return Result{Err: fmt.Errorf("function %s has no %s function", inv.fn.Slug, map[string]string{entryHandle: "Handle", entryHook: "Hook"}[inv.entry])}
+		return Result{Err: fmt.Errorf("function %s has no %s function", inv.fn.Slug, map[string]string{entryHandle: "Handle", entryHook: "Hook", entryJob: "Job"}[inv.entry])}
 	}
 
 	actor := tursodb.Actor{Role: models.RoleService, UserID: inv.user.ID, Claims: inv.user.Claims, Source: "function"}
@@ -145,9 +161,13 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 		Function: inv.fn.Slug,
 		Env:      inv.state.secrets,
 		Fetch:    rt.fetch,
+		Key:      ProjectKey(rt.AppKey, inv.state.project.Ref),
+		Queue: func(function string, payload any, delay time.Duration) error {
+			return rt.queue(ctx, inv.state, function, payload, delay)
+		},
 	})
 
-	value, err, ok := prog.call(ctx, inv.entry, c, inv.req, inv.write)
+	value, err, ok := prog.call(ctx, inv.entry, c, inv.req, inv.write, inv.job)
 	rt.release(prog, ok)
 	switch {
 	case err != nil && errors.Is(context.Cause(ctx), errMemory):
@@ -156,6 +176,20 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 		err = &tidepool.Error{Status: http.StatusGatewayTimeout, Message: fmt.Sprintf("function %s timed out after %s", inv.fn.Slug, inv.timeout)}
 	}
 	return Result{Value: value, Err: err, Logs: c.Logs(), Duration: time.Since(start)}
+}
+
+// ProjectKey derives a project's encryption key from the server's APP_KEY,
+// so no two projects can open each other's values. It is nil without an
+// APP_KEY.
+func ProjectKey(appKey, ref string) []byte {
+	if appKey == "" {
+		return nil
+	}
+	key, err := hkdf.Key(sha256.New, []byte(appKey), nil, "tidepool functions encryption v1 "+ref, 32)
+	if err != nil {
+		return nil
+	}
+	return key
 }
 
 func (rt *Runtime) acquire(source string) (*program, error) {
@@ -279,7 +313,7 @@ func (rt *Runtime) record(ctx context.Context, fn models.Function, trigger strin
 		logs = append(logs, models.FunctionLog{ProjectID: fn.ProjectID, FunctionID: fn.ID, Trigger: trigger, Level: "log", Message: line})
 	}
 
-	level, message := "info", trigger+" ok"
+	level, message := "info", cmp.Or(res.Message, trigger+" ok")
 	if res.Err != nil {
 		level, message = "error", res.Err.Error()
 	}

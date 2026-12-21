@@ -289,6 +289,18 @@ subscription.unsubscribe()
 
 The callback fires once right away with `INITIAL_SESSION`. If your server issues tokens, hand them to the client with `tp.auth.setSession(accessToken, refreshToken)`.
 
+Sign in with an OAuth provider enabled on the project (`github`, `google`, `discord` or a custom connection's slug). `redirectTo` must be on the project's redirect allowlist:
+
+```ts
+await tp.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: 'https://app.example.com/auth/callback' } })
+
+// on /auth/callback
+const code = new URLSearchParams(location.search).get('code')
+if (code) await tp.auth.exchangeCodeForSession(code)
+```
+
+The client keeps a PKCE verifier in storage between the two calls, so OAuth sign-in needs storage (the default `localStorage`, or `auth.storage`).
+
 ## Storage
 
 ```ts

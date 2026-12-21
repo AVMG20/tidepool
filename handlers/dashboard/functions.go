@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/access"
+	"app/activity"
 	"app/functions"
 	"app/openapi"
 	"app/services"
@@ -30,12 +31,28 @@ func Functions(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	schedules, err := functions.Schedules(r, project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	jobs, err := functions.Jobs(r, project, functions.JobFilter{Limit: 50})
+	if err != nil {
+		return web.Fail(err)
+	}
 
-	return Render(r, "Project/Functions/Index", inertia.Props{"functions": fns, "secrets": secrets, "hooks": triggers, "templates": functions.Templates})
+	return Render(r, "Project/Functions/Index", inertia.Props{
+		"functions": fns,
+		"secrets":   secrets,
+		"hooks":     triggers,
+		"schedules": schedules,
+		"jobs":      jobs,
+		"templates": functions.Templates,
+	})
 }
 
 func Function(r *web.Request) *web.Response {
-	fn, err := functions.Find(r, access.From(r).Project, r.PathValue("slug"))
+	project := access.From(r).Project
+	fn, err := functions.Find(r, project, r.PathValue("slug"))
 	if errors.Is(err, tursodb.ErrNotFound) {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -46,12 +63,16 @@ func Function(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	jobs, err := functions.Jobs(r, project, functions.JobFilter{Function: fn.Slug, Limit: 50})
+	if err != nil {
+		return web.Fail(err)
+	}
 	tables, err := tableNames(r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	return Render(r, "Project/Functions/Edit", inertia.Props{"function": fn, "logs": logs, "tables": tables, "sdk": functions.Reference})
+	return Render(r, "Project/Functions/Edit", inertia.Props{"function": fn, "logs": logs, "jobs": jobs, "tables": tables, "sdk": functions.Reference})
 }
 
 func Webhooks(r *web.Request) *web.Response {
@@ -70,6 +91,20 @@ func Webhooks(r *web.Request) *web.Response {
 	}
 
 	return Render(r, "Project/Webhooks", inertia.Props{"webhooks": list, "deliveries": deliveries, "tables": tables})
+}
+
+func Logs(r *web.Request) *web.Response {
+	q := r.URL.Query()
+	filter := activity.Filter{Source: q.Get("source"), Level: q.Get("level")}
+	entries, err := activity.List(r, access.From(r).Project, filter)
+	if err != nil {
+		filter = activity.Filter{}
+		if entries, err = activity.List(r, access.From(r).Project, filter); err != nil {
+			return web.Fail(err)
+		}
+	}
+
+	return Render(r, "Project/Logs", inertia.Props{"entries": entries, "source": filter.Source, "level": filter.Level})
 }
 
 func Realtime(r *web.Request) *web.Response {

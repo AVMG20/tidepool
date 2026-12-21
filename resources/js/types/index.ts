@@ -185,6 +185,16 @@ export interface Project {
     created_at: string;
     api_url: string;
     anon_key: string;
+    features: ProjectFeature[];
+}
+
+/** An optional dashboard section; shown when enabled or already in use. */
+export interface ProjectFeature {
+    key: string;
+    description: string;
+    enabled: boolean;
+    in_use: boolean;
+    visible: boolean;
 }
 
 export interface ProjectStats {
@@ -195,6 +205,33 @@ export interface ProjectStats {
     webhooks: number;
     buckets: number;
     users: number;
+}
+
+export type OAuthProviderName = 'github' | 'google' | 'discord' | 'custom';
+
+export interface OAuthConnection {
+    id: number;
+    provider: OAuthProviderName;
+    slug: string;
+    name: string;
+    client_id: string;
+    scopes: string[] | null;
+    issuer: string | null;
+    authorize_url: string | null;
+    token_url: string | null;
+    userinfo_url: string | null;
+    callback_url: string;
+    projects: string[] | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface ProjectOAuthProvider {
+    slug: string;
+    provider: OAuthProviderName;
+    name: string;
+    connection_id: number;
+    enabled: boolean;
 }
 
 export interface Token {
@@ -269,6 +306,7 @@ export interface TidepoolFunction {
     http: boolean;
     public: boolean;
     hooks: FunctionHook[] | null;
+    schedules: string[] | null;
     enabled: boolean;
     version: number;
     build_error: string | null;
@@ -286,6 +324,63 @@ export interface FunctionLog {
     status: number;
     duration_ms: number;
     created_at: string;
+}
+
+export type JobStatus = 'pending' | 'running' | 'failed';
+
+/** A queued run of a function's Job. Successful jobs are deleted. */
+export interface FunctionJob {
+    id: number;
+    function_id: number;
+    function: string;
+    schedule: string;
+    payload: unknown;
+    status: JobStatus;
+    attempts: number;
+    max_attempts: number;
+    run_at: string;
+    started_at: string | null;
+    last_error: string | null;
+    created_at: string;
+}
+
+export interface FunctionSchedule {
+    function: string;
+    schedule: string;
+    enabled: boolean;
+    next_run: string | null;
+}
+
+export type ActivitySource = 'api' | 'function' | 'job' | 'webhook';
+
+/** One line of the project's activity log. */
+export interface ActivityEntry {
+    id: string;
+    source: ActivitySource;
+    level: 'ok' | 'error';
+    title: string;
+    detail: string;
+    status: number;
+    duration_ms: number;
+    function?: string;
+    trigger?: string;
+    at: string;
+    link?: string;
+}
+
+export interface ActivityCounts {
+    ok: number;
+    error: number;
+}
+
+/** Activity counts for the last 24 hours, plus the current job queue. */
+export interface ActivityTotals {
+    api: ActivityCounts;
+    function: ActivityCounts;
+    job: ActivityCounts;
+    webhook: ActivityCounts;
+    pending_jobs: number;
+    failed_jobs: number;
 }
 
 export interface Secret {

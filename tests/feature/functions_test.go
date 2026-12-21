@@ -227,7 +227,7 @@ func TestFunctionPagesRender(t *testing.T) {
 	appURL := config.From(client.Context()).App.URL
 
 	page.Get("/project/"+f.project.Ref+"/functions").AssertOK().AssertInertia("Project/Functions/Index").
-		AssertPropCount("functions", 1).AssertPropCount("secrets", 0).AssertPropCount("hooks", 0).AssertPropCount("templates", 4)
+		AssertPropCount("functions", 1).AssertPropCount("secrets", 0).AssertPropCount("hooks", 0).AssertPropCount("templates", len(functions.Templates))
 	edit := page.Get("/project/"+f.project.Ref+"/functions/hello").AssertOK().AssertInertia("Project/Functions/Edit").
 		AssertProp("function.slug", "hello").AssertPropCount("tables", 3)
 	if !strings.HasPrefix(edit.Prop[string]("sdk"), "# Tidepool functions SDK") {
