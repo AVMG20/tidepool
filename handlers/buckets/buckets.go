@@ -2,6 +2,8 @@
 package buckets
 
 import (
+	"net/http"
+
 	"go.laravel.com/web"
 
 	"app/access"
@@ -20,6 +22,9 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
+	if !objects.CanManageBuckets(access.From(r)) {
+		return access.Deny(http.StatusForbidden, objects.ManageDenial)
+	}
 	in, res := apierr.Decode[objects.BucketInput](r)
 	if res != nil {
 		return res
@@ -34,6 +39,9 @@ func Store(r *web.Request) *web.Response {
 }
 
 func Update(r *web.Request) *web.Response {
+	if !objects.CanManageBuckets(access.From(r)) {
+		return access.Deny(http.StatusForbidden, objects.ManageDenial)
+	}
 	in, res := apierr.Decode[objects.BucketInput](r)
 	if res != nil {
 		return res
@@ -48,6 +56,9 @@ func Update(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
+	if !objects.CanManageBuckets(access.From(r)) {
+		return access.Deny(http.StatusForbidden, objects.ManageDenial)
+	}
 	if err := services.From(r).Objects.DeleteBucket(r, access.From(r).Project, r.PathValue("name")); err != nil {
 		return apierr.Response(err)
 	}

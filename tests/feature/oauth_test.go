@@ -2,6 +2,7 @@ package feature_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -530,4 +531,60 @@ func TestEndUsersSignInWithACustomOIDCProvider(t *testing.T) {
 func fakeIDToken(nonce string) string {
 	enc := base64.RawURLEncoding.EncodeToString
 	return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(`{"sub":"u-1","nonce":"`+nonce+`"}`)) + ".sig"
+}
+
+// Whoever starts connecting a provider must finish it with their own
+// verifier: a victim who approves an attacker's link URL connects nothing.
+func TestConnectingAProviderNeedsTheVerifierOfWhoStartedIt(t *testing.T) {
+	client := platform(t)
+	app := newOAuthApp(t, client)
+	auth := "/auth/v1/" + app.project.Ref
+	anon := client.WithToken(app.anon)
+	mallory := anon.PostJSON(auth+"/signup", map[string]any{"email": "mallory@example.com", "password": "hunter22"}).AssertCreated().JSON[map[string]any]()
+	start := client.WithToken(mallory["access_token"].(string)).PostJSON(auth+"/user/identities", map[string]any{"provider": "github", "redirect_to": appCallback, "code_challenge": endusers.Challenge(verifier)}).
+		AssertOK().JSON[map[string]any]()
+	provider, _ := url.Parse(start["url"].(string))
+
+	// Ada approves Mallory's URL at GitHub; her app has no matching verifier.
+	fakeGitHub(client, verifiedEmail("ada@example.com"))
+	back := callback(t, client, url.Values{"code": {"provider-code"}, "state": {provider.Query().Get("state")}})
+	anon.PostJSON(auth+"/token?grant_type=pkce", map[string]any{"auth_code": back.Query().Get("code"), "code_verifier": "adas-own-verifier-for-another-sign-in-0123456789"}).
+		AssertBadRequest().AssertJSONPath("error.code", "invalid_grant")
+	client.WithToken(mallory["access_token"].(string)).GetJSON(auth+"/user").AssertOK().AssertJSONCount("identities", 0)
+
+	ada := exchange(t, client, app, signInWithGitHub(t, client, app.project.Ref))
+	if userID(ada) == userID(mallory) || ada["user"].(map[string]any)["email"] != "ada@example.com" {
+		t.Fatalf("Ada's GitHub account signed in to Mallory's account: %v", ada["user"])
+	}
+}
+
+// A connection that isn't trusted with emails can start an OAuth-only
+// account, but that unconfirmed email can't pull in a trusted provider's
+// identity: the address was never shown to belong to whoever made it.
+func TestTrustedProvidersDoNotJoinAccountsWithUnconfirmedEmails(t *testing.T) {
+	client := platform(t)
+	app := newOAuthApp(t, client)
+	db, err := projects.DB(client.Context(), &app.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	squatter, err := endusers.SignInWithIdentity(client.Context(), db, endusers.Identity{
+		Provider: "custom:open-idp", ProviderUserID: "attacker", Email: "ada@example.com", EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if squatter.EmailConfirmedAt != nil {
+		t.Fatal("an untrusted connection confirmed the email")
+	}
+
+	_, err = endusers.SignInWithIdentity(client.Context(), db, endusers.Identity{
+		Provider: "google", ProviderUserID: "g-ada", Email: "ada@example.com", EmailVerified: true, TrustEmail: true,
+	})
+	if !errors.Is(err, endusers.ErrAccountExists) {
+		t.Fatalf("a trusted provider joined an account an untrusted one made: %v", err)
+	}
+	if u, _ := endusers.Find(client.Context(), db, squatter.ID); len(u.Identities) != 1 {
+		t.Fatalf("the account gained identities: %+v", u.Identities)
+	}
 }

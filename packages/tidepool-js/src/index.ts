@@ -210,6 +210,11 @@ class Http {
     }
 
     private async send(path: string, init: RequestInitish): Promise<{ res: Response | Failure; authorization?: string }> {
+        // URL parsing collapses `.` and `..`, so a slug or file path like
+        // `../../api/v1/...` would send this client's key to another route.
+        if (path.split(/[?#]/)[0]!.split('/').some((s) => s === '.' || s === '..')) {
+            return { res: fail({ code: 'invalid_path', message: `The path "${path}" has a "." or ".." segment` }, 400) };
+        }
         const headers = { ...this.headers(), ...init.headers };
         try {
             const res = await this.fetcher(this.url + path, {
@@ -667,6 +672,7 @@ export class AuthClient {
     private readonly storageKey: string;
     private readonly shared: boolean;
     private refreshing: Promise<Result<{ user: User; session: Session }>> | null = null;
+    private readonly exchanges = new Map<string, Promise<Result<{ user: User; session: Session }>>>();
     private timer: ReturnType<typeof setTimeout> | null = null;
     private failures = 0;
     private retryAt = 0;
@@ -856,7 +862,18 @@ export class AuthClient {
      * for a session. The code works once, within five minutes, and only with
      * the verifier `signInWithOAuth` stored in this browser.
      */
-    async exchangeCodeForSession(code: string): Promise<Result<{ user: User; session: Session }>> {
+    exchangeCodeForSession(code: string): Promise<Result<{ user: User; session: Session }>> {
+        // A callback that runs twice (React StrictMode) shares one exchange:
+        // the server accepts each code once.
+        let exchange = this.exchanges.get(code);
+        if (!exchange) {
+            exchange = this.exchange(code).finally(() => this.exchanges.delete(code));
+            this.exchanges.set(code, exchange);
+        }
+        return exchange;
+    }
+
+    private async exchange(code: string): Promise<Result<{ user: User; session: Session }>> {
         const verifier = this.storage?.getItem(this.verifierKey);
         if (!verifier) return fail({ code: 'no_verifier', message: 'No OAuth sign-in was started in this browser' }, 400);
         const res = await this.keyHttp.json<TokenResponse>('/token?grant_type=pkce', {
@@ -884,7 +901,8 @@ export class AuthClient {
         if (!token) return fail({ code: 'no_session', message: 'No user is signed in' }, 401);
         const res = await this.http.json<User | { user: User }>('/user', jwt ? { headers: { Authorization: `Bearer ${jwt}` } } : {});
         if (res.error) return res;
-        const user = (res.data && 'user' in res.data ? res.data.user : res.data) as User;
+        // The server answers with the user itself, whose users row may have a column named `user`.
+        const user = (res.data && !('id' in res.data) && 'user' in res.data ? res.data.user : res.data) as User;
         if (!jwt) this.updateStoredUser(user);
         return ok({ user }, res.status);
     }
@@ -1346,7 +1364,7 @@ export class BucketClient {
         return ok(removed, 200);
     }
 
-    /** List objects under a prefix. Uses the management API, so it needs a service key. */
+    /** List objects under a prefix. Uses the management API: a service key lists any bucket, the anon key only public ones. */
     async list(prefix = ''): Promise<Result<StorageObject[]>> {
         const q = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
         const res = await this.api.json<StorageObject[] | { objects: StorageObject[] }>(
@@ -1753,6 +1771,7 @@ export class RealtimeClient {
             return;
         }
         if (this.ws) {
+            this.clearTimers();
             this.ws.onclose = null;
             this.ws.close(1000, 'auth changed');
             this.ws = null;
@@ -1901,6 +1920,7 @@ export class RealtimeClient {
     }
 
     private startHeartbeat(): void {
+        if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
         const every = this.options.heartbeatIntervalMs ?? 25_000;
         this.heartbeatTimer = setInterval(() => {
             if (this.ws?.readyState !== 1) return;

@@ -86,7 +86,7 @@ For the common "only your own rows" there is no code to write: mark the column h
 
 | Return | Response |
 | --- | --- |
-| `*tidepool.Response` | its `Status`, `Headers` and `Body` (encoded like below) |
+| `*tidepool.Response` | its `Status`, `Headers` and `Body` (encoded like below); `Set-Cookie` and `Clear-Site-Data` are dropped, as functions are served from the dashboard's origin |
 | `string` | `text/plain` |
 | `[]byte` | `application/octet-stream` |
 | `nil` | `204 No Content` |
@@ -106,7 +106,7 @@ Helpers: `tidepool.JSON(status, body)`, `tidepool.Text(status, text)`, `tidepool
 | `ctx.User` | the caller: `Role` (`service`, `anon` or `authenticated`), `ID` and `Email` of the end user, `Claims` of their JWT. For hooks, the writer: in hooks on the `users` table it is `auth` (with `ID` the user's id) when Tidepool Auth writes the profile row on sign-up, OAuth sign-in or user deletion. The caller's profile is their `users` row: `ctx.DB.First("SELECT * FROM users WHERE id = ?", ctx.User.ID)`. |
 | `ctx.Project`, `ctx.Function` | the project ref and the function's slug |
 | `ctx.Env(name) string` | a project secret (`""` when unset). Set secrets in the dashboard, the API (`PUT /api/v1/projects/{ref}/secrets/{name}`) or MCP (`set_secret`). |
-| `ctx.Log(args...)`, `ctx.Logf(format, args...)` | write to the function's logs (100 lines per call) |
+| `ctx.Log(args...)`, `ctx.Logf(format, args...)` | write to the function's logs (the first 100 lines and 16 KiB of each run are kept, each line cut at 2 KiB; later lines are dropped) |
 | `ctx.Fetch(method, url, body, headers) (*tidepool.FetchResponse, error)` | outbound HTTP. `body` is nil, a string, `[]byte`, or any value sent as JSON. The response has `Status`, `Headers`, `Body []byte`, `OK()`, `Text()` and `JSON(&v)`. |
 
 ## tidepool.Request
@@ -160,7 +160,7 @@ func Job(ctx *tidepool.Context, job *tidepool.Job) error {
 }
 ```
 
-- `ctx.Queue(function, payload)` and `ctx.QueueIn(delay, function, payload)` queue a job for the `Job` of `function`, a slug in this project (`ctx.Function` for this one). The function must exist and have a `Job`. The payload is encoded as JSON (at most 64 KiB; queue an id rather than a large row).
+- `ctx.Queue(function, payload)` and `ctx.QueueIn(delay, function, payload)` queue a job for the `Job` of `function`, a slug in this project (`ctx.Function` for this one). The function must exist and have a `Job`. The payload is encoded as JSON (at most 64 KiB; queue an id rather than a large row). The delay is at most a year.
 - Queued from a before or after hook, the job only exists if the write commits: a `Reject`, a failed write and hook tests queue nothing. Elsewhere (Handle, on hooks, Job) it is queued right away.
 - `tidepool.Job` has `ID`, `Function`, `Schedule` (the cron expression that queued it, `""` for `ctx.Queue`), `Payload` (`json.RawMessage`, `null` for schedules), `Attempt` (1-based), `MaxAttempts` and `QueuedAt`; `job.JSON(&v)` decodes the payload.
 - **Retries.** A job gets 3 attempts. An error (or a panic or timeout) retries it after 10s × attempt² (10s, then 40s); after the last attempt it is kept as `failed` (the newest 100 per project), where it can be retried or deleted. A disabled function's jobs fail the same way. Successful jobs are removed. A job may run more than once (after a crash, or a retry after partial work), so make it idempotent.
@@ -200,12 +200,12 @@ return tidepool.Reject(403, "only the author can edit a post")
 
 ## Imports
 
-`tidepool` plus these standard packages: bytes, cmp, crypto/aes, crypto/cipher, crypto/ed25519, crypto/hmac, crypto/md5, crypto/rand, crypto/sha1, crypto/sha256, crypto/sha512, crypto/subtle, encoding/base32, encoding/base64, encoding/binary, encoding/csv, encoding/hex, encoding/json, encoding/xml, errors, fmt, hash, hash/crc32, hash/fnv, html, io, maps, math, math/big, math/bits, math/rand, math/rand/v2, net/url, regexp, slices, sort, strconv, strings, time, unicode, unicode/utf16, unicode/utf8. No `os`, `net`, `reflect`, `unsafe` and so on, and no `go` statements. Use `ctx.Fetch` for HTTP and `ctx.Log` for output.
+`tidepool` plus these standard packages: bytes, cmp, crypto/aes, crypto/cipher, crypto/ed25519, crypto/hmac, crypto/md5, crypto/rand, crypto/sha1, crypto/sha256, crypto/sha512, crypto/subtle, encoding/base32, encoding/base64, encoding/binary, encoding/csv, encoding/hex, encoding/json, encoding/xml, errors, fmt, hash, hash/crc32, hash/fnv, html, io, maps, math, math/big, math/bits, math/rand, math/rand/v2, net/url, regexp, slices, sort, strconv, strings, time, unicode, unicode/utf16, unicode/utf8. No `os`, `net`, `reflect`, `unsafe` and so on, no `go` statements, and `time.AfterFunc` panics, since its func would run after the call. Use `ctx.Fetch` for HTTP and `ctx.Log` for output.
 
 ## Limits
 
 - **Time.** HTTP functions get 10s, hooks 2s, job attempts 30s (also for loading the function and its package-level variables). At the deadline the function stops wherever it is: loops, `time.Sleep`, channel waits and `ctx.DB`/`ctx.Fetch` calls all end, and the caller gets a 504 (a hook rejects its write).
-- **Memory per allocation.** One `make`, `strings.Repeat`, `bytes.Repeat`, `strings.Replace`/`ReplaceAll` (and the `bytes` versions) or array may take at most 64 MiB. A bigger one panics with a message such as `make of 1099511627776 elements (1 bytes each) is over the 64 MiB limit per allocation`, which ends the call as an error (500), not the server. Arrays longer than that are a build error.
+- **Memory per allocation.** One `make`, `strings.Repeat`, `bytes.Repeat`, `strings.Replace`/`ReplaceAll` (and the `bytes` versions), `Grow` (of a `strings.Builder` or `bytes.Buffer`) or array may take at most 64 MiB; call `Grow` directly, as `b.Grow(n)`. A bigger one panics with a message such as `make of 1099511627776 elements (1 bytes each) is over the 64 MiB limit per allocation`, which ends the call as an error (500), not the server. Arrays longer than that are a build error.
 - **Memory overall.** When the server's heap passes 80% of its memory limit (GOMEMLIMIT), every running function is stopped with a 503 (`out_of_memory`). Slices and maps that grow in a loop count too, so page through data with `ctx.DB.Select` and `Limit` instead of loading everything.
 - A panic, including one from these limits, becomes the function's error; it never takes the server down.
 

@@ -71,12 +71,16 @@ function query(extra: Record<string, string | number> = {}) {
     return { source: source.value, level: level.value, limit: PAGE, ...extra };
 }
 
+/** Whether a response for q still matches the filter shown, which may have changed while it loaded. */
+const current = (q: { source: string; level: string }) => q.source === source.value && q.level === level.value;
+
 async function refresh() {
     refreshing.value = true;
     void chart.value?.refresh();
-    const res = await api.get<ActivityEntry[]>('/logs', { query: query() });
+    const q = query();
+    const res = await api.get<ActivityEntry[]>('/logs', { query: q });
     refreshing.value = false;
-    if (res.error) return;
+    if (res.error || !current(q)) return;
     const known = new Set(entries.value.map((e) => e.id));
     const fresh = res.data.filter((e) => !known.has(e.id));
     if (fresh.length) entries.value = [...fresh, ...entries.value];
@@ -86,9 +90,10 @@ async function loadMore() {
     const last = entries.value.at(-1);
     if (!last) return;
     loadingMore.value = true;
-    const res = await api.get<ActivityEntry[]>('/logs', { query: query({ before: last.id }) });
+    const q = query({ before: last.id });
+    const res = await api.get<ActivityEntry[]>('/logs', { query: q });
     loadingMore.value = false;
-    if (res.error) return;
+    if (res.error || !current(q)) return;
     entries.value = [...entries.value, ...res.data];
     more.value = res.data.length >= PAGE;
 }

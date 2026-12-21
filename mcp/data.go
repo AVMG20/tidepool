@@ -78,6 +78,11 @@ var schemaTools = []tool{
 			if tables == nil && err == nil {
 				tables = []tursodb.Table{}
 			}
+			if c.principal.Actor("mcp").IsClient() {
+				for i, t := range tables {
+					tables[i] = t.ForClients()
+				}
+			}
 			return tables, err
 		},
 	},
@@ -92,7 +97,11 @@ var schemaTools = []tool{
 			if err != nil {
 				return nil, err
 			}
-			return db.Table(c.ctx, table)
+			t, err := db.Table(c.ctx, table)
+			if err != nil || !c.principal.Actor("mcp").IsClient() {
+				return t, err
+			}
+			return t.ForClients(), nil
 		},
 	},
 	{

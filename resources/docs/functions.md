@@ -226,7 +226,7 @@ func Job(ctx *tidepool.Context, job *tidepool.Job) error {
 
 - `ctx.Queue(function, payload)` queues a job for the `Job` of any function in the project; `ctx.QueueIn(delay, function, payload)` runs it no earlier than `delay` from now. The payload is sent as JSON (at most 64 KiB) and read back with `job.JSON(&v)`.
 - Queued from a `before_*` or `after_*` hook, the job only exists if the write commits: a rejected or rolled-back write queues nothing.
-- Jobs start within a second. A job that returns an error or runs longer than 30 seconds is retried after 10s, 40s, 90s… (10s × attempt²), up to 3 attempts. After the last attempt it stays in the queue as `failed`, so you can read its error and retry it. Successful jobs are removed.
+- Jobs start within a second. A job that returns an error or runs longer than 30 seconds is retried after 10s, then 40s (10s × attempt²), for 3 attempts in all. After the third attempt it stays in the queue as `failed`, so you can read its error and retry it. Successful jobs are removed.
 - Every run is logged like any other invocation, with trigger `job` (or `cron`).
 - A project holds at most 10,000 pending jobs.
 
@@ -274,7 +274,7 @@ func Job(ctx *tidepool.Context, job *tidepool.Job) error {
 }
 ```
 
-A disabled function's schedules don't fire, and firings missed while the server was down are not made up for. `GET …/schedules` lists every schedule with its `next_run`.
+A disabled function's schedules don't fire, and if the server was down, firings from the last few minutes are caught up when it comes back; older ones are skipped. `GET …/schedules` lists every schedule with its `next_run`.
 
 ## Environment variables
 

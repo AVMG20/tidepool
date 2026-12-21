@@ -24,6 +24,7 @@ const (
 	MaxJobPayload  = 64 << 10
 	MaxPendingJobs = 10000
 	MaxSchedules   = 10
+	MaxJobDelay    = 365 * 24 * time.Hour
 	// MaxJobsPerWrite caps the jobs a write's hooks queue, which wait in
 	// memory until it commits.
 	MaxJobsPerWrite = 1000
@@ -48,8 +49,8 @@ type QueueInput struct {
 
 // Enqueue queues a job for fn's Job right away.
 func (rt *Runtime) Enqueue(ctx context.Context, project *models.Project, fn models.Function, in QueueInput) (models.FunctionJob, error) {
-	if in.DelaySeconds < 0 {
-		return models.FunctionJob{}, fmt.Errorf("%w: delay_seconds cannot be negative", tursodb.ErrInvalid)
+	if in.DelaySeconds < 0 || in.DelaySeconds > int(MaxJobDelay/time.Second) {
+		return models.FunctionJob{}, fmt.Errorf("%w: delay_seconds must be between 0 and %d (a year)", tursodb.ErrInvalid, int(MaxJobDelay/time.Second))
 	}
 	payload := []byte(in.Payload)
 	if len(payload) == 0 {
@@ -103,6 +104,9 @@ func newJob(ctx context.Context, fn models.Function, payload []byte, delay time.
 		MaxAttempts: jobAttempts,
 		RunAt:       date.Now(ctx).Add(delay),
 	}
+	if delay > MaxJobDelay {
+		return job, fmt.Errorf("the delay is %s, over the limit of a year", delay)
+	}
 	if len(payload) > MaxJobPayload {
 		return job, fmt.Errorf("the payload is %d bytes, over the limit of 64 KiB; store large data in a table and queue its id", len(payload))
 	}
@@ -140,53 +144,63 @@ func (rt *Runtime) RunJobs(ctx context.Context) error {
 		return err
 	}
 
-	rt.mu.Lock()
-	free := jobWorkers - rt.runningJobs
-	var busy []int64
-	for id, n := range rt.projectJobs {
-		if n >= jobsPerProject {
-			busy = append(busy, id)
-		}
-	}
-	rt.mu.Unlock()
-	if free <= 0 {
-		return nil
-	}
-	q := model.Query[models.FunctionJob]().
-		WhereEq("status", models.JobPending).
-		WhereLe("run_at", now)
-	if len(busy) > 0 {
-		q = q.WhereNotIn("project_id", busy)
-	}
-	due, err := q.OrderBy("run_at").OrderBy("id").Limit(free).Get(ctx)
-	if err != nil {
-		return err
-	}
-
 	ctx = context.WithoutCancel(ctx)
-	for _, job := range due {
-		if !rt.reserveWorker(job.ProjectID) {
-			continue
-		}
-		claimed, err := model.Query[models.FunctionJob]().
-			WhereEq("id", job.ID).
-			WhereEq("status", models.JobPending).
-			Update(ctx, db.Values{"status": models.JobRunning, "started_at": now, "attempts": db.Raw("attempts + 1")})
-		if err != nil || claimed == 0 {
-			rt.releaseWorker(job.ProjectID)
-			if err != nil {
-				return err
+	var busy []int64
+	for {
+		rt.mu.Lock()
+		free := jobWorkers - rt.runningJobs
+		for id, n := range rt.projectJobs {
+			if n >= jobsPerProject && !slices.Contains(busy, id) {
+				busy = append(busy, id)
 			}
-			continue
 		}
-		job.Status, job.StartedAt, job.Attempts = models.JobRunning, &now, job.Attempts+1
+		rt.mu.Unlock()
+		if free <= 0 {
+			return nil
+		}
+		q := model.Query[models.FunctionJob]().
+			WhereEq("status", models.JobPending).
+			WhereLe("run_at", now)
+		if len(busy) > 0 {
+			q = q.WhereNotIn("project_id", busy)
+		}
+		due, err := q.OrderBy("run_at").OrderBy("id").Limit(free).Get(ctx)
+		if err != nil {
+			return err
+		}
 
-		rt.jobsDone.Go(func() {
-			defer rt.releaseWorker(job.ProjectID)
-			rt.runJob(db.Concurrent(ctx), job)
-		})
+		// A project that reaches its share here leaves the rest of its jobs
+		// for later: look again without it, so the free workers go to the
+		// projects queued behind it.
+		full := false
+		for _, job := range due {
+			if !rt.reserveWorker(job.ProjectID) {
+				full = true
+				continue
+			}
+			claimed, err := model.Query[models.FunctionJob]().
+				WhereEq("id", job.ID).
+				WhereEq("status", models.JobPending).
+				WhereEq("attempts", job.Attempts).
+				Update(ctx, db.Values{"status": models.JobRunning, "started_at": now, "attempts": db.Raw("attempts + 1")})
+			if err != nil || claimed == 0 {
+				rt.releaseWorker(job.ProjectID)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			job.Status, job.StartedAt, job.Attempts = models.JobRunning, &now, job.Attempts+1
+
+			go func() {
+				defer rt.releaseWorker(job.ProjectID)
+				rt.runJob(db.Concurrent(ctx), job)
+			}()
+		}
+		if !full {
+			return nil
+		}
 	}
-	return nil
 }
 
 // reserveWorker takes one of the free workers for a job of project, unless
@@ -214,9 +228,23 @@ func (rt *Runtime) releaseWorker(project int64) {
 	}
 }
 
-// WaitJobs waits until the jobs RunJobs started have finished.
-func (rt *Runtime) WaitJobs() {
-	rt.jobsDone.Wait()
+// WaitJobs waits until the jobs RunJobs started have finished, or ctx
+// ends. The server calls it when it stops, so that a deploy lets running
+// jobs finish instead of using up one of their attempts.
+func (rt *Runtime) WaitJobs(ctx context.Context) error {
+	for {
+		rt.mu.Lock()
+		running := rt.runningJobs
+		rt.mu.Unlock()
+		if running == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 func (rt *Runtime) runJob(ctx context.Context, job models.FunctionJob) {
@@ -256,7 +284,7 @@ func (rt *Runtime) runJob(ctx context.Context, job models.FunctionJob) {
 		res.Err = fmt.Errorf("job #%d %s: %w", job.ID, outcome, res.Err)
 		rt.record(ctx, fn, trigger, res, statusOf(res.Err, http.StatusOK))
 	}
-	if _, err := model.Query[models.FunctionJob]().WhereEq("id", job.ID).Update(ctx, values); err != nil {
+	if _, err := attempt(job).Update(ctx, values); err != nil {
 		laravel.Report(ctx, err)
 		return
 	}
@@ -265,10 +293,20 @@ func (rt *Runtime) runJob(ctx context.Context, job models.FunctionJob) {
 	}
 }
 
+// attempt selects the job only while it is still in the attempt this
+// worker claimed: once the attempt is put back as stale and claimed again,
+// the newer attempt's outcome is the one that counts.
+func attempt(job models.FunctionJob) *model.Builder[models.FunctionJob] {
+	return model.Query[models.FunctionJob]().
+		WhereEq("id", job.ID).
+		WhereEq("status", models.JobRunning).
+		WhereEq("attempts", job.Attempts)
+}
+
 // finishJob removes a successful job. A schedule firing's row stays behind
 // as done for a while, so that no server (or a restart) queues it again.
 func finishJob(ctx context.Context, job models.FunctionJob) error {
-	q := model.Query[models.FunctionJob]().WhereEq("id", job.ID)
+	q := attempt(job)
 	if job.UniqueKey == nil {
 		_, err := q.Delete(ctx)
 		return err
@@ -330,18 +368,20 @@ func trimFailedJobs(ctx context.Context, projectID int64) {
 // RunSchedules queues a job for every enabled function whose schedule fires
 // in a minute that started since the last call, up to a few minutes back
 // (the first call only covers the current minute). Each firing is queued
-// once, however often this runs or however many servers run it.
+// once, however often this runs or however many servers run it. The minutes
+// count as done only once all of their firings are queued, so a call that
+// fails leaves them to the next one. A project with MaxPendingJobs pending
+// jobs skips its firings, like ctx.Queue refuses new jobs.
 func (rt *Runtime) RunSchedules(ctx context.Context) error {
 	now := date.Now(ctx).UTC().Truncate(time.Minute)
 	rt.mu.Lock()
-	from := rt.lastSchedule.Add(time.Minute)
-	if rt.lastSchedule.IsZero() || from.Before(now.Add(-scheduleCatch)) {
-		from = now.Add(-scheduleCatch + time.Minute)
-		if rt.lastSchedule.IsZero() {
-			from = now
-		}
+	if rt.lastSchedule.IsZero() {
+		rt.lastSchedule = now.Add(-time.Minute)
 	}
-	rt.lastSchedule = now
+	from := rt.lastSchedule.Add(time.Minute)
+	if earliest := now.Add(-scheduleCatch + time.Minute); from.Before(earliest) {
+		from = earliest
+	}
 	rt.mu.Unlock()
 	if from.After(now) {
 		return nil
@@ -356,7 +396,18 @@ func (rt *Runtime) RunSchedules(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	full := map[int64]bool{}
 	for _, fn := range fns {
+		if _, ok := full[fn.ProjectID]; !ok {
+			pending, err := model.Query[models.FunctionJob]().WhereEq("project_id", fn.ProjectID).WhereEq("status", models.JobPending).Count(ctx)
+			if err != nil {
+				return err
+			}
+			full[fn.ProjectID] = pending >= MaxPendingJobs
+		}
+		if full[fn.ProjectID] {
+			continue
+		}
 		for _, expr := range fn.Schedules.V {
 			s, err := ParseSchedule(expr)
 			if err != nil {
@@ -371,6 +422,12 @@ func (rt *Runtime) RunSchedules(ctx context.Context) error {
 			}
 		}
 	}
+
+	rt.mu.Lock()
+	if now.After(rt.lastSchedule) {
+		rt.lastSchedule = now
+	}
+	rt.mu.Unlock()
 	return nil
 }
 

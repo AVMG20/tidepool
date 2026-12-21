@@ -90,13 +90,15 @@ export function parseInput(kind: Kind, raw: string): unknown {
     const s = raw;
     switch (kind) {
         case 'integer': {
-            if (!/^-?\d+$/.test(s.trim())) throw new Error('Enter a whole number');
-            return Number(s.trim());
+            const t = s.trim();
+            if (!/^-?\d+$/.test(t)) throw new Error('Enter a whole number');
+            // Beyond 2^53 a JS number would round, so send the digits; SQLite stores them as an integer.
+            return Number.isSafeInteger(Number(t)) ? Number(t) : t;
         }
         case 'real':
         case 'numeric': {
             const n = Number(s.trim());
-            if (s.trim() === '' || Number.isNaN(n)) throw new Error('Enter a number');
+            if (s.trim() === '' || !Number.isFinite(n)) throw new Error('Enter a number');
             return n;
         }
         case 'boolean': {

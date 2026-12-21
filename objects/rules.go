@@ -66,6 +66,16 @@ func CanWrite(p *access.Principal, b models.Bucket, name string) bool {
 	return allows(p, models.ScopeDataWrite, b.WriteAccess, name)
 }
 
+// CanManageBuckets reports whether the caller may create, change or delete
+// buckets. A bucket's rules decide who reaches every file in it, so only the
+// service role may, never an anon key, whatever its scopes.
+func CanManageBuckets(p *access.Principal) bool {
+	return p != nil && p.Role() == models.RoleService && p.Can(models.ScopeDataWrite)
+}
+
+// ManageDenial explains why CanManageBuckets refused.
+const ManageDenial = "managing buckets needs the service role (a service key, an account token or the dashboard); an anon key can't, whatever its scopes"
+
 func allows(p *access.Principal, scope, rule, name string) bool {
 	if p == nil || !hasKey(p) || !p.Can(scope) {
 		return false
@@ -187,14 +197,16 @@ func applyAccess(b *models.Bucket, in BucketInput) error {
 }
 
 // checkUserLimits refuses an upload that would take a user past the
-// bucket's files or bytes per user. Replacing a file doesn't count as a new
-// one, and replacing one of the user's own only counts its change in size.
-func checkUserLimits(ctx context.Context, b models.Bucket, userID string, replacing bool, previous *models.StorageObject, size int64) error {
+// bucket's files or bytes per user. Replacing one of the user's own files
+// only counts its change in size; any other file becomes theirs, so it
+// counts in full.
+func checkUserLimits(ctx context.Context, b models.Bucket, userID string, previous *models.StorageObject, size int64) error {
 	owned := func() *db.Query {
 		return db.Table("storage_objects").WhereEq("bucket_id", b.ID).WhereEq("owner_id", userID)
 	}
+	own := previous != nil && previous.OwnerID != nil && *previous.OwnerID == userID
 
-	if limit := limitOr(b.MaxObjectsPerUser, DefaultMaxObjectsPerUser); limit > 0 && !replacing {
+	if limit := limitOr(b.MaxObjectsPerUser, DefaultMaxObjectsPerUser); limit > 0 && !own {
 		n, err := owned().Count(ctx)
 		if err != nil {
 			return err
@@ -209,7 +221,7 @@ func checkUserLimits(ctx context.Context, b models.Bucket, userID string, replac
 		if err != nil {
 			return err
 		}
-		if previous != nil && previous.OwnerID != nil && *previous.OwnerID == userID {
+		if own {
 			used -= previous.Size
 		}
 		if used+size > limit {

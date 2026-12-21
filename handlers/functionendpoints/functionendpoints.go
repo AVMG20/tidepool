@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"go.laravel.com/web"
 
@@ -15,6 +16,11 @@ import (
 	"app/functions/tidepool"
 	"app/services"
 )
+
+// blockedHeaders are the response headers a function may not send: they
+// would set or clear the cookies and storage of the dashboard's origin,
+// which function responses share.
+var blockedHeaders = []string{"Set-Cookie", "Clear-Site-Data"}
 
 // Handle answers every method by calling the function's Handle.
 func Handle(r *web.Request) *web.Response {
@@ -54,6 +60,9 @@ func Handle(r *web.Request) *web.Response {
 
 	res := web.Text(string(reply.Body)).WithStatus(reply.Status)
 	for k, v := range reply.Headers {
+		if slices.Contains(blockedHeaders, http.CanonicalHeaderKey(k)) {
+			continue
+		}
 		res = res.WithHeader(k, v)
 	}
 	// Functions are user code served from the dashboard's origin: a sandbox

@@ -22,6 +22,11 @@ func Index(r *web.Request) *web.Response {
 	if tables == nil {
 		tables = []tursodb.Table{}
 	}
+	if isClient(r) {
+		for i, t := range tables {
+			tables[i] = t.ForClients()
+		}
+	}
 
 	return web.JSON(tables)
 }
@@ -52,6 +57,9 @@ func Show(r *web.Request) *web.Response {
 	table, err := db.Table(r, r.PathValue("table"))
 	if err != nil {
 		return apierr.Response(err)
+	}
+	if isClient(r) {
+		return web.JSON(table.ForClients())
 	}
 
 	return web.JSON(table)
@@ -90,4 +98,10 @@ func Destroy(r *web.Request) *web.Response {
 	}
 
 	return web.NoContent()
+}
+
+// isClient reports an anon key, which sees tables without their hidden
+// columns, as the REST API shows them.
+func isClient(r *web.Request) bool {
+	return access.From(r).Actor("api").IsClient()
 }

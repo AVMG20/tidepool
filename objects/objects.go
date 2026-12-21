@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.laravel.com/db"
@@ -40,6 +41,7 @@ var (
 type Store struct {
 	root   string
 	images *imageCache
+	locks  pathLocks
 
 	// MaxUpload is the install's ceiling on a file's size, which no bucket
 	// may raise.
@@ -179,16 +181,19 @@ func (s *Store) Put(ctx context.Context, project *models.Project, b models.Bucke
 	if _, err := s.path(project.Ref, b.Name, up.Name); err != nil {
 		return Object{}, err
 	}
-	_, statErr := s.Stat(project.Ref, b.Name, up.Name)
-	replacing := statErr == nil
-	var prev *models.StorageObject
-	if o, err := model.Query[models.StorageObject]().WhereEq("bucket_id", b.ID).WhereEq("name", up.Name).First(ctx); err == nil {
-		prev = &o
-	}
 
+	// From the limit check until the record is written, uploads and deletes
+	// of the path take turns, so the record matches the file on disk.
+	var prev *models.StorageObject
+	unlock := func() {}
+	defer func() { unlock() }()
 	obj, err := s.write(project.Ref, b, up, func(incoming Object) error {
-		if up.Actor.Role != models.RoleService && up.Actor.UserID != "" {
-			if err := checkUserLimits(ctx, b, up.Actor.UserID, replacing, prev, incoming.Size); err != nil {
+		unlock = s.locks.lock(project.Ref, b.Name, up.Name)
+		if o, err := model.Query[models.StorageObject]().WhereEq("bucket_id", b.ID).WhereEq("name", up.Name).First(ctx); err == nil {
+			prev = &o
+		}
+		if isEndUser(up.Actor) {
+			if err := checkUserLimits(ctx, b, up.Actor.UserID, prev, incoming.Size); err != nil {
 				return err
 			}
 		}
@@ -256,10 +261,15 @@ func (s *Store) write(ref string, b models.Bucket, up Upload, check func(Object)
 	return s.Stat(ref, b.Name, up.Name)
 }
 
-// record keeps the stored file's size, and its uploader when it's new.
+// record keeps the stored file's size and its uploader: an end user who
+// replaces a file takes it over, so it counts toward their limits.
 func record(ctx context.Context, b models.Bucket, up Upload, prev *models.StorageObject, size int64) error {
 	if prev != nil {
-		_, err := model.Query[models.StorageObject]().WhereEq("id", prev.ID).Update(ctx, db.Values{"size": size})
+		values := db.Values{"size": size}
+		if isEndUser(up.Actor) {
+			values["owner_id"] = up.Actor.UserID
+		}
+		_, err := model.Query[models.StorageObject]().WhereEq("id", prev.ID).Update(ctx, values)
 		return err
 	}
 	o := models.StorageObject{BucketID: b.ID, Name: up.Name, Size: size}
@@ -294,6 +304,7 @@ func (s *Store) File(ref, bucket, name string) (string, Object, error) {
 
 // Remove deletes a stored file, its renders and its record.
 func (s *Store) Remove(ctx context.Context, project *models.Project, b models.Bucket, name string, actor tursodb.Actor) error {
+	defer s.locks.lock(project.Ref, b.Name, name)()
 	obj, err := s.Stat(project.Ref, b.Name, name)
 	if err != nil {
 		return err
@@ -489,4 +500,45 @@ func (s *Store) Size(ref string) int64 {
 		return nil
 	})
 	return total
+}
+
+func isEndUser(actor tursodb.Actor) bool {
+	return actor.Role != models.RoleService && actor.UserID != ""
+}
+
+// pathLocks serializes the writes to each object path.
+type pathLocks struct {
+	mu   sync.Mutex
+	held map[string]*pathLock
+}
+
+type pathLock struct {
+	sync.Mutex
+	users int
+}
+
+// lock waits for the path and returns the function that releases it.
+func (l *pathLocks) lock(ref, bucket, name string) (unlock func()) {
+	key := ref + "/" + bucket + "/" + name
+	l.mu.Lock()
+	if l.held == nil {
+		l.held = map[string]*pathLock{}
+	}
+	pl := l.held[key]
+	if pl == nil {
+		pl = &pathLock{}
+		l.held[key] = pl
+	}
+	pl.users++
+	l.mu.Unlock()
+
+	pl.Lock()
+	return func() {
+		pl.Unlock()
+		l.mu.Lock()
+		if pl.users--; pl.users == 0 {
+			delete(l.held, key)
+		}
+		l.mu.Unlock()
+	}
 }

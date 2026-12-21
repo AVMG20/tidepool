@@ -41,11 +41,20 @@ export function renderMarkdown(source: string): { html: string; toc: TocEntry[] 
             },
             link(this: { parser: { parseInline: (t: Tokens.Generic[]) => string } }, token: Tokens.Link) {
                 const text = this.parser.parseInline(token.tokens);
+                if (!safeHref(token.href)) return text;
                 const external = /^https?:\/\//.test(token.href);
                 return `<a href="${escapeHtml(token.href)}"${external ? ' target="_blank" rel="noreferrer"' : ''}>${text}</a>`;
+            },
+            // Sources can carry project data such as table names, so raw HTML is shown as text.
+            html(token: Tokens.HTML | Tokens.Tag) {
+                return escapeHtml(token.text);
             },
         },
     });
     const html = marked.parse(source, { async: false }) as string;
     return { html, toc };
+}
+
+function safeHref(href: string): boolean {
+    return /^(https?:|mailto:|[/#?.]|[^:]*$)/i.test(href.trim());
 }

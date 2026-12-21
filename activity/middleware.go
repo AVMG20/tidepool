@@ -50,9 +50,9 @@ func recordFailure(r *web.Request, res *web.Response, status int, took time.Dura
 	row := models.RequestLog{
 		ProjectID:  project.ID,
 		Method:     r.Method,
-		Path:       truncate(r.URL.Path, maxMessage),
+		Path:       Truncate(r.URL.Path, maxMessage),
 		Status:     int64(status),
-		Message:    truncate(messageOf(res), maxMessage),
+		Message:    Truncate(messageOf(res), maxMessage),
 		DurationMS: float64(took.Microseconds()) / 1000,
 		Surface:    surface,
 		Role:       roleOf(r, &project),
@@ -119,13 +119,14 @@ func roleOf(r *web.Request, project *models.Project) string {
 	return cmp.Or(tok.Role, models.RoleService)
 }
 
-func truncate(s string, n int) string {
+// Truncate cuts s to at most n bytes plus an ellipsis, at a rune boundary.
+// Invalid UTF-8 in what is kept becomes U+FFFD.
+func Truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	s = s[:n]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	for i := 0; i < utf8.UTFMax-1 && n > 0 && !utf8.RuneStart(s[n]); i++ {
+		n--
 	}
-	return s + "…"
+	return strings.ToValidUTF8(s[:n], "\uFFFD") + "…"
 }

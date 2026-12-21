@@ -30,10 +30,21 @@ var errMemory = errors.New("the server is low on memory")
 
 const guardPackage = "tidepoolguard"
 
-// guardSymbols checks allocation sizes for prepare's rewritten make calls.
+// guardSymbols checks allocation sizes for prepare's rewritten make and
+// Grow calls.
 var guardSymbols = interp.Exports{guardPackage + "/" + guardPackage: {
 	"Make": reflect.ValueOf(guardMake),
+	"Grow": reflect.ValueOf(guardGrow),
 }}
+
+// guardGrow returns n after checking that x.Grow(n), such as
+// strings.Builder's and bytes.Buffer's, stays under MaxAlloc.
+func guardGrow(n int) int {
+	if n > MaxAlloc {
+		panic(fmt.Sprintf("Grow(%d) is over the %d MiB limit per allocation", n, MaxAlloc>>20))
+	}
+	return n
+}
 
 // guardMake returns n after checking that make(T, n) stays under MaxAlloc.
 // typed is a nil value of T, which carries the element type.
@@ -154,8 +165,13 @@ func (c *clock) context() context.Context {
 // symbols returns the time functions bound to the clock. A sleep cut short
 // by the invocation's deadline panics, so no more of the function runs;
 // yaegi already stops loops and channel operations of a cancelled run.
+// AfterFunc is refused: its func would run after the call, on an
+// interpreter that another call may be using.
 func (c *clock) symbols() interp.Exports {
 	return interp.Exports{"time/time": {
+		"AfterFunc": reflect.ValueOf(func(time.Duration, func()) *time.Timer {
+			panic("time.AfterFunc is not allowed in functions: its func would run after the call ends; use ctx.Queue with a delay")
+		}),
 		"Sleep": reflect.ValueOf(func(d time.Duration) {
 			if d <= 0 {
 				return
@@ -173,14 +189,17 @@ func (c *clock) symbols() interp.Exports {
 }
 
 // guardSource rewrites every make(T, n...) in file into
-// make(T, tidepoolguard.Make((T)(nil), n)...) and returns the edits, plus an
-// error for array types longer than MaxAlloc elements.
+// make(T, tidepoolguard.Make((T)(nil), n)...) and every x.Grow(n) into
+// x.Grow(tidepoolguard.Grow(n)), and returns the edits, plus an error for
+// array types longer than MaxAlloc elements and for a Grow method used any
+// other way (as a value, which would skip the check).
 func guardSource(fset *token.FileSet, file *ast.File, source string) ([]edit, error) {
 	var edits []edit
 	var bad error
 	text := func(n ast.Node) string {
 		return source[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset]
 	}
+	guarded := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.ArrayType:
@@ -190,7 +209,18 @@ func guardSource(fset *token.FileSet, file *ast.File, source string) ([]edit, er
 			if v, ok := constInt(n.Len); ok && v > MaxAlloc {
 				bad = fmt.Errorf("%s: arrays may hold at most %d elements", fset.Position(n.Pos()), MaxAlloc)
 			}
+		case *ast.SelectorExpr:
+			if n.Sel.Name == "Grow" && !guarded[n] {
+				bad = fmt.Errorf("%s: call Grow directly, as x.Grow(n)", fset.Position(n.Sel.Pos()))
+			}
 		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Grow" && len(n.Args) == 1 {
+				guarded[sel] = true
+				edits = append(edits,
+					edit{at: fset.Position(n.Args[0].Pos()).Offset, text: guardPackage + ".Grow("},
+					edit{at: fset.Position(n.Args[0].End()).Offset, text: ")"})
+				break
+			}
 			id, ok := n.Fun.(*ast.Ident)
 			if !ok || id.Name != "make" || len(n.Args) < 2 {
 				break

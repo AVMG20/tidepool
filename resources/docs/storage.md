@@ -51,7 +51,7 @@ Every bucket comes with limits that keep a single user or script from filling yo
 | `max_objects_per_user` | 1,000 files per user | end users |
 | `max_bytes_per_user` | no limit | end users |
 
-Deletes are limited at the same rates as uploads, counted separately. Replacing a file doesn't count as a new file, and replacing your own only counts its change in size. Send `null` to restore a default and `0` to remove a limit; set them in the bucket's **Limits** section on the dashboard, with `PATCH /buckets/<name>`, or over MCP:
+Deletes are limited at the same rates as uploads, counted separately. Replacing one of your own files only counts its change in size. Replacing someone else's file (possible in `authenticated` buckets) makes it yours, so it counts toward your limits and no longer toward theirs. Send `null` to restore a default and `0` to remove a limit; set them in the bucket's **Limits** section on the dashboard, with `PATCH /buckets/<name>`, or over MCP:
 
 ```bash
 curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/buckets/avatars \
@@ -140,7 +140,7 @@ data.publicUrl // https://…/storage/v1/<ref>/object/avatars/users/42.png
 
 ## Listing files
 
-Listing goes through the management API, so it needs a service key. It returns up to 1000 files.
+Listing goes through the management API. A service key lists any bucket and the anon key only `public` buckets, so don't rely on hard-to-guess names to hide files in a public bucket; end users' JWTs can't list. It returns up to 1000 files, each with its name, size, content type, ETag and last update.
 
 ```ts
 const { data: files } = await tp.storage.from('avatars').list('users/')

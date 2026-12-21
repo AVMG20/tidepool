@@ -82,7 +82,9 @@ export function download(filename: string, content: string, type = 'text/plain')
 export function toCSV(columns: string[], rows: unknown[][]): string {
     const esc = (v: unknown) => {
         if (v === null || v === undefined) return '';
-        const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+        let s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+        // Text that a spreadsheet would run as a formula is kept as text.
+        if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
         return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     return [columns.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');

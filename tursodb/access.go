@@ -226,6 +226,29 @@ func (t *Table) HiddenColumns() []string {
 	return out
 }
 
+// ForClients is the table as clients see it: without its hidden columns,
+// the indexes that name them, or the CREATE statement that lists them.
+func (t Table) ForClients() Table {
+	hidden := t.HiddenColumns()
+	if len(hidden) == 0 {
+		return t
+	}
+	cols := make([]Column, 0, len(t.Columns))
+	for _, c := range t.Columns {
+		if !c.Hidden {
+			cols = append(cols, c)
+		}
+	}
+	indexes := make([]Index, 0, len(t.Indexes))
+	for _, ix := range t.Indexes {
+		if !slices.ContainsFunc(ix.Columns, func(c string) bool { return slices.Contains(hidden, c) }) {
+			indexes = append(indexes, ix)
+		}
+	}
+	t.Columns, t.Indexes, t.SQL = cols, indexes, ""
+	return t
+}
+
 // visible checks that a column exists for the actor: clients can't select,
 // filter or order on hidden columns, which look to them as if they don't
 // exist.

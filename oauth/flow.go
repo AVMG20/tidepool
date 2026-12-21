@@ -41,7 +41,8 @@ type state struct {
 	Challenge  string `json:"h"`
 	Expires    int64  `json:"e"`
 	// Link is the signed-in end user who connects the provider to their
-	// account, rather than signing in with it.
+	// account, rather than signing in with it. The connection happens when
+	// the app exchanges the code with its verifier (endusers.IssueLinkCode).
 	Link string `json:"l,omitempty"`
 }
 
@@ -187,11 +188,14 @@ func Callback(ctx context.Context, query url.Values, userAgent string) (string, 
 	identity := endusers.Identity{
 		Provider: c.IdentityProvider(), ProviderUserID: p.ID, Email: p.Email, EmailVerified: p.EmailVerified, TrustEmail: c.TrustEmail, Data: p.data(),
 	}
-	var user endusers.User
+	var authCode string
 	if s.Link != "" {
-		user, err = endusers.LinkIdentity(ctx, db, s.Link, identity)
+		authCode, err = endusers.IssueLinkCode(ctx, db, s.Link, s.Challenge, identity)
 	} else {
-		user, err = endusers.SignInWithIdentity(ctx, db, identity)
+		var user endusers.User
+		if user, err = endusers.SignInWithIdentity(ctx, db, identity); err == nil {
+			authCode, err = endusers.IssueAuthCode(ctx, db, user.ID, s.Challenge)
+		}
 	}
 	switch {
 	case errors.Is(err, endusers.ErrEmailNotVerified):
@@ -208,10 +212,6 @@ func Callback(ctx context.Context, query url.Values, userAgent string) (string, 
 	if rejected, ok := tursodb.IsRejected(err); ok {
 		return fail("access_denied", rejected.Message) // a hook on users refused the sign-up
 	}
-	if err != nil {
-		return fail("server_error", "could not sign you in")
-	}
-	authCode, err := endusers.IssueAuthCode(ctx, db, user.ID, s.Challenge)
 	if err != nil {
 		return fail("server_error", "could not sign you in")
 	}

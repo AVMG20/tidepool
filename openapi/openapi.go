@@ -63,7 +63,7 @@ func Document(ctx context.Context, project *models.Project) (map[string]any, err
 	}
 
 	for _, t := range tables {
-		t = clientView(t)
+		t = t.ForClients()
 		schemas[schemaName(t.Name)] = rowSchema(t, false)
 		if t.Type == "table" {
 			schemas[schemaName(t.Name)+"Insert"] = rowSchema(t, true)
@@ -212,18 +212,6 @@ func filterParams(t tursodb.Table) []any {
 		out = append(out, query(c.Name, "Filter on "+c.Name+": `op.value` with op eq, neq, gt, gte, lt, lte, like, ilike, is (null/true/false) or in (`in.(a,b)`); prefix `not.` to negate.", object{"type": "string"}))
 	}
 	return out
-}
-
-// clientView is the table as clients see it: without its hidden columns.
-func clientView(t tursodb.Table) tursodb.Table {
-	cols := make([]tursodb.Column, 0, len(t.Columns))
-	for _, c := range t.Columns {
-		if !c.Hidden {
-			cols = append(cols, c)
-		}
-	}
-	t.Columns = cols
-	return t
 }
 
 func rowSchema(t tursodb.Table, insert bool) object {

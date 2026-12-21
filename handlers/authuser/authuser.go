@@ -62,6 +62,11 @@ func Update(r *web.Request) *web.Response {
 		return apierr.Response(err)
 	}
 
+	if in.Password != "" {
+		if err := endusers.CheckPasswordChange(r, db, p.EndUser.ID, in.CurrentPassword, in.Password); err != nil {
+			return apierr.Response(err)
+		}
+	}
 	user, err := endusers.UpdateProfile(r, db, p.EndUser.ID, in.Data, p.Actor("auth"))
 	if err != nil {
 		return apierr.Response(err)

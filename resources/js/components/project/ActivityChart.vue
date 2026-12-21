@@ -46,11 +46,16 @@ const loading = ref(false);
 const plot = ref<HTMLElement | null>(null);
 const { width } = useElementSize(plot);
 
+// Only the latest request may set the stats, so a slow one for an older
+// range or filter can't overwrite them.
+let latest = 0;
 async function refresh() {
+    const seq = ++latest;
     loading.value = true;
     const res = await api.get<Stats>('/logs/stats', {
         query: { range: range.value, source: props.source, level: props.level },
     });
+    if (seq !== latest) return;
     loading.value = false;
     if (!res.error) stats.value = res.data;
 }

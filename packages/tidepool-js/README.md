@@ -353,7 +353,7 @@ const { data: thumb } = await avatars.download(`${user.id}/avatar.png`, { transf
 // delete
 await avatars.remove([`${user.id}/avatar.png`])
 
-// list (service key: uses the management API)
+// list (management API: a service key lists any bucket, the anon key only public ones)
 const { data: files } = await avatars.list(`${user.id}/`)
 ```
 

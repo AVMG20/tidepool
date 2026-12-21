@@ -266,6 +266,9 @@ var platformTools = []tool{
 		required:    []string{"name"},
 		scope:       models.ScopeDataWrite,
 		run: func(c *call) (any, error) {
+			if !objects.CanManageBuckets(c.principal) {
+				return nil, errors.New(objects.ManageDenial)
+			}
 			var in objects.BucketInput
 			if err := c.decode(&in); err != nil {
 				return nil, err
@@ -280,6 +283,9 @@ var platformTools = []tool{
 		required:    []string{"name"},
 		scope:       models.ScopeDataWrite,
 		run: func(c *call) (any, error) {
+			if !objects.CanManageBuckets(c.principal) {
+				return nil, errors.New(objects.ManageDenial)
+			}
 			var in objects.BucketInput
 			if err := c.decode(&in); err != nil {
 				return nil, err
@@ -294,6 +300,9 @@ var platformTools = []tool{
 		required:    []string{"name"},
 		scope:       models.ScopeDataWrite,
 		run: func(c *call) (any, error) {
+			if !objects.CanManageBuckets(c.principal) {
+				return nil, errors.New(objects.ManageDenial)
+			}
 			name, err := c.str("name")
 			if err != nil {
 				return nil, err

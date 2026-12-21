@@ -262,7 +262,7 @@ const { data: thumb } = await avatars.download('users/42.png', { transform: { wi
 await avatars.remove(['users/42.png'])
 ```
 
-`list(prefix)` and the bucket methods (`listBuckets`, `createBucket`, `updateBucket`, `deleteBucket`) use the management API and need a service key.
+`list(prefix)` and the bucket methods (`listBuckets`, `createBucket`, `updateBucket`, `deleteBucket`) use the management API. A service key can call them all; the anon key can only call `listBuckets` and `list` the files of `public` buckets.
 
 ## Public and resized URLs
 

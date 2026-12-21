@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Context is the first argument of Handle, Hook and Job.
@@ -27,6 +28,8 @@ type Context struct {
 	key   []byte
 	mu    sync.Mutex
 	logs  []string
+	// logged counts the bytes of logs, against maxLogBytes.
+	logged int
 }
 
 // QueueFunc queues a job for function's Job, run after delay. The runtime
@@ -101,13 +104,31 @@ func (c *Context) Env(name string) string {
 	return c.env[name]
 }
 
-// Log records a line in the function's logs.
+// Log records a line in the function's logs. A run keeps its first
+// maxLogLines lines and maxLogBytes, each line cut at maxLogLine bytes.
 func (c *Context) Log(args ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.logs) < maxLogLines {
-		c.logs = append(c.logs, strings.TrimSuffix(fmt.Sprintln(args...), "\n"))
+	if len(c.logs) >= maxLogLines || c.logged >= maxLogBytes {
+		return
 	}
+	line := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	line = cut(line, min(maxLogLine, maxLogBytes-c.logged))
+	c.logs = append(c.logs, line)
+	c.logged += len(line)
+}
+
+// cut shortens s to at most n bytes, at a rune boundary, marking the cut
+// with an ellipsis.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	n = max(n-len("…"), 0)
+	for i := 0; i < utf8.UTFMax-1 && n > 0 && !utf8.RuneStart(s[n]); i++ {
+		n--
+	}
+	return strings.ToValidUTF8(s[:n], "\uFFFD") + "…"
 }
 
 // Logf records a formatted line in the function's logs.
@@ -122,7 +143,11 @@ func (c *Context) Logs() []string {
 	return append([]string(nil), c.logs...)
 }
 
-const maxLogLines = 100
+const (
+	maxLogLines = 100
+	maxLogLine  = 2 << 10
+	maxLogBytes = 16 << 10
+)
 
 // Request is an HTTP request to /functions/v1/{ref}/{slug}. Path is the part
 // after the slug ("/" when empty).

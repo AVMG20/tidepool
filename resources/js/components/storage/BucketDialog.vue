@@ -77,6 +77,8 @@ const limits = reactive<Record<LimitKey, string | number>>({
     max_objects_per_user: '',
     max_bytes_per_user: '',
 });
+// The limits as the dialog opened, so untouched ones aren't resent rounded to 0.01 MB.
+const initialLimits: Partial<Record<LimitKey, string>> = {};
 const limitsOpen = ref(false);
 const error = ref<string | null>(null);
 const busy = ref(false);
@@ -96,6 +98,7 @@ watch(open, (o) => {
     for (const f of limitFields) {
         const v = b?.[f.key];
         limits[f.key] = v === null || v === undefined ? '' : String(f.unit === 'MB' ? +(v / MB).toFixed(2) : v);
+        initialLimits[f.key] = limitText(f.key);
     }
     limitsOpen.value = customLimits.value > 0;
     error.value = null;
@@ -103,6 +106,7 @@ watch(open, (o) => {
 
 function limitValue(f: (typeof limitFields)[number]): number | null | undefined {
     const raw = limitText(f.key);
+    if (editing.value && raw === initialLimits[f.key]) return undefined;
     if (raw === '') return editing.value ? null : undefined;
     const n = Number(raw);
     if (!Number.isFinite(n) || n < 0) throw new Error(`${f.label} must be a number of at least 0 (0 for no limit).`);

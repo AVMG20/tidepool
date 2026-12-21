@@ -240,10 +240,10 @@ func Delete(ctx context.Context, db *tursodb.DB, id string) error {
 	return err
 }
 
-// ChangePassword sets a new password and ends all of the user's sessions.
-// It checks the current password, unless the user has none yet (they sign
-// in with OAuth only) and is setting their first.
-func ChangePassword(ctx context.Context, db *tursodb.DB, id, current, password string) error {
+// CheckPasswordChange returns the error ChangePassword would refuse the
+// change with, so a request that also changes the profile fails before
+// writing anything.
+func CheckPasswordChange(ctx context.Context, db *tursodb.DB, id, current, password string) error {
 	if err := ensureTable(ctx, db); err != nil {
 		return err
 	}
@@ -256,6 +256,16 @@ func ChangePassword(ctx context.Context, db *tursodb.DB, id, current, password s
 	}
 	if hashed != "" && !hash.Check(current, hashed) {
 		return fmt.Errorf("%w: the current password is wrong", ErrCredentials)
+	}
+	return nil
+}
+
+// ChangePassword sets a new password and ends all of the user's sessions.
+// It checks the current password, unless the user has none yet (they sign
+// in with OAuth only) and is setting their first.
+func ChangePassword(ctx context.Context, db *tursodb.DB, id, current, password string) error {
+	if err := CheckPasswordChange(ctx, db, id, current, password); err != nil {
+		return err
 	}
 	hashed, err := hash.Make(ctx, password)
 	if err != nil {

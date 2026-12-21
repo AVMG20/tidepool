@@ -1,14 +1,17 @@
 package feature_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 
 	"app/functions"
+	"app/models"
 	"app/services"
 	"app/tursodb"
 )
@@ -269,4 +272,136 @@ func TestFunctionsCannotHangOnLoad(t *testing.T) {
 		"slug":   "spin",
 		"source": "package main\n\nimport \"tidepool\"\n\nvar n = func() int { for {} }()\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) { return n, nil }",
 	}).AssertCreated().AssertJSONPathWhere("build_error", func(msg string) bool { return strings.Contains(msg, "took longer") })
+}
+
+const rememberSource = `package main
+
+import "tidepool"
+
+var last string
+
+func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
+	if v := req.Query["set"]; v != "" {
+		last = v
+	}
+	return last, nil
+}
+`
+
+func TestProjectsWithTheSameSourceDoNotShareState(t *testing.T) {
+	client := platform(t)
+	a, b := newProject(t, client), newProject(t, client)
+	for _, f := range []fixture{a, b} {
+		client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/functions", map[string]any{"slug": "remember", "public": true, "source": rememberSource}).
+			AssertCreated().AssertJSONPath("build_error", nil)
+	}
+
+	client.Get("/functions/v1/" + a.project.Ref + "/remember?set=secret").AssertOK().AssertSee("secret")
+	client.Get("/functions/v1/" + a.project.Ref + "/remember").AssertOK().AssertSee("secret")
+	if body := client.Get("/functions/v1/" + b.project.Ref + "/remember").AssertOK().Body; body != "" {
+		t.Fatalf("another project's package variables leaked: %q", body)
+	}
+}
+
+func TestFunctionsCannotSetTheDashboardsCookies(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/functions", map[string]any{"slug": "cookie", "public": true, "source": `package main
+
+import "tidepool"
+
+func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
+	return &tidepool.Response{Status: 200, Headers: map[string]string{"set-cookie": "session=attacker", "Clear-Site-Data": "\"cookies\"", "X-Kept": "yes"}, Body: "ok"}, nil
+}
+`}).AssertCreated().AssertJSONPath("build_error", nil)
+
+	client.Get("/functions/v1/"+f.project.Ref+"/cookie").AssertOK().
+		AssertHeader("X-Kept", "yes").AssertHeaderMissing("Set-Cookie").AssertHeaderMissing("Clear-Site-Data")
+}
+
+func TestFunctionLogsAreCapped(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/functions", map[string]any{"slug": "noisy", "public": true, "source": `package main
+
+import (
+	"errors"
+	"strings"
+
+	"tidepool"
+)
+
+func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
+	for i := 0; i < 100; i++ {
+		ctx.Log(strings.Repeat("x", 1<<20))
+	}
+	return nil, errors.New(strings.Repeat("e", 1<<20))
+}
+`}).AssertCreated().AssertJSONPath("build_error", nil)
+
+	client.Get("/functions/v1/" + f.project.Ref + "/noisy").AssertInternalServerError()
+	logs, err := model.Query[models.FunctionLog]().WhereEq("project_id", f.project.ID).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, l := range logs {
+		if len(l.Message) > 4<<10+len("…") {
+			t.Fatalf("a %s row of %d bytes was stored", l.Level, len(l.Message))
+		}
+		if l.Level == "log" {
+			total += len(l.Message)
+		}
+	}
+	if total == 0 || total > 16<<10+len("…") {
+		t.Fatalf("want the run's lines capped at 16 KiB, got %d bytes in %d rows", total, len(logs))
+	}
+}
+
+func TestFunctionLogsKeepTheNewestRuns(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	fn, err := services.From(ctx).Functions.Create(ctx, &f.project, functions.Input{Slug: new("chatty"), Public: new(true), Source: new(`package main
+
+import "tidepool"
+
+func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
+	ctx.Log("one")
+	ctx.Log("two")
+	return "ok", nil
+}
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rows []models.FunctionLog
+	for range 600 {
+		for _, level := range []string{"log", "log", "info"} {
+			rows = append(rows, models.FunctionLog{ProjectID: f.project.ID, FunctionID: fn.ID, Trigger: "http", Level: level, Message: "old"})
+		}
+	}
+	for chunk := range slices.Chunk(rows, 300) {
+		if err := model.CreateMany(ctx, chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runs := func() int {
+		n, err := model.Query[models.FunctionLog]().WhereEq("function_id", fn.ID).WhereIn("level", []string{"info", "error"}).Count(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Logs are trimmed after one call in twenty, at random.
+	for i := 0; runs() > 500 && i < 400; i++ {
+		client.Get("/functions/v1/" + f.project.Ref + "/chatty").AssertOK()
+	}
+	if n := runs(); n != 500 {
+		t.Fatalf("want the newest 500 runs kept, got %d", n)
+	}
+	client.AssertDatabaseHas("function_logs", db.Values{"function_id": fn.ID, "level": "log", "message": "two"})
 }

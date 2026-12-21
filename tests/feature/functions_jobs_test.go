@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -72,7 +73,9 @@ func runJobs(t *testing.T, client *laraveltest.Client) {
 	if err := rt.RunJobs(client.Context()); err != nil {
 		t.Fatal(err)
 	}
-	rt.WaitJobs()
+	if err := rt.WaitJobs(client.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func jobsOf(t *testing.T, client *laraveltest.Client, f fixture) []functions.JobView {
@@ -477,12 +480,220 @@ func TestOneProjectHoldsAtMostHalfTheWorkers(t *testing.T) {
 	if err := rt.RunJobs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rt.WaitJobs()
+	if err := rt.WaitJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if got := auditActions(t, client, pdb); len(got) != 4 {
 		t.Fatalf("want 4 of the 5 jobs started at once, got %v", got)
 	}
 	runJobs(t, client)
 	if got := auditActions(t, client, pdb); len(got) != 5 {
 		t.Fatalf("the last job runs next, got %v", got)
+	}
+}
+
+func TestJobDelaysAreCappedAtAYear(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	rt := services.From(ctx).Functions
+
+	fn, err := rt.Create(ctx, &f.project, functions.Input{Slug: new("worker"), Source: new(cronJob)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1e10 seconds overflows time.Duration, which would make the job due now.
+	if _, err := rt.Enqueue(ctx, &f.project, fn, functions.QueueInput{DelaySeconds: 10_000_000_000}); err == nil || !strings.Contains(err.Error(), "a year") {
+		t.Fatalf("want the delay refused, got %v", err)
+	}
+	if jobs := jobsOf(t, client, f); len(jobs) != 0 {
+		t.Fatalf("nothing is queued, got %+v", jobs)
+	}
+}
+
+func TestOneProjectsBacklogDoesNotHoldBackOthers(t *testing.T) {
+	client := platform(t)
+	busy, quiet := newProject(t, client), newProject(t, client)
+	ctx := client.Context()
+	busyDB, quietDB := blogTables(t, client, busy), blogTables(t, client, quiet)
+	rt := services.From(ctx).Functions
+	client.Freeze()
+
+	busyFn, err := rt.Create(ctx, &busy.project, functions.Input{Slug: new("worker"), Source: new(cronJob)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quietFn, err := rt.Create(ctx, &quiet.project, functions.Input{Slug: new("worker"), Source: new(cronJob)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if _, err := rt.Enqueue(ctx, &busy.project, busyFn, functions.QueueInput{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.Travel(time.Second)
+	if _, err := rt.Enqueue(ctx, &quiet.project, quietFn, functions.QueueInput{}); err != nil {
+		t.Fatal(err)
+	}
+
+	runJobs(t, client)
+	if got := auditActions(t, client, busyDB); len(got) != 4 {
+		t.Fatalf("want the busy project at its share of 4 workers, got %v", got)
+	}
+	if got := auditActions(t, client, quietDB); len(got) != 1 {
+		t.Fatalf("the other project's job should run on a free worker, got %v", got)
+	}
+}
+
+const slowFirstAttempt = `package main
+
+import (
+	"errors"
+	"time"
+
+	"tidepool"
+)
+
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	if job.Attempt == 1 {
+		time.Sleep(300 * time.Millisecond)
+		return errors.New("slow failure")
+	}
+	time.Sleep(time.Second)
+	return nil
+}
+`
+
+func TestAStaleAttemptDoesNotOverwriteTheNextOne(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	rt := services.From(ctx).Functions
+	client.Freeze()
+
+	fn, err := rt.Create(ctx, &f.project, functions.Input{Slug: new("worker"), Source: new(slowFirstAttempt)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Enqueue(ctx, &f.project, fn, functions.QueueInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.RunJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The first attempt looks stale, so the second starts while it still runs.
+	client.Travel(functions.JobTimeout + time.Minute + time.Second)
+	if err := rt.RunJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if jobs := jobsOf(t, client, f); len(jobs) != 1 || jobs[0].Status != models.JobRunning || jobs[0].Attempts != 2 {
+		t.Fatalf("the first attempt's failure must leave the second running, got %+v", jobs)
+	}
+	if err := rt.WaitJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := jobsOf(t, client, f); len(jobs) != 0 {
+		t.Fatalf("the second attempt succeeded, got %+v", jobs)
+	}
+}
+
+func TestShutdownWaitsForRunningJobs(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	pdb := blogTables(t, client, f)
+	rt := services.From(ctx).Functions
+
+	fn, err := rt.Create(ctx, &f.project, functions.Input{Slug: new("worker"), Source: new(`package main
+
+import (
+	"time"
+
+	"tidepool"
+)
+
+func Job(ctx *tidepool.Context, job *tidepool.Job) error {
+	time.Sleep(200 * time.Millisecond)
+	_, err := ctx.DB.Insert("audit", map[string]any{"action": "done"})
+	return err
+}
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Enqueue(ctx, &f.project, fn, functions.QueueInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.RunJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Tick("functions:drain-jobs"); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditActions(t, client, pdb); len(got) != 1 {
+		t.Fatalf("the running job should finish before the server stops, got %v", got)
+	}
+	if jobs := jobsOf(t, client, f); len(jobs) != 0 {
+		t.Fatalf("the finished job is removed, got %+v", jobs)
+	}
+}
+
+func TestAFailedScheduleRunIsRetried(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	rt := services.From(ctx).Functions
+	client.TravelTo(time.Date(2026, 12, 21, 10, 0, 20, 0, time.UTC)).Freeze()
+
+	if _, err := rt.Create(ctx, &f.project, functions.Input{Slug: new("tick"), Schedules: &[]string{"* * * * *"}, Source: new(cronJob)}); err != nil {
+		t.Fatal(err)
+	}
+	failing, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := rt.RunSchedules(failing); err == nil {
+		t.Fatal("want the run to fail")
+	}
+	client.Travel(time.Minute)
+	if err := rt.RunSchedules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := jobsOf(t, client, f); len(jobs) != 2 {
+		t.Fatalf("want the 10:00 firing queued late plus 10:01, got %+v", jobs)
+	}
+}
+
+func TestCronFiringsRespectThePendingJobLimit(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ctx := client.Context()
+	rt := services.From(ctx).Functions
+	client.TravelTo(time.Date(2026, 12, 21, 10, 0, 20, 0, time.UTC)).Freeze()
+
+	fn, err := rt.Create(ctx, &f.project, functions.Input{Slug: new("tick"), Schedules: &[]string{"* * * * *"}, Source: new(cronJob)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]db.Values, 0, 500)
+	for i := range functions.MaxPendingJobs {
+		rows = append(rows, db.Values{
+			"project_id": f.project.ID, "function_id": fn.ID, "payload": "null", "status": models.JobPending,
+			"attempts": 0, "max_attempts": 3, "run_at": client.Now().Add(time.Hour), "created_at": client.Now(), "updated_at": client.Now(),
+		})
+		if len(rows) == cap(rows) || i == functions.MaxPendingJobs-1 {
+			if err := db.Table("function_jobs").Insert(ctx, rows...); err != nil {
+				t.Fatal(err)
+			}
+			rows = rows[:0]
+		}
+	}
+
+	if err := rt.RunSchedules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	n, err := model.Query[models.FunctionJob]().WhereEq("project_id", f.project.ID).WhereNotNull("unique_key").Count(ctx)
+	if err != nil || n != 0 {
+		t.Fatalf("a project at its pending limit queues no firings, got %d %v", n, err)
 	}
 }

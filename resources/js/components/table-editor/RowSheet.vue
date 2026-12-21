@@ -114,7 +114,7 @@ function submit() {
 
 const rowJson = computed(() => JSON.stringify(props.row ?? {}, null, 2));
 const restFilter = computed(() =>
-    props.row ? pk.value.map((k) => `${k}=eq.${String(props.row?.[k])}`).join('&') : '',
+    props.row ? pk.value.map((k) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(String(props.row?.[k]))}`).join('&') : '',
 );
 </script>
 
@@ -153,7 +153,7 @@ const restFilter = computed(() =>
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                @click="copy(`${page.props.project.api_url}/rest/v1/${page.props.project.ref}/${table.name}?${restFilter}`, 'REST URL copied')"
+                                @click="copy(`${page.props.project.api_url}/rest/v1/${page.props.project.ref}/${encodeURIComponent(table.name)}?${restFilter}`, 'REST URL copied')"
                             >
                                 <Link2 /> REST URL
                             </Button>

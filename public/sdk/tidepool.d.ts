@@ -272,6 +272,7 @@ export declare class AuthClient {
     private readonly storageKey;
     private readonly shared;
     private refreshing;
+    private readonly exchanges;
     private timer;
     private failures;
     private retryAt;
@@ -355,6 +356,7 @@ export declare class AuthClient {
         user: User;
         session: Session;
     }>>;
+    private exchange;
     private get verifierKey();
     /**
      * Fetch the signed-in user from the server (validates the access token).
@@ -539,7 +541,7 @@ export declare class BucketClient {
     }): Promise<Result<Blob>>;
     /** Delete files. Resolves to the paths that were removed. */
     remove(paths: string[]): Promise<Result<string[]>>;
-    /** List objects under a prefix. Uses the management API, so it needs a service key. */
+    /** List objects under a prefix. Uses the management API: a service key lists any bucket, the anon key only public ones. */
     list(prefix?: string): Promise<Result<StorageObject[]>>;
     /**
      * The public URL of an object in a public bucket. With `transform`, the

@@ -33,6 +33,17 @@ var ticks = []laravel.Tick{
 		},
 	},
 	{
+		// Lets the jobs in progress record their outcome before the
+		// process exits; the shutdown run is the one that matters.
+		Name:          "functions:drain-jobs",
+		Every:         24 * time.Hour,
+		RunOnShutdown: true,
+		When:          serverOnly,
+		Run: func(ctx context.Context) error {
+			return services.From(ctx).Functions.WaitJobs(ctx)
+		},
+	},
+	{
 		// Queues a job for each schedule firing; the jobs tick runs them.
 		Name:        "functions:schedules",
 		Every:       5 * time.Second,

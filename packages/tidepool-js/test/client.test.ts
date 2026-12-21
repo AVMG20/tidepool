@@ -303,6 +303,14 @@ describe('auth', () => {
         expect((await again.auth.getSession()).data.session?.user.id).toBe('u1');
     });
 
+    it('getUser reads a users table column named user as a column', async () => {
+        const { tp } = client(json(tokenResponse('r1')), json({ ...user, user: 'alice' }));
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        const { data } = await tp.auth.getUser();
+        expect(data?.user).toMatchObject({ id: 'u1', user: 'alice' });
+        expect((await tp.auth.getSession()).data.session?.user.id).toBe('u1');
+    });
+
     it('getUser without a session is an error', async () => {
         const { tp } = client();
         const res = await tp.auth.getUser();
@@ -570,6 +578,15 @@ describe('storage', () => {
         expect(error).toMatchObject({ status: 429, code: 'too_many_requests', retry_after: 7 });
     });
 
+    it('refuses paths with dot segments, which would leave the storage route', async () => {
+        const { tp, calls } = client();
+        const bucket = tp.storage.from('avatars');
+        const removed = await bucket.remove(['../../../../../api/v1/projects/x/buckets/prod']);
+        expect(removed.error?.code).toBe('invalid_path');
+        expect((await bucket.upload('a/./b.png', 'x')).error?.code).toBe('invalid_path');
+        expect(calls).toHaveLength(0);
+    });
+
     it('removes each path', async () => {
         const { tp, calls } = client(new Response(null, { status: 204 }), json({ error: { code: 'not_found', message: 'gone' } }, 404));
         const { data } = await tp.storage.from('avatars').remove(['a.png', 'b.png']);
@@ -594,6 +611,13 @@ describe('functions', () => {
         const { data } = await tp.functions.invoke('orders/42', { method: 'GET', query: { full: '1' } });
         expect(data).toBe('ok');
         expect(calls[0]!.url).toBe(`${URL_}/functions/v1/${REF}/orders/42?full=1`);
+    });
+
+    it('refuses slugs with dot segments, which would leave the functions route', async () => {
+        const { tp, calls } = client();
+        const { error } = await tp.functions.invoke(`../../../api/v1/projects/${REF}/sql`, { body: { query: 'DROP TABLE x' } });
+        expect(error?.code).toBe('invalid_path');
+        expect(calls).toHaveLength(0);
     });
 
     it('returns rejections as errors', async () => {
@@ -788,6 +812,20 @@ describe('realtime', () => {
         expect(second.url).toContain(`apikey=${encodeURIComponent(fresh.access_token)}`);
     });
 
+    it('keeps one heartbeat across auth changes and stops it when all channels go', () => {
+        const tp = rt();
+        tp.channel('c').on('change', { table: 't' }, () => {}).subscribe();
+        FakeSocket.instances[0]!.open();
+        const timers = vi.getTimerCount();
+        tp.realtime.setAuth();
+        FakeSocket.instances[1]!.open();
+        tp.realtime.setAuth();
+        FakeSocket.instances[2]!.open();
+        expect(vi.getTimerCount()).toBe(timers);
+        tp.removeAllChannels();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('closes the socket when the last channel is removed', () => {
         const tp = rt();
         const ch = tp.channel('c').on('change', { table: 't' }, () => {}).subscribe();
@@ -830,6 +868,19 @@ describe('OAuth sign-in', () => {
 
         const again = await tp.auth.exchangeCodeForSession('one-time');
         expect(again.error?.code).toBe('no_verifier');
+    });
+
+    it('exchanges a code once when the callback runs twice at the same time', async () => {
+        const { storage } = memoryStorage();
+        const m = mockFetch(json(tokenResponse('r1')), json({ error: { code: 'invalid_grant', message: 'used' } }, 400));
+        const tp = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { storage } });
+        await tp.auth.signInWithOAuth({ provider: 'github', options: { skipBrowserRedirect: true } });
+
+        const [first, second] = await Promise.all([tp.auth.exchangeCodeForSession('one-time'), tp.auth.exchangeCodeForSession('one-time')]);
+        expect(first.error).toBeNull();
+        expect(second.error).toBeNull();
+        expect(second.data?.user).toEqual(user);
+        expect(m.calls).toHaveLength(1);
     });
 
     it('links a provider to the signed-in user with a PKCE challenge', async () => {

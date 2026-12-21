@@ -2,8 +2,11 @@ package feature_test
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"go.laravel.com/db"
 
 	"app/tursodb"
 )
@@ -217,4 +220,51 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	if len(rows) != 2 || !actions[want[0]] || !actions[want[1]] {
 		t.Fatalf("want %v, got %v", want, rows)
 	}
+}
+
+func TestOverwritingSomeoneElsesFileMakesItYoursForTheLimits(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/buckets", map[string]any{
+		"name": "shared", "read_access": "authenticated", "write_access": "authenticated", "max_bytes_per_user": 10, "max_objects_per_user": 1,
+	}).AssertCreated()
+	adaJWT, _ := endUser(t, client, f, "ada@example.com")
+	bobJWT, bob := endUser(t, client, f, "bob@example.com")
+	files := "/storage/v1/" + f.project.Ref + "/object/shared/"
+
+	client.WithToken(adaJWT).PutBody(files+"a.txt", "text/plain", []byte("aaaa")).AssertOK()
+	client.WithToken(bobJWT).PutBody(files+"b.txt", "text/plain", []byte("b")).AssertOK()
+	client.WithToken(bobJWT).PutBody(files+"a.txt", "text/plain", []byte("bbbb")).AssertForbidden().
+		AssertJSONPath("error.code", "limit_exceeded")
+	client.WithToken(bobJWT).Delete(files + "b.txt").AssertNoContent()
+	client.WithToken(bobJWT).PutBody(files+"a.txt", "text/plain", []byte("bbbbbbbbbb")).AssertOK()
+	client.AssertDatabaseHas("storage_objects", db.Values{"name": "a.txt", "owner_id": bob, "size": 10})
+
+	client.WithToken(adaJWT).PutBody(files+"c.txt", "text/plain", []byte("cccccccccc")).AssertOK()
+}
+
+func TestConcurrentUploadsToOnePathKeepItsRecordInStep(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	client.WithToken(f.service).PostJSON("/api/v1/projects/"+f.project.Ref+"/buckets", map[string]any{"name": "docs"}).AssertCreated()
+	jwt, id := endUser(t, client, f, "ada@example.com")
+	file := "/storage/v1/" + f.project.Ref + "/object/docs/" + id + "/a.txt"
+
+	statuses := make([]int, 8)
+	var wg sync.WaitGroup
+	for i := range statuses {
+		wg.Go(func() {
+			statuses[i] = client.WithToken(jwt).PutBody(file, "text/plain", []byte(strings.Repeat("x", i+1))).Status
+		})
+	}
+	wg.Wait()
+	for i, status := range statuses {
+		if status != 200 {
+			t.Fatalf("upload %d got status %d, want 200", i, status)
+		}
+	}
+
+	size := len(client.WithToken(jwt).Get(file).AssertOK().Body)
+	client.AssertDatabaseCount("storage_objects", 1)
+	client.AssertDatabaseHas("storage_objects", db.Values{"name": id + "/a.txt", "size": size})
 }

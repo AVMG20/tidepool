@@ -127,7 +127,7 @@ tp.realtime.onConnectionChange((state) => setOnline(state === 'open'))
 | Channels joined per connection | 20 |
 | Message size | 64 KB |
 
-Realtime has no per-row permissions: a client with `realtime` sees every change in the tables it subscribes to. Don't stream tables that hold secrets to browsers.
+Clients only get the changes their [read scope](#read-scope) allows. A table with no owner column and no `before_select` hook sends every change to any client with `realtime`, so don't stream such tables to browsers if they hold secrets.
 
 ## Using the protocol directly
 

@@ -254,6 +254,7 @@ async function uploadFiles(list: FileList | File[]) {
     const filesToSend = Array.from(list);
     if (!filesToSend.length) return;
     const bucket = props.bucket.name;
+    const dest = prefix.value;
     const items = filesToSend.map<UploadItem>((f) => ({
         id: ++uploadSeq,
         name: f.name,
@@ -267,7 +268,7 @@ async function uploadFiles(list: FileList | File[]) {
     const queue = filesToSend.map((f, i) => ({ f, item: items[i]! }));
     async function worker() {
         for (let next = queue.shift(); next; next = queue.shift()) {
-            const path = prefix.value + ((next.f as File & { webkitRelativePath?: string }).webkitRelativePath || next.f.name);
+            const path = dest + ((next.f as File & { webkitRelativePath?: string }).webkitRelativePath || next.f.name);
             const res = await tp.storage.from(bucket).upload(path, next.f, { upsert: true, contentType: next.f.type || undefined });
             const u = uploads.value.find((x) => x.id === next.item.id);
             if (!u) continue;
@@ -284,7 +285,7 @@ async function uploadFiles(list: FileList | File[]) {
     const failed = items.length - ok;
     if (ok) toast.success(`Uploaded ${pluralize(ok, 'file')}`);
     if (failed) toast.error(`${pluralize(failed, 'upload')} failed`, { description: 'See the upload list for details.' });
-    virtualFolders.value = virtualFolders.value.filter((f) => !prefix.value.startsWith(f));
+    virtualFolders.value = virtualFolders.value.filter((f) => !dest.startsWith(f));
     await load();
 }
 

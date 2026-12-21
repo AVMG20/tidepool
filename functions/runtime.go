@@ -8,13 +8,12 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"math/rand/v2"
 	"net/http"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
+	"app/activity"
 	"app/functions/tidepool"
 	"app/models"
 	"app/tursodb"
@@ -38,6 +38,9 @@ const (
 	idleExpiry   = 10 * time.Minute
 	keepLogs     = 500
 	asyncWorkers = 8
+	// maxLogMessage caps the stored error of a run, which the function's
+	// code chooses.
+	maxLogMessage = 4 << 10
 )
 
 // Runtime compiles and runs functions. It keeps compiled interpreters per
@@ -67,7 +70,6 @@ type Runtime struct {
 
 	runningJobs  int
 	projectJobs  map[int64]int
-	jobsDone     sync.WaitGroup
 	lastSchedule time.Time
 }
 
@@ -142,7 +144,7 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 	if err != nil {
 		return Result{Err: err}
 	}
-	prog, err := rt.acquire(inv.fn.Source)
+	prog, err := rt.acquire(inv.state.project.Ref, inv.fn.Source)
 	if err != nil {
 		return Result{Err: fmt.Errorf("function %s does not build: %w", inv.fn.Slug, err)}
 	}
@@ -195,8 +197,11 @@ func ProjectKey(appKey, ref string) []byte {
 	return key
 }
 
-func (rt *Runtime) acquire(source string) (*program, error) {
-	key := sourceKey(source)
+// acquire takes an idle interpreter for source, or compiles one. They are
+// pooled per project: package-level variables outlive a call, so a project
+// must not see another's even when their sources are the same.
+func (rt *Runtime) acquire(ref, source string) (*program, error) {
+	key := programKey(ref, source)
 	rt.mu.Lock()
 	if p := rt.pools[key]; p != nil && len(p.idle) > 0 {
 		prog := p.idle[len(p.idle)-1]
@@ -242,10 +247,9 @@ func (rt *Runtime) release(prog *program, healthy bool) {
 	}
 }
 
-func sourceKey(source string) string {
-	h := fnv.New64a()
-	h.Write([]byte(source))
-	return strconv.FormatUint(h.Sum64(), 36)
+func programKey(ref, source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return ref + "/" + hex.EncodeToString(sum[:])
 }
 
 // state returns the project's functions and secrets, cached for a few
@@ -325,7 +329,7 @@ func (rt *Runtime) record(ctx context.Context, fn models.Function, trigger strin
 		FunctionID: fn.ID,
 		Trigger:    trigger,
 		Level:      level,
-		Message:    message,
+		Message:    activity.Truncate(message, maxLogMessage),
 		Status:     int64(status),
 		DurationMS: float64(res.Duration.Microseconds()) / 1000,
 	})
@@ -338,8 +342,11 @@ func (rt *Runtime) record(ctx context.Context, fn models.Function, trigger strin
 	}
 }
 
+// trimLogs keeps a function's newest keepLogs runs. A run's ctx.Log lines
+// are stored just before the row that closes it, so they go with it.
 func trimLogs(ctx context.Context, functionID int64) {
-	ids, err := model.Query[models.FunctionLog]().WhereEq("function_id", functionID).OrderByDesc("id").Offset(keepLogs).Limit(1).Pluck[int64](ctx, "id")
+	ids, err := model.Query[models.FunctionLog]().WhereEq("function_id", functionID).WhereIn("level", []string{"info", "error"}).
+		OrderByDesc("id").Offset(keepLogs).Limit(1).Pluck[int64](ctx, "id")
 	if err != nil || len(ids) == 0 {
 		return
 	}

@@ -23,7 +23,7 @@ export default defineConfig(({ isSsrBuild }) => ({
         ignorePatterns: ['**/*.md', 'resources/views/**', 'public/**', 'packages/tidepool-js/dist/**'],
     },
     test: {
-        include: ['packages/tidepool-js/test/**/*.test.ts'],
+        include: ['packages/tidepool-js/test/**/*.test.ts', 'resources/js/**/*.test.ts'],
     },
     resolve: {
         alias: {

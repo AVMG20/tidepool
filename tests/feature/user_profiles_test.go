@@ -265,3 +265,14 @@ func TestTheTableEditorsCommonProfileFieldsFitAUsersTableWithRows(t *testing.T) 
 		AssertJSONPath("first_name", "Ada").AssertJSONPath("username", "ada")
 	user.PutJSON(auth+"/user", map[string]any{"data": map[string]any{"role": "admin"}}).AssertBadRequest()
 }
+
+func TestAWrongCurrentPasswordLeavesTheProfileUnchanged(t *testing.T) {
+	client, f, signUp := profileProject(t)
+	auth := "/auth/v1/" + f.project.Ref
+	user := client.WithToken(signUp("ada@example.com")["access_token"].(string))
+
+	user.PutJSON(auth+"/user", map[string]any{"data": map[string]any{"name": "Mallory"}, "password": "new-password", "current_password": "wrong"}).
+		AssertBadRequest().AssertJSONPath("error.code", "invalid_credentials")
+	user.PutJSON(auth+"/user", map[string]any{"data": map[string]any{"name": "Mallory"}, "password": "short"}).AssertBadRequest()
+	user.GetJSON(auth+"/user").AssertOK().AssertJSONPath("name", "ada@example.com")
+}

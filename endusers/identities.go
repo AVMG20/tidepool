@@ -70,8 +70,10 @@ type LinkedIdentity struct {
 // seen before signs in its user. A new one needs a verified email: with no
 // account for it, it creates one without a password. An account that has
 // the email joins the identity only when it has no password (it signs in
-// with other providers only) and the provider is trusted with emails;
-// otherwise it's ErrAccountExists. A password account never gets an
+// with other providers only), its email was confirmed (by a trusted
+// provider), and this provider is trusted with emails; otherwise it's
+// ErrAccountExists. An unconfirmed account was made by a connection that
+// isn't trusted with emails, so whoever made it may not own the address. A password account never gets an
 // identity by email alone: Tidepool doesn't verify the emails of password
 // sign-ups, so whoever registered first could be anyone. Its owner signs
 // in and connects the provider with LinkIdentity.
@@ -108,12 +110,16 @@ func SignInWithIdentity(ctx context.Context, db *tursodb.DB, id Identity) (User,
 		u, err := byEmail(ctx, db, email)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			if u, err = createPasswordless(ctx, db, email, id, raw); err != nil {
+			u, err = createPasswordless(ctx, db, email, id, raw)
+			if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+				continue // a concurrent sign-up took the email: check that account
+			}
+			if err != nil {
 				return User{}, err
 			}
 		case err != nil:
 			return User{}, err
-		case u.HasPassword || !id.TrustEmail:
+		case u.HasPassword || !id.TrustEmail || u.EmailConfirmedAt == nil:
 			return User{}, ErrAccountExists
 		}
 
@@ -132,10 +138,7 @@ func SignInWithIdentity(ctx context.Context, db *tursodb.DB, id Identity) (User,
 // its email, so they can sign in with it too. A user connects one account
 // per provider.
 func LinkIdentity(ctx context.Context, db *tursodb.DB, userID string, id Identity) (User, error) {
-	if err := ensureIdentities(ctx, db); err != nil {
-		return User{}, err
-	}
-	u, err := Find(ctx, db, userID)
+	u, linked, err := checkLink(ctx, db, userID, id)
 	if err != nil {
 		return User{}, err
 	}
@@ -143,27 +146,58 @@ func LinkIdentity(ctx context.Context, db *tursodb.DB, userID string, id Identit
 	if err != nil {
 		return User{}, err
 	}
+	if !linked {
+		if err := addIdentity(ctx, db, u.ID, id, strings.ToLower(strings.TrimSpace(id.Email)), raw); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return User{}, ErrIdentityTaken
+			}
+			return User{}, err
+		}
+	}
+	return signInIdentity(ctx, db, u, id, raw)
+}
+
+// IssueLinkCode is IssueAuthCode for connecting a provider to a signed-in
+// user. The identity is connected only when the code is exchanged with the
+// verifier of the challenge, which only the app that started connecting
+// holds: someone tricked into approving another user's link URL at the
+// provider connects nothing.
+func IssueLinkCode(ctx context.Context, db *tursodb.DB, userID, challenge string, id Identity) (string, error) {
+	if _, _, err := checkLink(ctx, db, userID, id); err != nil {
+		return "", err
+	}
+	pending, err := json.Marshal(id)
+	if err != nil {
+		return "", err
+	}
+	return issueCode(ctx, db, userID, challenge, string(pending))
+}
+
+// checkLink returns the user to connect an identity to, and whether it
+// already is connected to them.
+func checkLink(ctx context.Context, db *tursodb.DB, userID string, id Identity) (User, bool, error) {
+	if err := ensureIdentities(ctx, db); err != nil {
+		return User{}, false, err
+	}
+	u, err := Find(ctx, db, userID)
+	if err != nil {
+		return User{}, false, err
+	}
 	owner, err := identityOwner(ctx, db, id)
 	switch {
 	case err == nil && owner != userID:
-		return User{}, ErrIdentityTaken
+		return User{}, false, ErrIdentityTaken
 	case err == nil:
-		return signInIdentity(ctx, db, u, id, raw)
+		return u, true, nil
 	case !errors.Is(err, sql.ErrNoRows):
-		return User{}, err
+		return User{}, false, err
 	}
 	for _, linked := range u.Identities {
 		if linked.Provider == id.Provider {
-			return User{}, fmt.Errorf("%w: you already connected a %s account; disconnect it first", tursodb.ErrInvalid, id.Provider)
+			return User{}, false, fmt.Errorf("%w: you already connected a %s account; disconnect it first", tursodb.ErrInvalid, id.Provider)
 		}
 	}
-	if err := addIdentity(ctx, db, u.ID, id, strings.ToLower(strings.TrimSpace(id.Email)), raw); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return User{}, ErrIdentityTaken
-		}
-		return User{}, err
-	}
-	return signInIdentity(ctx, db, u, id, raw)
+	return u, false, nil
 }
 
 // UnlinkIdentity disconnects a provider from the user. The user must keep
@@ -179,11 +213,16 @@ func UnlinkIdentity(ctx context.Context, db *tursodb.DB, userID, provider string
 	if !slices.ContainsFunc(u.Identities, func(l LinkedIdentity) bool { return l.Provider == provider }) {
 		return User{}, fmt.Errorf("%w: %s is not connected to this user", tursodb.ErrNotFound, provider)
 	}
-	if !u.HasPassword && len(u.Identities) == 1 {
-		return User{}, fmt.Errorf("%w: %s is the only way this user signs in; set a password or connect another provider first", tursodb.ErrInvalid, provider)
-	}
-	if _, err := db.SQL.ExecContext(ctx, `DELETE FROM _tp_identities WHERE user_id = ? AND provider = ?`, userID, provider); err != nil {
+	// One statement checks and deletes, so concurrent unlinks can't remove
+	// the last two ways in.
+	res, err := db.SQL.ExecContext(ctx, `DELETE FROM _tp_identities WHERE user_id = ? AND provider = ? AND (
+  EXISTS (SELECT 1 FROM _tp_users WHERE id = ? AND password_hash != '') OR
+  (SELECT COUNT(*) FROM _tp_identities WHERE user_id = ?) > 1)`, userID, provider, userID, userID)
+	if err != nil {
 		return User{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return User{}, fmt.Errorf("%w: %s is the only way this user signs in; set a password or connect another provider first", tursodb.ErrInvalid, provider)
 	}
 	return Find(ctx, db, userID)
 }
@@ -285,6 +324,12 @@ func Providers(ctx context.Context, db *tursodb.DB) (map[string][]string, error)
 // IssueAuthCode returns a one-time code for the user that ExchangeAuthCode
 // turns into a session, given the verifier of the PKCE challenge.
 func IssueAuthCode(ctx context.Context, db *tursodb.DB, userID, challenge string) (string, error) {
+	return issueCode(ctx, db, userID, challenge, "")
+}
+
+// issueCode stores a one-time code, with the identity to connect to the
+// user on exchange (as JSON) when it finishes connecting a provider.
+func issueCode(ctx context.Context, db *tursodb.DB, userID, challenge, link string) (string, error) {
 	if err := ensureIdentities(ctx, db); err != nil {
 		return "", err
 	}
@@ -292,8 +337,8 @@ func IssueAuthCode(ctx context.Context, db *tursodb.DB, userID, challenge string
 	rand.Read(b)
 	code := base64.RawURLEncoding.EncodeToString(b)
 	t := time.Now()
-	_, err := db.SQL.ExecContext(ctx, `INSERT INTO _tp_auth_codes (code_hash, user_id, challenge, expires_at) VALUES (?, ?, ?, ?)`,
-		hashCode(code), userID, challenge, stamp(t.Add(AuthCodeTTL)))
+	_, err := db.SQL.ExecContext(ctx, `INSERT INTO _tp_auth_codes (code_hash, user_id, challenge, expires_at, link) VALUES (?, ?, ?, ?, ?)`,
+		hashCode(code), userID, challenge, stamp(t.Add(AuthCodeTTL)), link)
 	if err != nil {
 		return "", err
 	}
@@ -303,7 +348,8 @@ func IssueAuthCode(ctx context.Context, db *tursodb.DB, userID, challenge string
 	return code, nil
 }
 
-// ExchangeAuthCode signs in the user a code was issued for. Each code works
+// ExchangeAuthCode signs in the user a code was issued for, first
+// connecting the provider of a code from IssueLinkCode. Each code works
 // once, within AuthCodeTTL, and only with the verifier of its challenge.
 func ExchangeAuthCode(ctx context.Context, db *tursodb.DB, project *models.Project, code, verifier, userAgent string) (Session, error) {
 	if err := ensureIdentities(ctx, db); err != nil {
@@ -312,9 +358,9 @@ func ExchangeAuthCode(ctx context.Context, db *tursodb.DB, project *models.Proje
 	if code == "" || verifier == "" {
 		return Session{}, fmt.Errorf("%w: send the auth_code from the redirect and the code_verifier you made the code_challenge from", ErrInvalidGrant)
 	}
-	var userID, challenge, expires string
+	var userID, challenge, expires, link string
 	h := hashCode(code)
-	err := db.SQL.QueryRowContext(ctx, `SELECT user_id, challenge, expires_at FROM _tp_auth_codes WHERE code_hash = ?`, h).Scan(&userID, &challenge, &expires)
+	err := db.SQL.QueryRowContext(ctx, `SELECT user_id, challenge, expires_at, link FROM _tp_auth_codes WHERE code_hash = ?`, h).Scan(&userID, &challenge, &expires, &link)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, fmt.Errorf("%w: the auth code is unknown or was already used", ErrInvalidGrant)
 	}
@@ -340,6 +386,15 @@ func ExchangeAuthCode(ctx context.Context, db *tursodb.DB, project *models.Proje
 	}
 	if err != nil {
 		return Session{}, err
+	}
+	if link != "" {
+		var id Identity
+		if err := json.Unmarshal([]byte(link), &id); err != nil {
+			return Session{}, err
+		}
+		if u, err = LinkIdentity(ctx, db, userID, id); err != nil {
+			return Session{}, err
+		}
 	}
 	return StartSession(ctx, db, project, u, userAgent)
 }
@@ -372,9 +427,6 @@ func createPasswordless(ctx context.Context, db *tursodb.DB, email string, id Id
 		}
 		return insertProfile(ctx, db, profiles, u, nil, "oauth")
 	})
-	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
-		return byEmail(ctx, db, email)
-	}
 	if err != nil {
 		return User{}, err
 	}
@@ -430,11 +482,22 @@ func ensureIdentities(ctx context.Context, db *tursodb.DB) error {
   code_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
   challenge TEXT NOT NULL,
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  link TEXT NOT NULL DEFAULT ''
 )`,
 	} {
 		if _, err := db.SQL.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("create identity tables: %w", err)
+		}
+	}
+	// Databases made before link codes lack the column.
+	var n int
+	if err := db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('_tp_auth_codes') WHERE name = 'link'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := db.SQL.ExecContext(ctx, `ALTER TABLE _tp_auth_codes ADD COLUMN link TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add link to _tp_auth_codes: %w", err)
 		}
 	}
 	identitiesEnsured.Store(db, true)

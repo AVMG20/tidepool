@@ -81,15 +81,18 @@ func TestAnInfiniteLoopIsStopped(t *testing.T) {
 
 func TestHugeAllocationsFailInsteadOfCrashing(t *testing.T) {
 	cases := map[string]string{
-		"make":          `b := make([]byte, 1<<40); return len(b), nil`,
-		"make cap":      `b := make([]byte, 0, 1<<40); return len(b), nil`,
-		"make int64":    `n := int64(1) << 40; b := make([]int64, n); return len(b), nil`,
-		"make elements": `b := make([]int64, 10<<20); return len(b), nil`,
-		"make map":      `m := make(map[int]string, 1<<40); return len(m), nil`,
-		"repeat":        `return len(strings.Repeat("x", 1<<40)), nil`,
-		"bytes repeat":  `return len(bytes.Repeat([]byte("xy"), 1<<40)), nil`,
-		"replace":       `s := strings.Repeat("x", 1<<20); return len(strings.ReplaceAll(s, "", strings.Repeat("y", 1<<10))), nil`,
-		"in a func":     `return grow(1 << 40), nil }; func grow(n int) int { return len(make([]string, n))`,
+		"make":               `b := make([]byte, 1<<40); return len(b), nil`,
+		"make cap":           `b := make([]byte, 0, 1<<40); return len(b), nil`,
+		"make int64":         `n := int64(1) << 40; b := make([]int64, n); return len(b), nil`,
+		"make elements":      `b := make([]int64, 10<<20); return len(b), nil`,
+		"make map":           `m := make(map[int]string, 1<<40); return len(m), nil`,
+		"repeat":             `return len(strings.Repeat("x", 1<<40)), nil`,
+		"bytes repeat":       `return len(bytes.Repeat([]byte("xy"), 1<<40)), nil`,
+		"replace":            `s := strings.Repeat("x", 1<<20); return len(strings.ReplaceAll(s, "", strings.Repeat("y", 1<<10))), nil`,
+		"in a func":          `return grow(1 << 40), nil }; func grow(n int) int { return len(make([]string, n))`,
+		"builder grow":       `var b strings.Builder; b.Grow(1 << 38); return b.Len(), nil`,
+		"buffer grow":        `var b bytes.Buffer; b.Grow(1 << 38); return b.Len(), nil`,
+		"grow via interface": `var g interface{ Grow(int) } = new(strings.Builder); g.Grow(1 << 38); return nil, nil`,
 	}
 	for name, body := range cases {
 		_, err, _ := run(t, handler(body, "strings", "bytes"), 5*time.Second)
@@ -101,6 +104,19 @@ func TestHugeAllocationsFailInsteadOfCrashing(t *testing.T) {
 	value, err, _ := run(t, handler(`b := make([]byte, 3, 10); m := make(map[string]int, 4); m["a"] = len(b); return len(strings.Repeat("ab", 3)) + m["a"] + cap(make(chan int, 2)), nil`, "strings"), time.Second)
 	if err != nil || value != 11 {
 		t.Fatalf("small allocations should work, got %v, %v", value, err)
+	}
+
+	value, err, _ = run(t, handler(`var b strings.Builder; b.Grow(64); b.WriteString("ok"); return b.String(), nil`, "strings"), time.Second)
+	if err != nil || value != "ok" {
+		t.Fatalf("a small Grow should work, got %v, %v", value, err)
+	}
+	for _, body := range []string{
+		`var b strings.Builder; grow := b.Grow; grow(1 << 38); return nil, nil`,
+		`var b strings.Builder; (*strings.Builder).Grow(&b, 1 << 38); return nil, nil`,
+	} {
+		if err := Check(handler(body, "strings"), true, false, false); err == nil || !strings.Contains(err.Error(), "call Grow directly") {
+			t.Errorf("want a build error for Grow used as a value in %q, got %v", body, err)
+		}
 	}
 
 	if err := Check(handler(`var a [1 << 40]byte; return len(a), nil`), true, false, false); err == nil || !strings.Contains(err.Error(), "arrays may hold") {
@@ -140,5 +156,12 @@ func TestTheWatchdogStopsFunctionsWhenMemoryRunsLow(t *testing.T) {
 			t.Fatal("the watchdog should stop once no function runs")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestTimersCannotRunCodeAfterTheCall(t *testing.T) {
+	_, err, _ := run(t, handler(`time.AfterFunc(time.Millisecond, func() {}); return nil, nil`, "time"), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "time.AfterFunc is not allowed") {
+		t.Fatalf("want AfterFunc refused, got %v", err)
 	}
 }

@@ -60,6 +60,21 @@ func TestFailedClientRequestsAreRecorded(t *testing.T) {
 	}
 }
 
+func TestTruncatedPathsKeepWhatFollowsInvalidUTF8(t *testing.T) {
+	client := platform(t)
+	f := newProject(t, client)
+	ref := f.project.Ref
+
+	callThrough(t, client, ref, "GET", "/rest/v1/"+ref+"/t%FF"+strings.Repeat("a", 600), "", access.Deny(http.StatusUnauthorized, "no key"))
+	row, err := model.Query[models.RequestLog]().WhereEq("project_id", f.project.ID).First(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/rest/v1/" + ref + "/t\uFFFDaaa"; !strings.HasPrefix(row.Path, want) || len(row.Path) < 490 || !strings.HasSuffix(row.Path, "a…") {
+		t.Fatalf("want the path cut at 500 bytes with the invalid byte replaced, got %q", row.Path)
+	}
+}
+
 func TestRequestLogsKeepTheNewestThousandPerProject(t *testing.T) {
 	client := platform(t)
 	f := newProject(t, client)
