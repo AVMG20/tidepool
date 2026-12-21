@@ -15,12 +15,17 @@ import (
 
 const metaTable = "_tp_column_meta"
 
-// ReadOnlyError is returned when a client sets a read-only column.
+// ReadOnlyError is returned when a client sets a read-only column or the
+// owner column.
 type ReadOnlyError struct {
 	Column string
+	Owner  bool
 }
 
 func (e *ReadOnlyError) Error() string {
+	if e.Owner {
+		return fmt.Sprintf("column %s is the owner column; it is set to the signed-in user", e.Column)
+	}
 	return fmt.Sprintf("column %s is read-only; it is set by hooks or the service role", e.Column)
 }
 
@@ -40,6 +45,15 @@ func (d *DB) SetColumnAccess(ctx context.Context, table, column string, hidden, 
 		if readOnly != nil {
 			c.ReadOnly = *readOnly
 		}
+		return nil
+	})
+}
+
+// SetColumnOwner makes column the table's owner column, or stops it being
+// one. A table has at most one owner column, of type text or uuid.
+func (d *DB) SetColumnOwner(ctx context.Context, table, column string, owner bool) (*Table, error) {
+	return d.setMeta(ctx, table, column, func(c *Column) error {
+		c.Owner = owner
 		return nil
 	})
 }
@@ -67,6 +81,9 @@ func (d *DB) setMeta(ctx context.Context, table, column string, change func(c *C
 	if err := change(c); err != nil {
 		return nil, err
 	}
+	if err := checkOwner(table, t.defs()); err != nil {
+		return nil, err
+	}
 	if err := d.saveMeta(ctx, table, c.Def()); err != nil {
 		return nil, err
 	}
@@ -81,7 +98,7 @@ func (d *DB) saveMeta(ctx context.Context, table string, def ColumnDef) error {
 		return err
 	}
 	auto := def.auto()
-	if !def.Hidden && !def.ReadOnly && len(def.Rules) == 0 && auto == "" {
+	if !def.Hidden && !def.ReadOnly && !def.Owner && len(def.Rules) == 0 && auto == "" {
 		_, err := d.SQL.ExecContext(ctx, "DELETE FROM "+metaTable+" WHERE table_name = ? AND column_name = ?", table, def.Name)
 		return err
 	}
@@ -89,9 +106,9 @@ func (d *DB) saveMeta(ctx context.Context, table string, def ColumnDef) error {
 	if len(def.Rules) == 0 {
 		encoded = []byte("[]")
 	}
-	_, err := d.SQL.ExecContext(ctx, "INSERT INTO "+metaTable+" (table_name, column_name, hidden, read_only, rules, auto) VALUES (?, ?, ?, ?, ?, ?) "+
-		"ON CONFLICT (table_name, column_name) DO UPDATE SET hidden = excluded.hidden, read_only = excluded.read_only, rules = excluded.rules, auto = excluded.auto",
-		table, def.Name, def.Hidden, def.ReadOnly, string(encoded), string(auto))
+	_, err := d.SQL.ExecContext(ctx, "INSERT INTO "+metaTable+" (table_name, column_name, hidden, read_only, owner, rules, auto) VALUES (?, ?, ?, ?, ?, ?, ?) "+
+		"ON CONFLICT (table_name, column_name) DO UPDATE SET hidden = excluded.hidden, read_only = excluded.read_only, owner = excluded.owner, rules = excluded.rules, auto = excluded.auto",
+		table, def.Name, def.Hidden, def.ReadOnly, def.Owner, string(encoded), string(auto))
 	return err
 }
 
@@ -134,19 +151,19 @@ func (d *DB) loadMeta(ctx context.Context, t *Table) error {
 	if err := d.ensureMeta(ctx); err != nil {
 		return err
 	}
-	rows, err := d.SQL.QueryContext(ctx, "SELECT column_name, hidden, read_only, rules, auto FROM "+metaTable+" WHERE table_name = ?", t.Name)
+	rows, err := d.SQL.QueryContext(ctx, "SELECT column_name, hidden, read_only, owner, rules, auto FROM "+metaTable+" WHERE table_name = ?", t.Name)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var name, rules, auto string
-		var hidden, readOnly bool
-		if err := rows.Scan(&name, &hidden, &readOnly, &rules, &auto); err != nil {
+		var hidden, readOnly, owner bool
+		if err := rows.Scan(&name, &hidden, &readOnly, &owner, &rules, &auto); err != nil {
 			return err
 		}
 		if c := t.Column(name); c != nil {
-			c.Hidden, c.ReadOnly, c.Auto = hidden, readOnly, Auto(auto)
+			c.Hidden, c.ReadOnly, c.Owner, c.Auto = hidden, readOnly, owner, Auto(auto)
 			json.Unmarshal([]byte(rules), &c.Rules)
 		}
 	}
@@ -164,6 +181,7 @@ func (d *DB) ensureMeta(ctx context.Context) error {
   column_name TEXT NOT NULL,
   hidden INTEGER NOT NULL DEFAULT 0,
   read_only INTEGER NOT NULL DEFAULT 0,
+  owner INTEGER NOT NULL DEFAULT 0,
   rules TEXT NOT NULL DEFAULT '[]',
   auto TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (table_name, column_name)
@@ -171,9 +189,9 @@ func (d *DB) ensureMeta(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", metaTable, err)
 	}
-	// Databases made before rules and automatic timestamps existed lack
-	// their columns.
-	for column, ddl := range map[string]string{"rules": "rules TEXT NOT NULL DEFAULT '[]'", "auto": "auto TEXT NOT NULL DEFAULT ''"} {
+	// Databases made before rules, automatic timestamps and owner columns
+	// existed lack their columns.
+	for column, ddl := range map[string]string{"rules": "rules TEXT NOT NULL DEFAULT '[]'", "auto": "auto TEXT NOT NULL DEFAULT ''", "owner": "owner INTEGER NOT NULL DEFAULT 0"} {
 		var n int
 		if err := d.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('"+metaTable+"') WHERE name = ?", column).Scan(&n); err != nil {
 			return err
@@ -217,14 +235,15 @@ func shown(t *Table, actor Actor, records []map[string]any) []map[string]any {
 	return Strip(records, t.HiddenColumns())
 }
 
-// writable checks that a client doesn't set read-only columns.
+// writable checks that a client doesn't set read-only columns or the owner
+// column.
 func writable(t *Table, actor Actor, rec map[string]any) error {
 	if !actor.IsClient() {
 		return nil
 	}
 	for _, c := range t.Columns {
-		if _, ok := rec[c.Name]; ok && c.ReadOnly {
-			return &ReadOnlyError{Column: c.Name}
+		if _, ok := rec[c.Name]; ok && (c.ReadOnly || c.Owner) {
+			return &ReadOnlyError{Column: c.Name, Owner: c.Owner}
 		}
 	}
 	return nil

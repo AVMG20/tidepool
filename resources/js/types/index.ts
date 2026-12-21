@@ -47,6 +47,8 @@ export interface Column {
     hidden?: boolean;
     /** Clients can't set it; only hooks and the service role can. */
     read_only?: boolean;
+    /** The end user a row belongs to: set on client inserts; clients only see and change their own rows. */
+    owner?: boolean;
     /** Laravel-style validation rules, e.g. ["required", "max:255", "email"]. */
     rules?: string[] | null;
     /** Timestamp columns the server sets itself: on insert ("created") or on every write ("updated"). */
@@ -81,6 +83,7 @@ export interface ColumnDef {
     references?: Reference | null;
     hidden?: boolean;
     read_only?: boolean;
+    owner?: boolean;
     /** Laravel-style validation rules, e.g. ["required", "max:255", "email"]. */
     rules?: string[] | null;
 }
@@ -205,13 +208,15 @@ export interface SavedQuery {
 }
 
 /**
- * Hook events, in three phases per operation:
+ * Hook events. before_select scopes the reads of clients (anon key and end users) with w.Where / w.Or,
+ * or denies them. Writes run in three phases per operation:
  * - before_*: in the write's transaction, before the row is written (validate, enrich w.New, Reject).
  * - after_*: in the same transaction, after the row is written (sees the new id; atomic writes to
  *   other tables; Reject rolls everything back).
  * - on_*: asynchronously after commit (emails, HTTP calls); best-effort, cannot reject.
  */
 export type HookEvent =
+    | 'before_select'
     | 'before_insert'
     | 'before_update'
     | 'before_delete'
@@ -223,6 +228,7 @@ export type HookEvent =
     | 'on_delete';
 
 export const HOOK_EVENTS: HookEvent[] = [
+    'before_select',
     'before_insert',
     'before_update',
     'before_delete',

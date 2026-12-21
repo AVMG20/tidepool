@@ -22,6 +22,7 @@ var columnDef = object{
 		"unique":      boolean("Add a UNIQUE constraint."),
 		"hidden":      boolean("Never show this column to clients (anon key, end users): for internal fields. The service role, hooks and webhooks still see it."),
 		"read_only":   boolean("Clients can't set this column; before hooks and the service role can. Use it with a before_insert hook for server-computed fields."),
+		"owner":       boolean(ownerHelp),
 		"rules":       rulesParam,
 		"references": object{
 			"type":        "object",
@@ -36,6 +37,8 @@ var columnDef = object{
 	},
 	"required": []string{"name", "type"},
 }
+
+const ownerHelp = "Make this the table's owner column (one per table, type text or uuid): a client insert sets it to the signed-in end user's id, clients can never set or change it, and clients only read, update, delete and get realtime changes of their own rows (the anon key sees none and gets 401 on writes). The service role, functions and MCP with a service key see everything. Zero-code \"only your own rows\"; for other read rules use a before_select hook."
 
 const rulesHelp = "Laravel-style validation rules checked on every insert and update (after before hooks, for every role; raw SQL skips them). " +
 	"Presence: required, nullable. Types: string, integer, numeric, boolean, array, json, date, email, url, uuid. " +
@@ -173,7 +176,7 @@ var schemaTools = []tool{
 	},
 	{
 		name:        "alter_column",
-		description: "Change a column's definition (name, type, constraints, default, hidden, read_only, rules). Fields you leave out of definition keep their current value. The table is rebuilt and existing values are kept; for flags or rules alone, set_column_access and set_column_rules skip the rebuild.",
+		description: "Change a column's definition (name, type, constraints, default, hidden, read_only, owner, rules). Fields you leave out of definition keep their current value. The table is rebuilt and existing values are kept; for flags or rules alone, set_column_access and set_column_rules skip the rebuild.",
 		params: object{"table": str("Table name."), "column": str("Current column name."), "definition": func() object {
 			def := object{}
 			for k, v := range columnDef {
@@ -232,12 +235,13 @@ var schemaTools = []tool{
 	},
 	{
 		name:        "set_column_access",
-		description: "Set a column's access flags without rebuilding the table. hidden: clients (anon key, end users) never see the column, and can't select, filter or order on it. read_only: clients can't set it; before hooks and the service role can (for slugs, owner ids, computed fields). Omitted flags keep their value.",
+		description: "Set a column's access flags without rebuilding the table. hidden: clients (anon key, end users) never see the column, and can't select, filter or order on it. read_only: clients can't set it; before hooks and the service role can (for slugs, computed fields). owner: the column holds the end user a row belongs to, and clients only see and change their own rows. Omitted flags keep their value.",
 		params: object{
 			"table":     str("Table name."),
 			"column":    str("Column name."),
 			"hidden":    boolean("Hide the column from clients."),
 			"read_only": boolean("Stop clients from setting the column."),
+			"owner":     boolean(ownerHelp),
 		},
 		required: []string{"table", "column"},
 		scope:    models.ScopeSchemaWrite,
@@ -253,9 +257,15 @@ var schemaTools = []tool{
 			var flags struct {
 				Hidden   *bool `json:"hidden"`
 				ReadOnly *bool `json:"read_only"`
+				Owner    *bool `json:"owner"`
 			}
 			if err := c.decode(&flags); err != nil {
 				return nil, err
+			}
+			if flags.Owner != nil {
+				if _, err := db.SetColumnOwner(c.ctx, table, column, *flags.Owner); err != nil {
+					return nil, err
+				}
 			}
 			return db.SetColumnAccess(c.ctx, table, column, flags.Hidden, flags.ReadOnly)
 		},

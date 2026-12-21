@@ -1,15 +1,23 @@
 import type { HookEvent } from '@/types';
 
 /**
- * before: in the transaction, before the row is written.
+ * before: in the transaction, before the row is written (before_select: before a client reads).
  * after:  in the same transaction, after the row is written.
  * on:     asynchronously after commit.
  */
 export type HookPhase = 'before' | 'after' | 'on';
-export type HookOp = 'insert' | 'update' | 'delete';
+export type HookOp = 'select' | 'insert' | 'update' | 'delete';
 
 export const HOOK_PHASES: HookPhase[] = ['before', 'after', 'on'];
+/** The write operations; reads have the single before_select event. */
 export const HOOK_OPS: HookOp[] = ['insert', 'update', 'delete'];
+
+/** The read hook, which scopes what clients (anon key and end users) can read. */
+export const READ_INFO = {
+    title: 'Read',
+    when: 'Before every client read (anon key and end users)',
+    can: 'Limit the rows with w.Where and w.Or; Reject denies the read. The service role, MCP and the dashboard skip it.',
+};
 
 export interface PhaseInfo {
     phase: HookPhase;
@@ -41,20 +49,21 @@ export const PHASE_INFO: Record<HookPhase, PhaseInfo> = {
     },
 };
 
-const OP_LABEL: Record<HookOp, string> = { insert: 'insert', update: 'update', delete: 'delete' };
+const OP_LABEL: Record<HookOp, string> = { select: 'select', insert: 'insert', update: 'update', delete: 'delete' };
 
 export function eventFor(phase: HookPhase, op: HookOp): HookEvent {
     return `${phase}_${op}` as HookEvent;
 }
 
 export function parseEvent(event: string): { phase: HookPhase; op: HookOp } | null {
-    const m = /^(before|after|on)_(insert|update|delete)$/.exec(event);
+    const m = /^(before|after|on)_(select|insert|update|delete)$/.exec(event);
     return m ? { phase: m[1] as HookPhase, op: m[2] as HookOp } : null;
 }
 
 export function eventLabel(event: string): string {
     const p = parseEvent(event);
     if (!p) return event;
+    if (p.op === 'select') return 'Read scope';
     return `${PHASE_INFO[p.phase].title} ${OP_LABEL[p.op]}`;
 }
 
@@ -62,6 +71,7 @@ export function eventLabel(event: string): string {
 export function eventSummary(event: HookEvent): string {
     const p = parseEvent(event)!;
     const examples: Record<HookEvent, string> = {
+        before_select: 'Limit what clients read, such as public rows or their own. Applies to REST, counts, updates, deletes and realtime.',
         before_insert: 'Validate the new row and fill in values, such as a price looked up from another table.',
         before_update: 'Compare w.Old with w.New and refuse changes that break a rule.',
         before_delete: 'Inspect w.Old and refuse deleting rows that must stay.',
@@ -89,6 +99,7 @@ function tableLabel(table: string): string {
 export function hookDescription(table: string, event: HookEvent): string {
     const t = tableLabel(table);
     const p = parseEvent(event)!;
+    if (p.op === 'select') return `Decides which rows of ${t} clients can read`;
     if (p.phase === 'before') {
         return p.op === 'insert'
             ? `Validates and enriches new rows in ${t}`
@@ -100,15 +111,68 @@ export function hookDescription(table: string, event: HookEvent): string {
     return `Notifies other services when ${t} rows are ${p.op}d`;
 }
 
+export type ReadTemplate = 'own' | 'public-or-own';
+
+/** The starter templates for a before_select hook. */
+export const READ_TEMPLATES: { id: ReadTemplate; title: string; description: string }[] = [
+    { id: 'own', title: 'Only your own rows', description: 'Rows whose user_id is the signed-in user.' },
+    { id: 'public-or-own', title: 'Public or yours', description: 'Public rows, plus the signed-in user\'s own.' },
+];
+
+function readTemplate(t: string, variant: ReadTemplate): string {
+    if (variant === 'public-or-own') {
+        return `package main
+
+import "tidepool"
+
+// Hook runs before every client read of ${t} (the anon key and end users;
+// the service role, MCP and the dashboard skip it). Its conditions are ANDed
+// with the client's own filters, for selects, counts, updates, deletes and
+// realtime changes.
+//
+// Rows are visible if they are public or yours.
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	if ctx.User.ID == "" {
+		w.Where("public", true) // the anon key: public rows only
+		return nil
+	}
+	w.Or(tidepool.Eq("public", true), tidepool.Eq("user_id", ctx.User.ID))
+	return nil
+}
+`;
+    }
+    return `package main
+
+import "tidepool"
+
+// Hook runs before every client read of ${t} (the anon key and end users;
+// the service role, MCP and the dashboard skip it). Its conditions are ANDed
+// with the client's own filters, for selects, counts, updates, deletes and
+// realtime changes.
+//
+// Signed-in users only see their own rows. (Marking user_id as the owner
+// column in its column settings does the same without code.)
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	if ctx.User.ID == "" {
+		return tidepool.Reject(401, "sign in to read ${t}")
+	}
+	w.Where("user_id", ctx.User.ID)
+	return nil
+}
+`;
+}
+
 /**
  * Go starter source for a hook. The examples use a small webshop (products
  * and orders); adapt the column names to your table. Only the SDK from
- * functions/reference.md is used: w.Op/Table/New/Old, ctx.User, ctx.DB.First,
- * ctx.DB.Exec, ctx.Env, ctx.Log, ctx.Fetch and tidepool.Reject.
+ * functions/reference.md is used: w.Op/Table/New/Old, w.Where/w.Or, ctx.User,
+ * ctx.DB.First, ctx.DB.Exec, ctx.Env, ctx.Log, ctx.Fetch and tidepool.Reject.
  */
-export function hookTemplate(table: string, event: HookEvent): string {
+export function hookTemplate(table: string, event: HookEvent, variant: ReadTemplate = 'own'): string {
     const t = tableLabel(table);
     switch (event) {
+        case 'before_select':
+            return readTemplate(t, variant);
         case 'before_insert':
             return `package main
 

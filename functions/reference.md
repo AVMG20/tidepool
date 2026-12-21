@@ -1,6 +1,6 @@
 # Tidepool functions SDK
 
-Functions are Go source files (`package main`) interpreted at runtime, so saving deploys them. A function can serve HTTP, run as hooks on row writes, or both. Business rules live here: there is no RLS, keys only grant coarse scopes.
+Functions are Go source files (`package main`) interpreted at runtime, so saving deploys them. A function can serve HTTP, run as hooks on row writes and client reads, or both. Business rules live here: there is no RLS, keys only grant coarse scopes.
 
 ```go
 package main
@@ -22,15 +22,49 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 ## Triggers
 
 - **HTTP** (`http: true`): `Handle` answers every method. Non-public functions need a key (`Authorization: Bearer <key>` or `apikey`); public ones accept anonymous calls. Timeout: 10s.
-- **Hooks**: `{table, event}` pairs (table `"*"` matches every table). Each event is a phase and an operation; timeout 2s per hook. Hooks run for writes through REST, MCP, the dashboard and `ctx.DB.Insert/Update/Delete`; raw SQL (`/sql`, `ctx.DB.Exec`) does not run hooks.
+- **Hooks**: `{table, event}` pairs (table `"*"` matches every table). Each event is a phase and an operation; timeout 2s per hook. Hooks run for writes through REST, MCP, the dashboard and `ctx.DB.Insert/Update/Delete`; raw SQL (`/sql`, `ctx.DB.Exec`) does not run hooks. `before_select` runs for client reads instead (see Read scope).
 
 | Phase | Events | When | Can |
 | --- | --- | --- | --- |
 | **before** | `before_insert`, `before_update`, `before_delete` | in the write's transaction, before the row is written | validate, `Reject` (nothing is written), change `w.New` (fill or override columns, including read-only ones) |
 | **after** | `after_insert`, `after_update`, `after_delete` | in the same transaction, right after the row is written; `w.New` is the stored row with its generated `id` and defaults, `w.Old` the previous row | write to other tables with `ctx.DB` (atomically: everything commits or rolls back together), `Reject` to roll back the whole write |
 | **on** | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously (within about a second), best effort | side effects outside the database: emails, `ctx.Fetch` to other APIs. Cannot reject; an error is only logged |
+| **read** | `before_select` | before every read by a client (the anon key or an end user), never for the service role, MCP, the dashboard or functions | limit the rows with `w.Where`, `w.Filter` and `w.Or` (see Read scope); `Reject` denies the read |
 
 Writes a hook makes with `ctx.DB.Insert/Update/Delete` run that table's own hooks too, in the same transaction, and are published (realtime, webhooks, on hooks) only after the outer write commits. Nesting stops at 8 levels with a 422 (`hooks nested writes more than 8 levels deep`), which usually means a hook triggers itself.
+
+## Read scope
+
+Hooks only run on writes, so without a read scope any client can read every row. A `before_select` hook scopes the reads of clients (the anon key and end users); trusted callers (the service role, MCP with a service key, the dashboard, functions) are never scoped. Its `w.Op` is `"select"`, `w.Phase` `"before"`, and `w.New`/`w.Old` are nil.
+
+| Call | Limits the read to rows where |
+| --- | --- |
+| `w.Where(column, value)` | column equals value (`nil` matches NULL) |
+| `w.Filter(column, op, value)` | column op value, op one of `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in` (value a slice), `is` (`nil`, `true` or `false`) |
+| `w.Or(cond, cond, ...)` | at least one condition holds; conditions are `tidepool.Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `In(column, values...)` and `Is(column, nil/true/false)` |
+
+Every call adds a condition that must hold, ANDed with the client's own filters. They apply to REST selects (counts, ordering, paging and `nearest` included), to the rows a client's update or delete can touch (rows outside the scope are left alone: 0 rows), and to realtime (changes of rows outside the scope are not delivered). Conditions are plain column comparisons, not SQL, and may use hidden columns. `tidepool.Reject(status, message)` denies the read with that status; any other error, an invalid column or operator, or a timeout denies it too. Read hooks are only logged when they fail or call `ctx.Log`.
+
+Example: posts are visible if public or yours. Attach to `{table: "posts", event: "before_select"}`:
+
+```go
+package main
+
+import "tidepool"
+
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	if ctx.User.ID == "" {
+		w.Where("public", true) // the anon key: public posts only
+		return nil
+	}
+	w.Or(tidepool.Eq("public", true), tidepool.Eq("user_id", ctx.User.ID))
+	return nil
+}
+```
+
+A client asking for `GET /rest/v1/{ref}/posts?order=created_at.desc` then gets the public posts and their own drafts; `?public=eq.false` gives only their own drafts.
+
+For the common "only your own rows" there is no code to write: mark the column holding the user's id as the table's **owner** (`owner: true`, text or uuid, one per table). A client insert sets it to the end user's id, clients can't set or change it, and their reads, updates, deletes and realtime changes are limited to their own rows; the anon key sees nothing and gets 401 on writes. An owner column and `before_select` hooks stack.
 
 ## Handle's return value
 
@@ -64,7 +98,7 @@ Helpers: `tidepool.JSON(status, body)`, `tidepool.Text(status, text)`, `tidepool
 
 ## tidepool.Write
 
-`Phase` (`before`, `after`, `on`), `Op` (`insert`, `update`, `delete`), `Table`, `New map[string]any`, `Old map[string]any`, `User` and `Source` (`rest`, `mcp`, `dashboard`, `function`, ...).
+`Phase` (`before`, `after`, `on`), `Op` (`select`, `insert`, `update`, `delete`), `Table`, `New map[string]any`, `Old map[string]any`, `User` and `Source` (`rest`, `mcp`, `dashboard`, `function`, `realtime`, ...). In `before_select` hooks, `Where`, `Filter` and `Or` scope the read (see Read scope).
 
 - before: `New` holds the values being written (only the changed columns for updates, nil for deletes) and may be changed; `Old` is the current row for updates and deletes.
 - after and on: `New` is the stored row (nil for deletes) and `Old` the previous row. Changing `New` has no effect.
@@ -102,7 +136,7 @@ return tidepool.Reject(403, "only the author can edit a post")
 
 ## Column flags and rules
 
-Columns may be `read_only` (clients can't set them; hooks can, since the client's payload is checked before the before hooks run), `hidden` (clients never see them; hooks, functions and webhooks do) and carry Laravel-style validation rules such as `required`, `max:120` or `exists:users,id`. Rules are checked on every insert and update after the before hooks, so a hook can fill a `required` read-only field, and `ctx.DB.Insert`/`Update` are validated too (raw SQL is not).
+Columns may be `read_only` (clients can't set them; hooks can, since the client's payload is checked before the before hooks run), `hidden` (clients never see them; hooks, functions and webhooks do), `owner` (see Read scope) and carry Laravel-style validation rules such as `required`, `max:120` or `exists:users,id`. Rules are checked on every insert and update after the before hooks, so a hook can fill a `required` read-only field, and `ctx.DB.Insert`/`Update` are validated too (raw SQL is not).
 
 ## Example: a webshop
 
@@ -260,6 +294,6 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 `POST /api/v1/projects/{ref}/functions/{slug}/invoke` (MCP: `invoke_function`) runs a function without publishing anything:
 
 - HTTP: `{"method": "POST", "path": "/", "query": {}, "headers": {}, "body": {...}}` returns `{status, headers, body, logs, error, duration_ms}`.
-- Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` (any phase) returns `{accepted, status, error, new, logs, duration_ms}`. Everything the hook writes is rolled back.
+- Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` (any phase) returns `{accepted, status, error, new, logs, duration_ms}`. Everything the hook writes is rolled back. A `before_select` test also returns `scope`, the conditions it set (`[[{column, op, value}, ...], ...]`: every group must hold, any condition within one); pass `"user": {"role": "authenticated", "id": "..."}` to run it as a client.
 
 Every invocation is recorded in the function's logs (`GET .../functions/{slug}/logs`, MCP `get_function_logs`).

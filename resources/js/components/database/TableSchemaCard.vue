@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { ChevronRight, Eye, EyeOff, Zap, Fingerprint, Lock, KeyRound, Link2, ListTree, MoreHorizontal, Plus, ShieldCheck, Clock, Table2, Trash2 } from '@lucide/vue';
+import { ChevronRight, Eye, EyeOff, Zap, Fingerprint, Lock, KeyRound, Link2, ListTree, MoreHorizontal, Plus, ShieldCheck, Clock, Table2, Trash2, UserRound } from '@lucide/vue';
 import { ref } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import TypeBadge from '@/components/TypeBadge.vue';
@@ -91,6 +91,12 @@ const showSql = ref(false);
                         class="inline-flex items-center gap-0.5 rounded border px-1 text-[10px] text-muted-foreground"
                         title="Read-only for clients: only hooks and the service role can set it"
                         ><Lock class="size-2.5" /> read-only</span
+                    >
+                    <span
+                        v-if="c.owner"
+                        class="inline-flex items-center gap-0.5 rounded border border-brand/30 bg-brand/10 px-1 text-[10px] text-brand-text"
+                        title="Owner: set to the signed-in user on insert; clients only see and change their own rows"
+                        ><UserRound class="size-2.5" /> owner</span
                     >
                     <span
                         v-if="c.auto"

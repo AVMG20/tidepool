@@ -111,6 +111,7 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 	w("- Errors: `{\"error\": {\"code\", \"message\"}}`. A hook that rejects a write returns its own status and message.")
 	w("- Foreign keys (the → columns above) are enforced: a write that points at a missing row, or a delete of a row that others still reference (unless they cascade or set null), answers 400 `foreign_key_violation`.")
 	w("- Column access: clients (the anon key and end users) never see `hidden` columns and get 400 when they select, filter or order on one; they can't set `read_only` columns (400 `read_only_column`), which before hooks and the service role fill in instead.")
+	w("- Read scope: on a table with an `owner` column, a client insert sets that column to the signed-in user's id, and clients only read, update, delete and receive realtime changes of their own rows (the anon key sees none and gets 401 on writes). `before_select` hooks narrow what clients read further, or deny it. An update or delete of rows outside the scope changes nothing (0 rows).")
 	w("- Timestamps: a datetime column with default `created()` is set on insert; one with `updated()` is set on insert and refreshed on every REST, MCP or function update (not by raw SQL). Clients can't set either. `timestamps: true` on a new table adds `created_at` and `updated_at`.")
 	w("- Validation: columns may carry Laravel-style rules (`required`, `max:120`, `email`, `in:a,b`, `unique`, `exists:table,column`, ...), checked on every insert and update after before hooks. A failing write answers 422 `{\"error\": {\"code\": \"validation_failed\", \"message\", \"fields\": {\"title\": [\"The title field is required.\"]}, \"row\"?}}` (`row` is the index in a bulk insert).")
 	w("")
@@ -166,7 +167,7 @@ func LLMs(ctx context.Context, project *models.Project) (string, error) {
 
 	w("## Hooks by table")
 	w("")
-	w("Writes run hooks in three phases: `before_*` (in the transaction, before the row is written: validate, reject, fill columns), `after_*` (in the same transaction, after it is written: write other tables atomically or reject to roll back), `on_*` (after commit, asynchronously: emails and external calls). A rejected write answers with the hook's status and message and changes nothing.")
+	w("Writes run hooks in three phases: `before_*` (in the transaction, before the row is written: validate, reject, fill columns), `after_*` (in the same transaction, after it is written: write other tables atomically or reject to roll back), `on_*` (after commit, asynchronously: emails and external calls). A rejected write answers with the hook's status and message and changes nothing. `before_select` runs for client reads and limits which rows they see.")
 	w("")
 	type hook struct {
 		table, event, line string
@@ -239,6 +240,9 @@ func notes(c tursodb.Column) string {
 	if c.Hidden {
 		n = append(n, "hidden from clients")
 	}
+	if c.Owner {
+		n = append(n, "owner (set to the signed-in user; clients only see their own rows)")
+	}
 	switch {
 	case c.ReadOnly && c.Auto != "":
 		n = append(n, "read-only for clients")
@@ -254,7 +258,7 @@ func notes(c tursodb.Column) string {
 func example(t tursodb.Table) string {
 	var parts []string
 	for _, c := range t.Columns {
-		if c.PrimaryKey || c.Default != nil || c.Hidden || c.ReadOnly {
+		if c.PrimaryKey || c.Default != nil || c.Hidden || c.ReadOnly || c.Owner {
 			continue
 		}
 		var v string

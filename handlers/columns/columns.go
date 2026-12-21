@@ -34,7 +34,7 @@ func Store(r *web.Request) *web.Response {
 }
 
 // Update renames a column when the body only has a name, sets its access
-// flags and rules when it only has hidden, read_only and/or rules, and
+// flags and rules when it only has hidden, read_only, owner and/or rules, and
 // otherwise changes it (rebuilding the table); fields left out keep their
 // value.
 func Update(r *web.Request) *web.Response {
@@ -72,10 +72,16 @@ func Update(r *web.Request) *web.Response {
 		var in struct {
 			Hidden   *bool     `json:"hidden"`
 			ReadOnly *bool     `json:"read_only"`
+			Owner    *bool     `json:"owner"`
 			Rules    *[]string `json:"rules"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
-			return access.Deny(http.StatusBadRequest, "hidden and read_only must be booleans and rules a list of strings")
+			return access.Deny(http.StatusBadRequest, "hidden, read_only and owner must be booleans and rules a list of strings")
+		}
+		if in.Owner != nil {
+			if table, err = db.SetColumnOwner(r, tableName, name, *in.Owner); err != nil {
+				return apierr.Response(err)
+			}
 		}
 		if in.Rules != nil {
 			if table, err = db.SetColumnRules(r, tableName, name, *in.Rules); err != nil {
@@ -116,7 +122,7 @@ func Destroy(r *web.Request) *web.Response {
 // table (access flags and rules), so it needs no rebuild.
 func onlyMeta(fields map[string]json.RawMessage) bool {
 	for k := range fields {
-		if k != "hidden" && k != "read_only" && k != "rules" {
+		if k != "hidden" && k != "read_only" && k != "owner" && k != "rules" {
 			return false
 		}
 	}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { router } from '@inertiajs/vue3';
-import { EyeOff, Loader2, Lock } from '@lucide/vue';
+import { EyeOff, Loader2, Lock, UserRound } from '@lucide/vue';
 import RulesEditor from './RulesEditor.vue';
 import { computed, reactive, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
@@ -32,6 +32,7 @@ const form = reactive({
     onDelete: 'NO ACTION',
     hidden: false,
     read_only: false,
+    owner: false,
     rules: [] as string[],
 });
 const saving = ref(false);
@@ -57,10 +58,23 @@ watch(
         form.onDelete = c?.references?.on_delete?.toUpperCase() || 'NO ACTION';
         form.hidden = c?.hidden ?? false;
         form.read_only = c?.read_only ?? false;
+        form.owner = c?.owner ?? false;
         form.rules = [...(c?.rules ?? [])];
     },
     { immediate: true },
 );
+
+/** Another column that is already the table's owner (a table has one). */
+const otherOwner = computed(() => props.table.columns.find((c) => c.owner && c.name !== props.column?.name)?.name ?? null);
+const ownerAllowed = computed(() => form.type === 'text' || form.type === 'uuid');
+const ownerHint = computed(() => {
+    if (otherOwner.value) return `${otherOwner.value} is already this table's owner column.`;
+    if (!ownerAllowed.value) return 'Only text and uuid columns can hold end user ids.';
+    return "Set to the signed-in user on insert. Clients only read, change and get realtime updates of their own rows; they can't set it.";
+});
+watch(ownerAllowed, (ok) => {
+    if (!ok) form.owner = false;
+});
 
 const refTables = computed(() => props.tables.filter((t) => t.type !== 'view'));
 const refColumns = computed(() => refTables.value.find((t) => t.name === form.refTable)?.columns ?? []);
@@ -102,6 +116,7 @@ function definition(): ColumnDef {
                 : null,
         hidden: form.hidden,
         read_only: form.read_only,
+        owner: form.owner,
         rules: [...form.rules],
     };
 }
@@ -124,10 +139,11 @@ function changes(c: Column, def: ColumnDef): Partial<ColumnDef> {
 }
 
 /** Access flags and rules that changed. They are sent on their own so the table isn't rebuilt. */
-function flagChanges(c: Column, def: ColumnDef): Pick<ColumnDef, 'hidden' | 'read_only' | 'rules'> {
-    const out: Pick<ColumnDef, 'hidden' | 'read_only' | 'rules'> = {};
+function flagChanges(c: Column, def: ColumnDef): Pick<ColumnDef, 'hidden' | 'read_only' | 'owner' | 'rules'> {
+    const out: Pick<ColumnDef, 'hidden' | 'read_only' | 'owner' | 'rules'> = {};
     if (!!def.hidden !== !!c.hidden) out.hidden = !!def.hidden;
     if (!!def.read_only !== !!c.read_only) out.read_only = !!def.read_only;
+    if (!!def.owner !== !!c.owner) out.owner = !!def.owner;
     if (JSON.stringify(def.rules ?? []) !== JSON.stringify(c.rules ?? [])) out.rules = def.rules ?? [];
     return out;
 }
@@ -156,13 +172,16 @@ async function submit() {
         }
         saving.value = true;
         let name = props.column.name;
-        if (Object.keys(body).length) {
+        // Rules and access flags go in their own PATCHes, which never rebuild the table. A column
+        // stops being the owner first, so its type can then change to one an owner can't have.
+        const { rules, ...access } = flags;
+        const accessFirst = access.owner === false;
+        if (accessFirst) res = await api.patch<Table>(`${base}/${encodeURIComponent(name)}`, access);
+        if (!res?.error && Object.keys(body).length) {
             res = await api.patch<Table>(`${base}/${encodeURIComponent(name)}`, body);
             if (!res.error && body.name) name = body.name;
         }
-        // Rules and access flags go in their own PATCHes, which never rebuild the table.
-        const { rules, ...access } = flags;
-        if (!res?.error && Object.keys(access).length) {
+        if (!accessFirst && !res?.error && Object.keys(access).length) {
             res = await api.patch<Table>(`${base}/${encodeURIComponent(name)}`, access);
         }
         if (!res?.error && rules) {
@@ -176,6 +195,7 @@ async function submit() {
             references: def.references ?? undefined,
             hidden: def.hidden || undefined,
             read_only: def.read_only || undefined,
+            owner: def.owner || undefined,
             rules: def.rules?.length ? def.rules : undefined,
         };
         res = await api.post<Table>(base, body);
@@ -326,6 +346,25 @@ async function submit() {
                                 </span>
                             </span>
                             <Switch id="col-read-only" v-model="form.read_only" class="mt-0.5" />
+                        </label>
+                        <label
+                            for="col-owner"
+                            :class="[
+                                'flex items-start gap-3 rounded-md border bg-surface-2 px-3 py-2',
+                                (otherOwner || !ownerAllowed) && !form.owner && 'opacity-60',
+                            ]"
+                        >
+                            <UserRound class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                            <span class="flex flex-1 flex-col">
+                                <span class="text-sm">Owner</span>
+                                <span class="text-xs text-muted-foreground">{{ ownerHint }}</span>
+                            </span>
+                            <Switch
+                                id="col-owner"
+                                v-model="form.owner"
+                                class="mt-0.5"
+                                :disabled="(!!otherOwner || !ownerAllowed) && !form.owner"
+                            />
                         </label>
                         <p v-if="editing" class="text-xs text-muted-foreground">Changing only these switches doesn't rebuild the table.</p>
                     </fieldset>

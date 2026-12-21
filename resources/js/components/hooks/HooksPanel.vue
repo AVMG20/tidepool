@@ -1,36 +1,22 @@
 <script setup lang="ts">
-import {
-    AlertTriangle,
-    ArrowRight,
-    BookOpen,
-    Code2,
-    Loader2,
-    MoreHorizontal,
-    Plus,
-    RefreshCw,
-    Unlink,
-    Zap,
-} from '@lucide/vue';
+import { ArrowRight, BookOpen, UserRound, Plus, RefreshCw, Zap } from '@lucide/vue';
 import { computed, onMounted, ref } from 'vue';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { confirm } from '@/composables/useConfirm';
 import { cn } from '@/lib/utils';
 import type { HookEvent } from '@/types';
 import AddHookDialog from './AddHookDialog.vue';
-import { HOOK_OPS, HOOK_PHASES, PHASE_INFO, eventFor, eventLabel, eventSummary, type HookOp } from './templates';
+import HookSlot from './HookSlot.vue';
+import { HOOK_OPS, HOOK_PHASES, PHASE_INFO, READ_INFO, eventFor, eventLabel, type HookOp } from './templates';
 import { useHooks, type Attachment } from './useHooks';
 
-const props = defineProps<{ table: string; isView?: boolean }>();
+const props = defineProps<{
+    table: string;
+    isView?: boolean;
+    /** The table's owner column, which scopes client reads without a hook. */
+    owner?: string | null;
+}>();
 
 const hooks = useHooks();
 const slots = computed(() => hooks.forTable(props.table));
@@ -70,15 +56,27 @@ async function remove(a: Attachment) {
     busy.value = null;
 }
 
-/** The marker drawn before the 2nd and 3rd phase columns. */
-const lifecycle = [
-    { label: 'before', marker: false },
-    { label: 'write', marker: true },
-    { label: 'after', marker: false },
-    { label: 'commit', marker: true },
-    { label: 'on', marker: false },
+/** Reads: read scope → query. Writes: before → write → after → commit → on. Markers are what Tidepool does. */
+const lifecycles = [
+    {
+        name: 'Reads',
+        steps: [
+            { label: 'read scope', marker: false },
+            { label: 'query', marker: true },
+        ],
+    },
+    {
+        name: 'Writes',
+        steps: [
+            { label: 'before', marker: false },
+            { label: 'write', marker: true },
+            { label: 'after', marker: false },
+            { label: 'commit', marker: true },
+            { label: 'on', marker: false },
+        ],
+    },
 ];
-const opLabel: Record<HookOp, string> = { insert: 'Insert', update: 'Update', delete: 'Delete' };
+const opLabel: Record<HookOp, string> = { select: 'Select', insert: 'Insert', update: 'Update', delete: 'Delete' };
 </script>
 
 <template>
@@ -91,7 +89,8 @@ const opLabel: Record<HookOp, string> = { insert: 'Insert', update: 'Update', de
                     </h2>
                     <p class="mt-1 max-w-3xl text-sm text-muted-foreground">
                         Go functions that run on every write to this table, whether it comes from REST, MCP, the dashboard
-                        or another function. Each write passes through three phases; raw SQL skips them.
+                        or another function. Each write passes through three phases; raw SQL skips them. A read hook
+                        decides which rows clients can see.
                     </p>
                 </div>
                 <div class="flex items-center gap-1.5">
@@ -117,7 +116,7 @@ const opLabel: Record<HookOp, string> = { insert: 'Insert', update: 'Update', de
             </header>
 
             <p v-if="isView" class="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
-                {{ table }} is a view. Views can't be written to, so hooks attached here never run.
+                {{ table }} is a view. Views can't be written to, so write hooks attached here never run; a read hook still scopes what clients read.
             </p>
             <p
                 v-if="hooks.error.value"
@@ -127,23 +126,68 @@ const opLabel: Record<HookOp, string> = { insert: 'Insert', update: 'Update', de
                 Couldn't load functions: {{ hooks.error.value }}
             </p>
 
-            <!-- Lifecycle: before → [write] → after → [commit] → on -->
-            <ol class="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground" aria-label="Write lifecycle">
-                <template v-for="(step, i) in lifecycle" :key="step.label">
-                    <ArrowRight v-if="i > 0" class="size-3 text-subtle-foreground" aria-hidden="true" />
-                    <li
-                        :class="
-                            cn(
-                                'rounded px-1.5 py-0.5',
-                                step.marker ? 'text-subtle-foreground' : 'border bg-surface-2 text-foreground',
-                                step.label === 'commit' && 'text-brand-text',
-                            )
-                        "
-                    >
-                        {{ step.label }}
-                    </li>
-                </template>
-            </ol>
+            <!-- Lifecycles: read scope → [query]; before → [write] → after → [commit] → on -->
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <ol
+                    v-for="cycle in lifecycles"
+                    :key="cycle.name"
+                    class="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+                    :aria-label="`${cycle.name} lifecycle`"
+                >
+                    <span class="mr-0.5 font-sans text-[11px] text-subtle-foreground">{{ cycle.name }}</span>
+                    <template v-for="(step, i) in cycle.steps" :key="step.label">
+                        <ArrowRight v-if="i > 0" class="size-3 text-subtle-foreground" aria-hidden="true" />
+                        <li
+                            :class="
+                                cn(
+                                    'rounded px-1.5 py-0.5',
+                                    step.marker ? 'text-subtle-foreground' : 'border bg-surface-2 text-foreground',
+                                    step.label === 'commit' && 'text-brand-text',
+                                )
+                            "
+                        >
+                            {{ step.label }}
+                        </li>
+                    </template>
+                </ol>
+            </div>
+
+            <section aria-labelledby="phase-read" class="grid gap-4 xl:grid-cols-3">
+                <div class="flex min-w-0 flex-col gap-2">
+                    <div class="flex min-h-12 flex-col px-1">
+                        <h3 id="phase-read" class="flex items-center gap-2 text-sm font-medium">
+                            {{ READ_INFO.title }}
+                            <span class="font-mono text-[11px] font-normal text-subtle-foreground">before_select</span>
+                        </h3>
+                        <span class="text-[11px] leading-4 text-muted-foreground">{{ READ_INFO.when }}. {{ READ_INFO.can }}</span>
+                    </div>
+                    <HookSlot
+                        event="before_select"
+                        :title="opLabel.select"
+                        :attachments="slots.before_select"
+                        :busy="busy"
+                        @add="add"
+                        @toggle="toggle"
+                        @remove="remove"
+                    />
+                </div>
+                <div v-if="!isView" class="flex min-w-0 flex-col gap-2 xl:col-span-2 xl:pt-14">
+                    <div class="flex items-start gap-2.5 rounded-lg border border-dashed px-3 py-2.5 text-xs leading-5 text-muted-foreground">
+                        <UserRound class="mt-0.5 size-3.5 shrink-0 text-subtle-foreground" />
+                        <p v-if="owner">
+                            <span class="font-mono text-foreground">{{ owner }}</span> is the owner column: clients only
+                            read, update and delete their own rows, and new rows belong to the signed-in user. A read
+                            hook narrows this further.
+                        </p>
+                        <p v-else>
+                            No code needed for "only your own rows": open a text or uuid column such as
+                            <span class="font-mono text-foreground">user_id</span> and turn on
+                            <span class="text-foreground">Owner</span>. Without an owner column or a read hook, every client
+                            can read every row.
+                        </p>
+                    </div>
+                </div>
+            </section>
 
             <div class="grid gap-4 xl:grid-cols-3">
                 <template v-for="phase in HOOK_PHASES" :key="phase">
@@ -158,101 +202,18 @@ const opLabel: Record<HookOp, string> = { insert: 'Insert', update: 'Update', de
                             </span>
                         </div>
 
-                        <div
+                        <HookSlot
                             v-for="op in HOOK_OPS"
                             :key="op"
-                            role="group"
-                            class="flex flex-col rounded-lg border bg-card"
-                            :aria-label="eventLabel(eventFor(phase, op))"
-                        >
-                            <div class="flex items-center gap-2 border-b px-3 py-1.5">
-                                <span class="text-[13px] font-medium">{{ opLabel[op] }}</span>
-                                <span class="truncate font-mono text-[10px] text-subtle-foreground">{{ eventFor(phase, op) }}</span>
-                                <span
-                                    v-if="slots[eventFor(phase, op)].length"
-                                    class="rounded-full bg-brand/10 px-1.5 text-[10px] font-medium text-brand-text tabular-nums"
-                                    >{{ slots[eventFor(phase, op)].length }}</span
-                                >
-                                <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    class="ml-auto"
-                                    :disabled="isView"
-                                    :aria-label="`Add a ${eventFor(phase, op)} hook`"
-                                    @click="add(eventFor(phase, op))"
-                                >
-                                    <Plus /> Add
-                                </Button>
-                            </div>
-
-                            <div
-                                v-if="!hooks.loaded.value"
-                                class="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
-                            >
-                                <Loader2 class="size-3.5 animate-spin" /> Loading…
-                            </div>
-                            <p
-                                v-else-if="!slots[eventFor(phase, op)].length"
-                                class="px-3 py-2.5 text-xs leading-5 text-subtle-foreground"
-                            >
-                                {{ eventSummary(eventFor(phase, op)) }}
-                            </p>
-                            <ul v-else class="divide-y">
-                                <li
-                                    v-for="a in slots[eventFor(phase, op)]"
-                                    :key="`${a.fn.id}-${a.table}`"
-                                    :class="cn('flex items-center gap-2 px-3 py-2', !a.fn.enabled && 'opacity-60')"
-                                >
-                                    <Code2 class="size-3.5 shrink-0 text-muted-foreground" />
-                                    <Link
-                                        :href="hooks.editUrl(a.fn.slug)"
-                                        class="min-w-0 truncate font-mono text-xs text-foreground hover:text-brand-text hover:underline"
-                                        >{{ a.fn.slug }}</Link
-                                    >
-                                    <Badge v-if="a.table === '*'" variant="outline" title="Attached to every table"
-                                        >all tables</Badge
-                                    >
-                                    <Tooltip v-if="a.fn.build_error">
-                                        <TooltipTrigger as-child>
-                                            <AlertTriangle class="size-3.5 shrink-0 text-destructive" aria-label="Build error" />
-                                        </TooltipTrigger>
-                                        <TooltipContent class="max-w-sm font-mono">{{ a.fn.build_error }}</TooltipContent>
-                                    </Tooltip>
-                                    <span class="ml-auto flex shrink-0 items-center gap-1.5">
-                                        <Loader2
-                                            v-if="busy?.startsWith(`${a.fn.id}:`)"
-                                            class="size-3.5 animate-spin text-muted-foreground"
-                                        />
-                                        <Switch
-                                            :model-value="a.fn.enabled"
-                                            :aria-label="`${a.fn.enabled ? 'Disable' : 'Enable'} ${a.fn.slug}`"
-                                            :disabled="!!busy"
-                                            @update:model-value="toggle(a, $event)"
-                                        />
-                                        <DropdownMenu>
-                                            <DropdownMenuTrigger as-child>
-                                                <Button variant="ghost" size="icon-xs" :aria-label="`${a.fn.slug} options`"
-                                                    ><MoreHorizontal
-                                                /></Button>
-                                            </DropdownMenuTrigger>
-                                            <DropdownMenuContent align="end" class="w-52">
-                                                <DropdownMenuItem as-child>
-                                                    <Link :href="hooks.editUrl(a.fn.slug)"><Code2 /> Open in editor</Link>
-                                                </DropdownMenuItem>
-                                                <DropdownMenuSeparator />
-                                                <DropdownMenuItem
-                                                    class="text-destructive focus:text-destructive"
-                                                    @select="remove(a)"
-                                                >
-                                                    <Unlink />
-                                                    {{ a.table === '*' ? 'Remove from all tables' : 'Remove from this table' }}
-                                                </DropdownMenuItem>
-                                            </DropdownMenuContent>
-                                        </DropdownMenu>
-                                    </span>
-                                </li>
-                            </ul>
-                        </div>
+                            :event="eventFor(phase, op)"
+                            :title="opLabel[op]"
+                            :attachments="slots[eventFor(phase, op)]"
+                            :is-view="isView"
+                            :busy="busy"
+                            @add="add"
+                            @toggle="toggle"
+                            @remove="remove"
+                        />
                     </section>
                 </template>
             </div>

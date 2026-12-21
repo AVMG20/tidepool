@@ -82,7 +82,8 @@ type Query struct {
 	Nearest *Nearest `json:"nearest"`
 
 	// Actor is who reads; clients (anon and authenticated) don't see hidden
-	// columns. The zero value is a trusted server-side reader.
+	// columns and only read the rows in their read scope (see ReadScope).
+	// The zero value is a trusted server-side reader.
 	Actor Actor `json:"-"`
 }
 
@@ -118,7 +119,11 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 		cols = strings.Join(quoted, ", ")
 	}
 
-	where, args, err := whereSQL(t, q.Actor, q.Filters)
+	scope, err := d.ReadScope(ctx, t, q.Actor)
+	if err != nil {
+		return nil, 0, err
+	}
+	where, args, err := whereSQL(t, q.Actor, q.Filters, scope)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -203,6 +208,11 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 	if len(records) == 0 {
 		return []map[string]any{}, nil
 	}
+	if actor.IsClient() && actor.UserID == "" {
+		if err := signIn(t); err != nil {
+			return nil, err
+		}
+	}
 
 	ctx, scope, err := d.begin(ctx)
 	if err != nil {
@@ -215,6 +225,9 @@ func (d *DB) Insert(ctx context.Context, table string, records []map[string]any,
 	var out []map[string]any
 	for i, rec := range records {
 		if err := writable(t, actor, rec); err != nil {
+			return nil, err
+		}
+		if rec, err = owned(t, actor, rec); err != nil {
 			return nil, err
 		}
 		w := &Write{Project: d.Ref, Phase: "before", Op: "insert", Table: t, New: rec, Actor: actor, Tx: tx}
@@ -299,6 +312,10 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 	if err := writable(t, actor, values); err != nil {
 		return nil, err
 	}
+	visible, err := d.writeScope(ctx, t, actor)
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, scope, err := d.begin(ctx)
 	if err != nil {
@@ -307,7 +324,7 @@ func (d *DB) Update(ctx context.Context, table string, filters []Filter, values 
 	defer scope.rollback()
 	tx := scope.tx
 
-	olds, rowids, err := d.matching(ctx, tx, t, actor, filters)
+	olds, rowids, err := d.matching(ctx, tx, t, actor, filters, visible)
 	if err != nil {
 		return nil, err
 	}
@@ -389,6 +406,10 @@ func (d *DB) Delete(ctx context.Context, table string, filters []Filter, actor A
 	if len(filters) == 0 {
 		return nil, fmt.Errorf("%w: delete needs at least one filter", ErrInvalid)
 	}
+	visible, err := d.writeScope(ctx, t, actor)
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, scope, err := d.begin(ctx)
 	if err != nil {
@@ -397,7 +418,7 @@ func (d *DB) Delete(ctx context.Context, table string, filters []Filter, actor A
 	defer scope.rollback()
 	tx := scope.tx
 
-	olds, rowids, err := d.matching(ctx, tx, t, actor, filters)
+	olds, rowids, err := d.matching(ctx, tx, t, actor, filters, visible)
 	if err != nil {
 		return nil, err
 	}
@@ -437,8 +458,20 @@ func (d *DB) writableTable(ctx context.Context, table string) (*Table, error) {
 	return t, nil
 }
 
-func (d *DB) matching(ctx context.Context, tx *sql.Tx, t *Table, actor Actor, filters []Filter) ([]map[string]any, []int64, error) {
-	where, args, err := whereSQL(t, actor, filters)
+// writeScope is the read scope of a client's update or delete: it can only
+// change rows it can see. The anon key can't change rows of a table with
+// an owner column at all.
+func (d *DB) writeScope(ctx context.Context, t *Table, actor Actor) (Scope, error) {
+	if actor.IsClient() && actor.UserID == "" {
+		if err := signIn(t); err != nil {
+			return nil, err
+		}
+	}
+	return d.ReadScope(ctx, t, actor)
+}
+
+func (d *DB) matching(ctx context.Context, tx *sql.Tx, t *Table, actor Actor, filters []Filter, scope Scope) ([]map[string]any, []int64, error) {
+	where, args, err := whereSQL(t, actor, filters, scope)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -479,81 +512,111 @@ func unknownColumns(t *Table, rec map[string]any) error {
 	return nil
 }
 
-func whereSQL(t *Table, actor Actor, filters []Filter) (string, []any, error) {
-	if len(filters) == 0 {
-		return "", nil, nil
-	}
-
+// whereSQL turns the reader's filters and read scope into a WHERE clause.
+// The scope's filters may use hidden columns: they come from the table's
+// owner column and hooks, not from the reader.
+func whereSQL(t *Table, actor Actor, filters []Filter, scope Scope) (string, []any, error) {
 	var parts []string
 	var args []any
 	for _, f := range filters {
-		c := t.Column(f.Column)
-		if c == nil || visible(t, actor, f.Column) != nil {
+		if t.Column(f.Column) == nil || visible(t, actor, f.Column) != nil {
 			return "", nil, fmt.Errorf("%w: cannot filter on unknown column %q%s", ErrInvalid, f.Column, suggest(f.Column, t.columnNames(actor), "columns"))
 		}
-		op, negate := strings.CutPrefix(strings.ToLower(f.Op), "not.")
-		col := quote(c.Name)
-
-		var expr string
-		switch op {
-		case "eq", "neq", "gt", "gte", "lt", "lte":
-			sym := map[string]string{"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
-			mark, arg, err := encode(*c, f.Value)
-			if err != nil {
-				return "", nil, err
-			}
-			expr = col + " " + sym + " " + mark
-			args = append(args, arg)
-		case "like", "ilike":
-			pattern := strings.ReplaceAll(fmt.Sprint(f.Value), "*", "%")
-			if op == "like" {
-				expr = col + " GLOB ?"
-				pattern = strings.ReplaceAll(pattern, "%", "*")
-			} else {
-				expr = col + " LIKE ?"
-			}
-			args = append(args, pattern)
-		case "is":
-			switch strings.ToLower(fmt.Sprint(f.Value)) {
-			case "null", "<nil>":
-				expr = col + " IS NULL"
-			case "true":
-				expr = col + " = 1"
-			case "false":
-				expr = col + " = 0"
-			default:
-				return "", nil, fmt.Errorf("%w: is accepts null, true or false", ErrInvalid)
-			}
-		case "in":
-			vals, err := listValue(f.Value)
-			if err != nil {
-				return "", nil, err
-			}
-			if len(vals) == 0 {
-				expr = "0"
-				break
-			}
-			marks := make([]string, len(vals))
-			for i, v := range vals {
-				mark, arg, err := encode(*c, v)
-				if err != nil {
-					return "", nil, err
-				}
-				marks[i] = mark
-				args = append(args, arg)
-			}
-			expr = col + " IN (" + strings.Join(marks, ", ") + ")"
-		default:
-			return "", nil, fmt.Errorf("%w: unknown filter operator %q (use eq, neq, gt, gte, lt, lte, like, ilike, is or in, optionally prefixed with not.)", ErrInvalid, f.Op)
-		}
-
-		if negate {
-			expr = "NOT (" + expr + ")"
+		expr, a, err := filterSQL(t.Column(f.Column), f)
+		if err != nil {
+			return "", nil, err
 		}
 		parts = append(parts, expr)
+		args = append(args, a...)
+	}
+	for _, group := range scope {
+		alternatives := make([]string, 0, len(group))
+		for _, f := range group {
+			c := t.Column(f.Column)
+			if c == nil {
+				return "", nil, fmt.Errorf("%w: read scope: column %q does not exist on %s", ErrInvalid, f.Column, t.Name)
+			}
+			expr, a, err := filterSQL(c, f)
+			if err != nil {
+				return "", nil, err
+			}
+			alternatives = append(alternatives, expr)
+			args = append(args, a...)
+		}
+		if len(alternatives) == 0 {
+			alternatives = append(alternatives, "0")
+		}
+		parts = append(parts, "("+strings.Join(alternatives, " OR ")+")")
 	}
 
+	if len(parts) == 0 {
+		return "", nil, nil
+	}
 	return " WHERE " + strings.Join(parts, " AND "), args, nil
+}
+
+func filterSQL(c *Column, f Filter) (string, []any, error) {
+	var args []any
+	op, negate := strings.CutPrefix(strings.ToLower(f.Op), "not.")
+	col := quote(c.Name)
+
+	var expr string
+	switch op {
+	case "eq", "neq", "gt", "gte", "lt", "lte":
+		sym := map[string]string{"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
+		mark, arg, err := encode(*c, f.Value)
+		if err != nil {
+			return "", nil, err
+		}
+		expr = col + " " + sym + " " + mark
+		args = append(args, arg)
+	case "like", "ilike":
+		pattern := strings.ReplaceAll(fmt.Sprint(f.Value), "*", "%")
+		if op == "like" {
+			expr = col + " GLOB ?"
+			pattern = strings.ReplaceAll(pattern, "%", "*")
+		} else {
+			expr = col + " LIKE ?"
+		}
+		args = append(args, pattern)
+	case "is":
+		switch strings.ToLower(fmt.Sprint(f.Value)) {
+		case "null", "<nil>":
+			expr = col + " IS NULL"
+		case "true":
+			expr = col + " = 1"
+		case "false":
+			expr = col + " = 0"
+		default:
+			return "", nil, fmt.Errorf("%w: is accepts null, true or false", ErrInvalid)
+		}
+	case "in":
+		vals, err := listValue(f.Value)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(vals) == 0 {
+			expr = "0"
+			break
+		}
+		marks := make([]string, len(vals))
+		for i, v := range vals {
+			mark, arg, err := encode(*c, v)
+			if err != nil {
+				return "", nil, err
+			}
+			marks[i] = mark
+			args = append(args, arg)
+		}
+		expr = col + " IN (" + strings.Join(marks, ", ") + ")"
+	default:
+		return "", nil, fmt.Errorf("%w: unknown filter operator %q (use eq, neq, gt, gte, lt, lte, like, ilike, is or in, optionally prefixed with not.)", ErrInvalid, f.Op)
+	}
+
+	if negate {
+		expr = "NOT (" + expr + ")"
+	}
+	return expr, args, nil
 }
 
 func listValue(v any) ([]any, error) {

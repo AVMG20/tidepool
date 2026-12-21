@@ -32,13 +32,14 @@ var changeEvents = []string{"INSERT", "UPDATE", "DELETE", "SCHEMA"}
 
 // Hub tracks the open connections' channels and presence.
 type Hub struct {
+	turso    *tursodb.Manager
 	bus      *tursodb.Bus
 	mu       sync.Mutex
 	channels map[string]map[*conn]json.RawMessage
 }
 
-func NewHub(bus *tursodb.Bus) *Hub {
-	return &Hub{bus: bus, channels: map[string]map[*conn]json.RawMessage{}}
+func NewHub(turso *tursodb.Manager) *Hub {
+	return &Hub{turso: turso, bus: turso.Bus, channels: map[string]map[*conn]json.RawMessage{}}
 }
 
 // message is any client or server message; unused fields are omitted.
@@ -72,20 +73,24 @@ type subscription struct {
 type conn struct {
 	id     string
 	ref    string
-	client bool // an anon key or end user, who doesn't see hidden columns
 	hub    *Hub
 	out    chan message
 	cancel context.CancelFunc
 
 	mu       sync.Mutex
+	actor    tursodb.Actor
+	client   bool                  // an anon key or end user, who doesn't see hidden columns and is read-scoped
+	scopes   map[string]tableScope // read scopes by table, for clients
+	identity int                   // counts authentications, so a stale scope isn't kept
 	subs     map[string]subscription
 	channels map[string]bool
 }
 
 // Serve upgrades the request to a WebSocket for project ref and runs it
-// until the client leaves. The caller has already checked the key; client
-// is true for anon keys and end users, who don't see hidden columns.
-func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string, client bool) {
+// until the client leaves. The caller has already checked the key; actor is
+// who it belongs to. Clients (anon keys and end users) don't see hidden
+// columns and only get the changes of rows in their read scope.
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string, actor tursodb.Actor) {
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -96,7 +101,8 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, ref string, client b
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	c := &conn{id: rand.Text()[:12], ref: ref, client: client, hub: h, out: make(chan message, queue), cancel: cancel, subs: map[string]subscription{}, channels: map[string]bool{}}
+	c := &conn{id: rand.Text()[:12], ref: ref, hub: h, out: make(chan message, queue), cancel: cancel, subs: map[string]subscription{}, channels: map[string]bool{}}
+	c.authenticate(actor)
 	changes, stop := h.bus.Subscribe(ref)
 	defer stop()
 	defer h.leaveAll(c)
@@ -118,7 +124,7 @@ func (c *conn) read(ctx context.Context, ws *websocket.Conn) {
 			c.send(message{Type: "error", Message: "messages must be JSON objects: " + err.Error()})
 			continue
 		}
-		if err := c.handle(m); err != nil {
+		if err := c.handle(ctx, m); err != nil {
 			c.send(message{Type: "error", ID: m.ID, Channel: m.Channel, Message: err.Error()})
 		}
 	}
@@ -147,7 +153,7 @@ func (c *conn) write(ctx context.Context, ws *websocket.Conn, changes <-chan tur
 			if !ok {
 				return
 			}
-			batch = c.matching(ch)
+			batch = c.matching(ctx, ch)
 		}
 
 		for _, m := range batch {
@@ -174,12 +180,12 @@ func (c *conn) send(m message) {
 	}
 }
 
-func (c *conn) handle(m message) error {
+func (c *conn) handle(ctx context.Context, m message) error {
 	switch m.Type {
 	case "ping":
 		c.send(message{Type: "pong", ID: m.ID})
 	case "subscribe":
-		if err := c.subscribe(m); err != nil {
+		if err := c.subscribe(ctx, m); err != nil {
 			return err
 		}
 		c.send(message{Type: "ack", ID: m.ID})
@@ -210,7 +216,7 @@ func (c *conn) handle(m message) error {
 	return nil
 }
 
-func (c *conn) subscribe(m message) error {
+func (c *conn) subscribe(ctx context.Context, m message) error {
 	if m.ID == "" {
 		return errors.New("subscribe needs an id")
 	}
@@ -238,6 +244,11 @@ func (c *conn) subscribe(m message) error {
 	if err != nil {
 		return err
 	}
+	if m.Table != "*" {
+		if _, err := c.rescope(ctx, m.Table); err != nil {
+			return err
+		}
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -248,7 +259,12 @@ func (c *conn) subscribe(m message) error {
 	return nil
 }
 
-func (c *conn) matching(ch tursodb.Change) []message {
+func (c *conn) matching(ctx context.Context, ch tursodb.Change) []message {
+	ch, ok := c.scoped(ctx, ch)
+	if !ok {
+		return nil
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

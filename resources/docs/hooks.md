@@ -1,6 +1,6 @@
 # Table hooks
 
-A hook is a Go function that runs on every write to a table, whether it comes from the REST API, an agent over MCP, the dashboard or another function. Hooks are where a Tidepool project keeps its business rules.
+A hook is a Go function that runs on every write to a table, whether it comes from the REST API, an agent over MCP, the dashboard or another function. Hooks are where a Tidepool project keeps its business rules. A read hook, `before_select`, decides which rows your app's users can read.
 
 ## Adding a hook
 
@@ -26,6 +26,34 @@ Every insert, update and delete passes through three phases:
 | on | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously | no |
 
 Use **before** to validate and fill in values, **after** to change other tables in the same transaction, and **on** for emails and HTTP calls that must not slow down or break the write. Raw SQL (`/sql`, `ctx.DB.Exec` outside a hook) skips hooks.
+
+## Scoping reads
+
+Write hooks don't run on reads, so without a read scope any client can read every row. Two ways to limit it, for clients only (the anon key and signed-in users; the service role, MCP, the dashboard and functions always see everything):
+
+**The owner column, no code.** Turn on **Owner** for a text or uuid column such as `user_id` (column settings, or `{"owner": true}` on the column API). A signed-in user's insert sets it to their id, they can't set or change it, and they only read, update, delete and receive realtime changes of their own rows. The anon key sees nothing and gets 401 on writes.
+
+```bash
+curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/tables/todos/columns/user_id \
+  -H "Authorization: Bearer tp_sk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"owner": true}'
+```
+
+**A `before_select` hook, for anything else.** It runs before every client read and adds conditions with `w.Where`, `w.Filter` and `w.Or`. Posts are visible if they are public or yours:
+
+```go
+func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
+	if ctx.User.ID == "" {
+		w.Where("public", true) // the anon key
+		return nil
+	}
+	w.Or(tidepool.Eq("public", true), tidepool.Eq("user_id", ctx.User.ID))
+	return nil
+}
+```
+
+The conditions are ANDed with the client's own filters, and apply to selects, counts, `nearest`, the rows a client's update or delete can touch (others are left alone: 0 rows), and realtime. `tidepool.Reject(401, "sign in first")` denies the read; an error or timeout denies it too. Conditions are plain column comparisons (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `is`), so they may use hidden columns, and the owner column and read hooks stack.
 
 ## The hook function
 
@@ -131,10 +159,23 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/o
 
 The response is `{accepted, status, error, new, logs, duration_ms}`; `new` shows the row as the hook left it.
 
+A `before_select` test returns the `scope` it set. Pass `user` to run it as a client:
+
+```bash
+curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/posts-visible/invoke \
+  -H "Authorization: Bearer tp_sk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"event": "before_select", "table": "posts", "user": {"role": "authenticated", "id": "u1"}}'
+```
+
+```json
+{"accepted": true, "status": 200, "scope": [[{"column": "public", "op": "eq", "value": true}, {"column": "user_id", "op": "eq", "value": "u1"}]], "logs": [], "duration_ms": 0.4}
+```
+
 ## Disabling a hook
 
 Turn a function off with the switch in the Hooks view, or `PATCH .../functions/<slug>` with `{"enabled": false}`. A disabled function skips all of its hooks and its HTTP endpoint. To detach it from one table, remove that `{table, event}` from its `hooks`.
 
 ## Limits
 
-Hooks time out after 2 seconds; a before or after hook that times out rejects the write. `on_*` hooks are best-effort: they run once, and failures show up in the function's logs. An `on_*` hook that writes to the table it watches triggers itself again, so guard against loops.
+Hooks time out after 2 seconds; a before or after hook that times out rejects the write, and a read hook that times out denies the read. Read hooks only write to the function's logs when they fail or log something. `on_*` hooks are best-effort: they run once, and failures show up in the function's logs. An `on_*` hook that writes to the table it watches triggers itself again, so guard against loops.

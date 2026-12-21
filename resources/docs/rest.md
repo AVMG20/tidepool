@@ -145,6 +145,31 @@ You can also set them when you create a column, as part of the column definition
 { "name": "internal_notes", "type": "text", "hidden": true }
 ```
 
+## Read scope: only your own rows
+
+Without a read scope, a client can read every row of a table. Mark the column that holds the user's id as the table's **owner** and each signed-in user only sees their own rows:
+
+```bash
+curl -X PATCH https://your-tidepool.example.com/api/v1/projects/<ref>/tables/todos/columns/user_id \
+  -H "Authorization: Bearer $TIDEPOOL_SERVICE_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"owner": true}'
+```
+
+```ts
+await tp.from('todos').insert({ title: 'Ship it' })  // user_id is set to the signed-in user
+const { data } = await tp.from('todos').select()     // only this user's todos
+await tp.from('todos').delete().eq('id', 42)         // [] if todo 42 is someone else's
+```
+
+| Client | Owner column |
+| --- | --- |
+| signed-in user | inserts get their id; reads, counts, `nearest`, updates and deletes only reach their rows; sending the column fails with `read_only_column` |
+| anon key | reads nothing; writes answer `401` |
+| service role, dashboard, MCP, functions | everything, and they set the column themselves |
+
+A table has at most one owner column, of type `text` or `uuid`. For other rules, such as "public or yours", write a [`before_select` hook](/docs/hooks#scoping-reads); it stacks with the owner column.
+
 ## Validation rules
 
 Give a column Laravel-style rules and every insert and update checks them, whoever writes: anon keys, users, the service role, MCP and functions. They run after before hooks, so a hook can fill in a value first. Raw SQL skips them.

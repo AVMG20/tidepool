@@ -170,6 +170,7 @@ An `on_*` hook that writes to the table it watches triggers itself again, so gua
 
 | Event | Runs | Can reject |
 | --- | --- | --- |
+| `before_select` | before every client read (anon key and end users), see [scoping reads](/docs/hooks#scoping-reads) | yes, denies the read |
 | `before_insert`, `before_update`, `before_delete` | in the transaction, before the row is written | yes |
 | `after_insert`, `after_update`, `after_delete` | in the same transaction, after the row is written | yes, rolls everything back |
 | `on_insert`, `on_update`, `on_delete` | after commit, asynchronously, best-effort | no |
@@ -245,7 +246,9 @@ curl https://your-tidepool.example.com/api/v1/projects/<ref>/functions/subscribe
 
 ### tidepool.Write
 
-`Op` (`insert`, `update`, `delete`), `Table`, `New` (the values being written; only the changed columns on updates), `Old` (the current row on updates and deletes), `User` and `Source`.
+`Op` (`select`, `insert`, `update`, `delete`), `Table`, `New` (the values being written; only the changed columns on updates), `Old` (the current row on updates and deletes), `User` and `Source`.
+
+In a `before_select` hook, `w.Where(column, value)`, `w.Filter(column, op, value)` and `w.Or(tidepool.Eq(...), tidepool.Eq(...))` limit the rows the client reads. Conditions: `tidepool.Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `In(column, values...)` and `Is(column, nil|true|false)`.
 
 Values in `New` arrive as the client sent them (`float64` numbers, `bool` booleans). Values read with `ctx.DB` are SQL values: `int64`, `float64`, `string`, `[]byte` or `nil`, with booleans as `int64` 0 or 1.
 

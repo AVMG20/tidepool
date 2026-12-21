@@ -29,6 +29,21 @@ tp.channel('list-7')
   .subscribe()
 ```
 
+## Read scope
+
+Clients (the anon key and signed-in users) only receive changes of rows they may read, under the table's [owner column and `before_select` hooks](/docs/hooks#scoping-reads). The scope is worked out once per subscription, when you subscribe (and again when the connection signs in as someone else); a read hook that rejects refuses the subscription with an `error`.
+
+When an update moves a row out of the user's scope, the change still arrives, with `record: null`, so you can drop the row without seeing its new values:
+
+```ts
+.on('change', { table: 'todos', event: 'UPDATE' }, (change) => {
+  if (change.record === null) removeTodo(change.old_record)
+  else replaceTodo(change.record)
+})
+```
+
+A row that moves into the scope arrives with `old_record: null`.
+
 ## The change payload
 
 ```json

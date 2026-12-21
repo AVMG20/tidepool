@@ -227,7 +227,7 @@ func rowSchema(t tursodb.Table, insert bool) object {
 	props := object{}
 	var required []string
 	for _, c := range t.Columns {
-		if insert && c.ReadOnly {
+		if insert && (c.ReadOnly || c.Owner) {
 			continue
 		}
 		s := columnSchema(c)
@@ -238,7 +238,11 @@ func rowSchema(t tursodb.Table, insert bool) object {
 		case tursodb.AutoUpdated:
 			s["description"] = s["description"].(string) + ", set when the row is created and on every update"
 		}
-		if c.ReadOnly {
+		switch {
+		case c.Owner:
+			s["readOnly"] = true
+			s["description"] = s["description"].(string) + ", owner: set to the signed-in user on insert; clients only see their own rows"
+		case c.ReadOnly:
 			s["readOnly"] = true
 			s["description"] = s["description"].(string) + ", read-only (set by hooks or the service role)"
 		}

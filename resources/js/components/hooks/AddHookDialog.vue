@@ -18,7 +18,18 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { HOOK_EVENTS, type HookEvent } from '@/types';
-import { eventLabel, eventSummary, hookDescription, hookSlug, hookTemplate, parseEvent, PHASE_INFO } from './templates';
+import {
+    eventLabel,
+    eventSummary,
+    hookDescription,
+    hookSlug,
+    hookTemplate,
+    parseEvent,
+    PHASE_INFO,
+    READ_INFO,
+    READ_TEMPLATES,
+    type ReadTemplate,
+} from './templates';
 import { useHooks } from './useHooks';
 
 const props = defineProps<{
@@ -32,6 +43,7 @@ const hooks = useHooks();
 
 const mode = ref<'new' | 'existing'>('new');
 const event = ref<HookEvent>('before_insert');
+const readTemplate = ref<ReadTemplate>('own');
 const slug = ref('');
 const description = ref('');
 const existing = ref('');
@@ -41,9 +53,11 @@ const error = ref<string | null>(null);
 const slugValid = computed(() => /^[a-z0-9][a-z0-9_-]{0,62}$/.test(slug.value));
 const summary = computed(() => {
     const p = parseEvent(event.value)!;
-    return `${PHASE_INFO[p.phase].when}. ${eventSummary(event.value)}`;
+    const when = p.op === 'select' ? READ_INFO.when : PHASE_INFO[p.phase].when;
+    return `${when}. ${eventSummary(event.value)}`;
 });
-const source = computed(() => hookTemplate(props.table, event.value));
+const isRead = computed(() => event.value === 'before_select');
+const source = computed(() => hookTemplate(props.table, event.value, readTemplate.value));
 const tableLabel = computed(() => (props.table === '*' ? 'every table' : props.table));
 
 /** Functions not yet attached to this table + event. */
@@ -60,6 +74,7 @@ watch(
         void hooks.ensureLoaded();
         event.value = props.event ?? 'before_insert';
         mode.value = 'new';
+        readTemplate.value = 'own';
         existing.value = '';
         error.value = null;
         slug.value = hookSlug(props.table, event.value);
@@ -117,7 +132,11 @@ async function submit() {
             <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
                 <DialogHeader>
                     <DialogTitle>Add a hook to {{ tableLabel }}</DialogTitle>
-                    <DialogDescription>
+                    <DialogDescription v-if="isRead">
+                        A read hook is a Go function that decides which rows clients (the anon key and signed-in users)
+                        can read, update, delete and receive over realtime.
+                    </DialogDescription>
+                    <DialogDescription v-else>
                         Hooks are Go functions that run on every write to the table, whether it comes from REST, MCP,
                         the dashboard or another function.
                     </DialogDescription>
@@ -166,6 +185,25 @@ async function submit() {
                 </div>
 
                 <template v-if="mode === 'new'">
+                    <div v-if="isRead" role="radiogroup" aria-label="Template" class="grid gap-2 sm:grid-cols-2">
+                        <button
+                            v-for="tpl in READ_TEMPLATES"
+                            :key="tpl.id"
+                            type="button"
+                            role="radio"
+                            :aria-checked="readTemplate === tpl.id"
+                            :class="
+                                cn(
+                                    'flex flex-col gap-0.5 rounded-lg border bg-surface-2 px-3 py-2 text-left hover:border-border-strong',
+                                    readTemplate === tpl.id && 'border-brand/60 bg-brand/5',
+                                )
+                            "
+                            @click="readTemplate = tpl.id"
+                        >
+                            <span class="text-sm font-medium">{{ tpl.title }}</span>
+                            <span class="text-xs text-muted-foreground">{{ tpl.description }}</span>
+                        </button>
+                    </div>
                     <div class="grid gap-3 sm:grid-cols-2">
                         <Field label="Slug" for="hook-slug" hint="Lowercase letters, digits, dashes and underscores.">
                             <Input

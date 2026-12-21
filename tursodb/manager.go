@@ -30,6 +30,8 @@ type Manager struct {
 	mu    sync.Mutex
 	dbs   map[string]*DB
 	hooks []Hook
+
+	readers []ReadHook
 }
 
 func NewManager(dir string) *Manager {

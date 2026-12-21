@@ -86,12 +86,24 @@ func TestRealtimeChannelsBroadcastAndTrackPresence(t *testing.T) {
 	expect(t, ada, "presence", func(m map[string]any) bool { return len(m["members"].([]any)) == 1 })
 }
 
-// realtimeSocket connects to the project's realtime hub through a test server.
+// realtimeSocket connects to the project's realtime hub through a test
+// server, as the service role or, when asClient is true, the anon key.
 func realtimeSocket(t *testing.T, client interface{ Context() context.Context }, f fixture, asClient ...bool) *websocket.Conn {
+	t.Helper()
+	actor := tursodb.Actor{Role: "service", Source: "realtime"}
+	if len(asClient) > 0 && asClient[0] {
+		actor.Role = "anon"
+	}
+	return realtimeSocketAs(t, client, f, actor)
+}
+
+// realtimeSocketAs connects to the project's realtime hub as actor.
+func realtimeSocketAs(t *testing.T, client interface{ Context() context.Context }, f fixture, actor tursodb.Actor) *websocket.Conn {
 	t.Helper()
 	hub := services.From(client.Context()).Realtime
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hub.Serve(w, r, f.project.Ref, len(asClient) > 0 && asClient[0])
+		// Read scopes query the control plane, which needs the app's context.
+		hub.Serve(w, r.WithContext(client.Context()), f.project.Ref, actor)
 	}))
 	t.Cleanup(srv.Close)
 

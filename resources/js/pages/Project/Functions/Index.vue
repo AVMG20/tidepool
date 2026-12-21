@@ -19,7 +19,7 @@ import EmptyState from '@/components/EmptyState.vue';
 import Field from '@/components/Field.vue';
 import { functionTemplates, type FunctionTemplate } from '@/components/functions/templates';
 import HooksByTable from '@/components/hooks/HooksByTable.vue';
-import { eventLabel, hookDescription, hookSlug, hookTemplate, parseEvent, PHASE_INFO } from '@/components/hooks/templates';
+import { eventLabel, hookDescription, hookSlug, hookTemplate, parseEvent, PHASE_INFO, READ_INFO } from '@/components/hooks/templates';
 import PageHeader from '@/components/PageHeader.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,7 +72,8 @@ const slugValid = computed(() => /^[a-z0-9][a-z0-9_-]{0,62}$/.test(slug.value));
 const hookSource = computed(() => hookTemplate(hookTable.value || '*', hookEvent.value));
 const hookHint = computed(() => {
     const p = parseEvent(hookEvent.value)!;
-    return `${PHASE_INFO[p.phase].when}. ${PHASE_INFO[p.phase].can}`;
+    const info = p.op === 'select' ? READ_INFO : PHASE_INFO[p.phase];
+    return `${info.when}. ${info.can}`;
 });
 
 /** Opens the dialog; with a kind (and event) it skips the first question. */

@@ -80,7 +80,7 @@ Tokens last one hour and there are no refresh tokens. When a session expires the
 
 ## What a user may do
 
-A user's token carries `data:read`, `data:write` and `realtime`. Anything finer, such as "only the author may edit a post", belongs in a [Go hook](/docs/functions), which sees the caller in `ctx.User`.
+A user's token carries `data:read`, `data:write` and `realtime`. For "users only see and change their own rows", mark the table's `user_id` column as its [owner](/docs/rest#read-scope-only-your-own-rows); no code needed. Anything finer, such as "only the author may edit a post", belongs in a [Go hook](/docs/functions), which sees the caller in `ctx.User`. To limit what users can read, use a [`before_select` hook](/docs/hooks#scoping-reads).
 
 ```go
 func Hook(ctx *tidepool.Context, w *tidepool.Write) error {

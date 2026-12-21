@@ -164,7 +164,11 @@ There is no row-level security. Keys grant coarse scopes (an anon key can read, 
 - on_insert/update/delete: after commit, asynchronously, for side effects outside the database (emails, ctx.Fetch). Cannot reject.
 Writes a hook makes run that table's hooks too, up to 8 levels deep.
 
-Columns carry access flags for clients (the anon key and signed-in end users): use read_only plus a before_insert hook for server-computed fields (slugs, author ids, scores), and hidden for internal fields clients must never see. Set them with set_column_access, or hidden/read_only in create_table, add_column and alter_column.
+Hooks only run on writes, so scope reads explicitly, or every client can read every row (REST and realtime):
+- Zero code: mark the column that holds the end user's id as the table's owner (set_column_access owner: true, or owner in create_table/add_column; text or uuid). Client inserts fill it with the signed-in user's id, clients can't change it, and they only read, update, delete and get realtime changes of their own rows. The anon key sees nothing and can't write.
+- Code: a before_select hook runs for every client read (REST select, count and nearest, the rows a client update/delete may touch, and realtime subscriptions). It adds column conditions with w.Where("user_id", ctx.User.ID), w.Filter("level", "lte", 3) and w.Or(tidepool.Eq("public", true), tidepool.Eq("user_id", ctx.User.ID)), all ANDed with the client's own filters, or denies the read with tidepool.Reject. It never runs for the service role, MCP, the dashboard or functions. Both stack (AND).
+
+Columns carry access flags for clients (the anon key and signed-in end users): use read_only plus a before_insert hook for server-computed fields (slugs, scores), hidden for internal fields clients must never see, and owner for the column that says whose row it is. Set them with set_column_access, or hidden/read_only/owner in create_table, add_column and alter_column.
 
 For plain validation, give columns Laravel-style rules instead of writing a hook: ["required","string","max:120"], ["nullable","numeric","min:0"], ["email","unique"], ["exists:users,id"]. They run on every insert and update after the before hooks (so hooks can fill values first) and answer 422 validation_failed with per-field messages. Set them with set_column_rules, or rules in create_table, add_column and alter_column.
 

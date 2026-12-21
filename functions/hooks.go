@@ -14,12 +14,15 @@ import (
 	"app/tursodb"
 )
 
-// Events a function hook may attach to, in three phases: before_* runs in
-// the write's transaction before the row is written (validate, Reject,
-// change w.New); after_* runs in the same transaction once the row is
-// stored (write elsewhere, or Reject to roll everything back); on_* runs
-// after commit, off the change bus, for side effects such as emails.
+// Events a function hook may attach to. before_select scopes the reads of
+// clients (the anon key and end users) with w.Where, w.Filter and w.Or, or
+// denies them. Writes run in three phases: before_* runs in the write's
+// transaction before the row is written (validate, Reject, change w.New);
+// after_* runs in the same transaction once the row is stored (write
+// elsewhere, or Reject to roll everything back); on_* runs after commit, off
+// the change bus, for side effects such as emails.
 var Events = []string{
+	"before_select",
 	"before_insert", "before_update", "before_delete",
 	"after_insert", "after_update", "after_delete",
 	"on_insert", "on_update", "on_delete",
@@ -51,6 +54,51 @@ func (rt *Runtime) Write(ctx context.Context, w *tursodb.Write) error {
 		}
 	}
 	return nil
+}
+
+// Read is the tursodb read hook. It runs the enabled before_select functions
+// for a client's read of a table and adds the conditions they set to the
+// read's scope. A function that rejects, fails, times out or sets an invalid
+// condition denies the read. Successful runs are only logged when the hook
+// logs something, since reads are frequent.
+func (rt *Runtime) Read(ctx context.Context, r *tursodb.Read) error {
+	state, err := rt.state(ctx, r.Project)
+	if err != nil || state == nil {
+		return err
+	}
+
+	const event = "before_select"
+	for _, fn := range state.hooked(r.Table.Name, event) {
+		write := sdkWrite("before", "select", r.Table.Name, nil, nil, r.Actor)
+		res := rt.invoke(ctx, invocation{state: state, fn: fn, trigger: event, entry: entryHook, timeout: HookTimeout, user: write.User, write: write})
+		if res.Err == nil {
+			scope := readScope(write)
+			if err := scope.Check(r.Table); err != nil {
+				res.Err = &tidepool.Error{Status: http.StatusInternalServerError, Message: fmt.Sprintf("hook %s set an invalid read scope: %s", fn.Slug, strings.TrimPrefix(err.Error(), "invalid: "))}
+			}
+			r.Scope = append(r.Scope, scope...)
+		}
+		if res.Err != nil || len(res.Logs) > 0 {
+			rt.record(ctx, fn, event, res, statusOf(res.Err, http.StatusOK))
+		}
+		if res.Err != nil {
+			return rejection(fn, event, res.Err)
+		}
+	}
+	return nil
+}
+
+// readScope converts the conditions a before_select hook set.
+func readScope(w *tidepool.Write) tursodb.Scope {
+	var scope tursodb.Scope
+	for _, group := range w.Scope() {
+		filters := make([]tursodb.Filter, len(group))
+		for i, c := range group {
+			filters[i] = tursodb.Filter{Column: c.Column, Op: c.Op, Value: c.Value}
+		}
+		scope = append(scope, filters)
+	}
+	return scope
 }
 
 // RunAsyncHooks runs the on_* hooks for the changes committed since the
@@ -106,6 +154,9 @@ type HookTest struct {
 	New        map[string]any `json:"new"`
 	Logs       []string       `json:"logs"`
 	DurationMS float64        `json:"duration_ms"`
+
+	// Scope holds the conditions a before_select hook set.
+	Scope [][]tidepool.Cond `json:"scope,omitempty"`
 }
 
 // TestHook runs fn's Hook for a fake write in a transaction that is rolled
@@ -120,7 +171,7 @@ func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn mod
 		return HookTest{}, err
 	}
 	phase, op, _ := strings.Cut(event, "_")
-	if op == "delete" && phase == "before" {
+	if (op == "delete" && phase == "before") || op == "select" {
 		newRow = nil
 	} else if newRow == nil {
 		newRow = map[string]any{}
@@ -139,7 +190,7 @@ func (rt *Runtime) TestHook(ctx context.Context, project *models.Project, fn mod
 	status := statusOf(res.Err, http.StatusOK)
 	rt.record(ctx, fn, "test", res, status)
 
-	out := HookTest{Accepted: res.Err == nil, Status: status, New: write.New, Logs: res.Logs, DurationMS: ms(res.Duration)}
+	out := HookTest{Accepted: res.Err == nil, Status: status, New: write.New, Logs: res.Logs, DurationMS: ms(res.Duration), Scope: write.Scope()}
 	if res.Err != nil {
 		out.Error = res.Err.Error()
 	}
