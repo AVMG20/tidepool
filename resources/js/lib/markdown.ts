@@ -17,19 +17,27 @@ export function slugify(text: string): string {
         .replace(/\s+/g, '-');
 }
 
+/** Gives each heading of a page its id; repeated headings get a number. */
+export function headingIds(): (text: string) => string {
+    const seen = new Map<string, number>();
+    return (text) => {
+        const id = slugify(text);
+        const n = seen.get(id) ?? 0;
+        seen.set(id, n + 1);
+        return n ? `${id}-${n}` : id;
+    };
+}
+
 /** Renders Markdown to HTML with highlighted code blocks and anchored headings. */
 export function renderMarkdown(source: string): { html: string; toc: TocEntry[] } {
     const toc: TocEntry[] = [];
-    const seen = new Map<string, number>();
+    const nextId = headingIds();
     const marked = new Marked({ gfm: true });
     marked.use({
         renderer: {
             heading(this: { parser: { parseInline: (t: Tokens.Generic[]) => string } }, token: Tokens.Heading) {
                 const text = this.parser.parseInline(token.tokens);
-                let id = slugify(token.text);
-                const n = seen.get(id) ?? 0;
-                seen.set(id, n + 1);
-                if (n) id = `${id}-${n}`;
+                const id = nextId(token.text);
                 if (token.depth >= 2 && token.depth <= 3) toc.push({ id, text: token.text.replace(/`/g, ''), depth: token.depth });
                 return `<h${token.depth} id="${id}"><a href="#${id}" class="no-underline! text-inherit!">${text}</a></h${token.depth}>\n`;
             },
@@ -51,7 +59,9 @@ export function renderMarkdown(source: string): { html: string; toc: TocEntry[] 
             },
         },
     });
-    const html = marked.parse(source, { async: false }) as string;
+    const html = (marked.parse(source, { async: false }) as string)
+        .replaceAll('<table>', '<div class="table-scroll"><table>')
+        .replaceAll('</table>', '</table></div>');
     return { html, toc };
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Form, usePage } from '@inertiajs/vue3';
-import { DoorClosed, Loader2, Ticket } from '@lucide/vue';
+import { Loader2 } from '@lucide/vue';
 import { computed } from 'vue';
 import Field from '@/components/Field.vue';
 import { Button } from '@/components/ui/button';
@@ -41,35 +41,24 @@ const description = computed(() => {
 
 <template>
     <AuthLayout :title="title" :description="description">
-        <div
-            v-if="!canRegister"
-            role="status"
-            class="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm"
-        >
-            <div class="flex items-start gap-3">
-                <div class="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-surface-2 text-muted-foreground">
-                    <component :is="registration === 'closed' ? DoorClosed : Ticket" class="size-4" />
-                </div>
-                <div class="flex flex-col gap-1">
-                    <p v-if="invalidInvite" class="font-medium text-foreground">This invite link is no longer valid.</p>
-                    <p v-else class="font-medium text-foreground">
-                        {{ registration === 'closed' ? 'New accounts are turned off.' : 'You need an invite to sign up.' }}
-                    </p>
-                    <p class="text-muted-foreground">
-                        <template v-if="invalidInvite">
-                            It may have expired or already been used. Ask the person who sent it for a new one.
-                        </template>
-                        <template v-else-if="registration === 'closed'">
-                            The admin of this Tidepool install has closed registration. If you need an account, contact
-                            them directly.
-                        </template>
-                        <template v-else>
-                            Ask an admin of this install for an invite link, then open it to create your account.
-                        </template>
-                    </p>
-                </div>
-            </div>
-            <p class="text-xs text-subtle-foreground">
+        <div v-if="!canRegister" role="status" class="flex flex-col gap-2 border-y py-5 text-sm leading-6">
+            <p v-if="invalidInvite" class="font-medium">This invite link is no longer valid.</p>
+            <p v-else class="font-medium">
+                {{ registration === 'closed' ? 'New accounts are turned off.' : 'You need an invite to sign up.' }}
+            </p>
+            <p class="text-muted-foreground">
+                <template v-if="invalidInvite">
+                    It may have expired or already been used. Ask the person who sent it for a new one.
+                </template>
+                <template v-else-if="registration === 'closed'">
+                    The admin of this Tidepool install has closed registration. If you need an account, contact them
+                    directly.
+                </template>
+                <template v-else>
+                    Ask an admin of this install for an invite link, then open it to create your account.
+                </template>
+            </p>
+            <p class="text-muted-foreground">
                 Admins listed in the install's configuration can still register below.
             </p>
         </div>
@@ -129,9 +118,9 @@ const description = computed(() => {
                 {{ canRegister ? 'Create account' : 'Register as admin' }}
             </Button>
         </Form>
-        <p class="text-center text-sm text-muted-foreground">
+        <p class="text-sm text-muted-foreground">
             Already have an account?
-            <Link href="/login" class="text-foreground underline underline-offset-4 hover:text-brand-text">Sign in</Link>
+            <Link href="/login" class="text-link">Sign in</Link>
         </p>
     </AuthLayout>
 </template>

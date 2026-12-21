@@ -1,56 +1,45 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3';
-import { Check } from '@lucide/vue';
 import AppLogo from '@/components/AppLogo.vue';
-import CodeBlock from '@/components/CodeBlock.vue';
+import DepthContours from '@/components/marketing/DepthContours.vue';
 import ThemeToggle from '@/components/ThemeToggle.vue';
 import { useStatusToast } from '@/composables/useFlash';
 
 defineProps<{ title: string; description?: string }>();
 
 useStatusToast();
-
-const sample = `const { data } = await tp
-  .from('docs')
-  .nearest('embedding', vec, { k: 5 })`;
 </script>
 
 <template>
     <Head :title="title" />
-    <div class="grid min-h-dvh bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-        <div class="flex flex-col px-6 py-6 sm:px-10">
-            <div class="flex items-center justify-between">
-                <Link href="/" aria-label="Tidepool home"><AppLogo /></Link>
+    <div class="grid min-h-dvh bg-background lg:grid-cols-2">
+        <div class="flex flex-col px-5 sm:px-8 lg:px-12">
+            <div class="flex h-14 items-center justify-between">
+                <Link href="/" aria-label="Tidepool home" class="flex"><AppLogo /></Link>
                 <ThemeToggle />
             </div>
-            <div class="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-8 py-12">
-                <div class="flex flex-col gap-2">
-                    <h1 class="text-2xl font-semibold tracking-tight">{{ title }}</h1>
-                    <p v-if="description" class="text-sm text-muted-foreground">{{ description }}</p>
+            <main class="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-10 py-12">
+                <div>
+                    <h1 class="text-5xl leading-none font-semibold tracking-[-0.04em] text-balance sm:text-6xl">
+                        {{ title }}
+                    </h1>
+                    <p v-if="description" class="mt-5 text-lg leading-7 text-muted-foreground">{{ description }}</p>
                 </div>
                 <slot />
-            </div>
-            <p class="text-center text-xs text-subtle-foreground">
-                Self-hosted Tidepool. Your data stays in files you own.
-            </p>
+            </main>
         </div>
-        <aside class="relative hidden overflow-hidden border-l bg-surface lg:flex lg:flex-col lg:justify-center">
-            <div class="absolute inset-0 bg-grid [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_75%)]" />
-            <div class="relative mx-auto flex max-w-md flex-col gap-8 px-10">
-                <div class="flex flex-col gap-3">
-                    <span class="label-xs">Tidepool</span>
-                    <p class="text-2xl leading-snug font-medium tracking-tight text-foreground">
-                        A backend your agents can drive. <span class="text-muted-foreground">Turso databases, Go functions
-                        and an MCP server, in one binary.</span>
-                    </p>
-                </div>
-                <ul class="flex flex-col gap-2 text-sm text-muted-foreground">
-                    <li v-for="item in ['REST, realtime and storage for every table', 'Vector search with F32_BLOB columns', 'Business rules as Go hooks, not policies']" :key="item" class="flex items-center gap-2">
-                        <Check class="size-4 text-brand-text" /> {{ item }}
-                    </li>
-                </ul>
-                <CodeBlock :code="sample" language="typescript" title="search.ts" wrap />
+        <aside
+            class="deep dark sticky top-0 hidden h-dvh items-end overflow-hidden bg-background text-foreground lg:flex"
+        >
+            <div class="absolute -top-[10%] -right-[15%] w-full">
+                <DepthContours>
+                    <p class="font-medium">&lt;ref&gt;.db</p>
+                </DepthContours>
             </div>
+            <div class="absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-background" />
+            <p class="relative max-w-2xl p-12 text-4xl font-semibold tracking-tight text-balance xl:text-5xl">
+                Your data stays in files you own
+            </p>
         </aside>
     </div>
 </template>

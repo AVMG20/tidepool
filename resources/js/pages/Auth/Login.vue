@@ -55,9 +55,9 @@ const transform = (data: Record<string, unknown>) => ({ ...data, remember: data.
                 Sign in
             </Button>
         </Form>
-        <p class="text-center text-sm text-muted-foreground">
+        <p class="text-sm text-muted-foreground">
             Don't have an account?
-            <Link href="/register" class="text-foreground underline underline-offset-4 hover:text-brand-text">Sign up</Link>
+            <Link href="/register" class="text-link">Sign up</Link>
         </p>
     </AuthLayout>
 </template>

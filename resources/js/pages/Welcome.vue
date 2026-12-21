@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import CodeBlock from '@/components/CodeBlock.vue';
 import MarketingFooter from '@/components/MarketingFooter.vue';
 import MarketingHeader from '@/components/MarketingHeader.vue';
+import PartsShowcase from '@/components/marketing/PartsShowcase.vue';
 import PoolMap from '@/components/marketing/PoolMap.vue';
 import { Button } from '@/components/ui/button';
 import { highlight } from '@/lib/highlight';
@@ -18,45 +19,6 @@ const start = computed(() =>
         : { href: '/register', label: 'Start your project' },
 );
 const origin = typeof window === 'undefined' ? 'https://your-tidepool.example.com' : window.location.origin;
-
-const parts = [
-    {
-        name: 'Database',
-        href: '/docs/rest',
-        text: 'Each project is its own Turso file, with writes that run concurrently. Every table gets a REST API.',
-        code: `tp.from('posts')\n  .select('id,title')\n  .eq('public', true)`,
-    },
-    {
-        name: 'Vector search',
-        href: '/docs/rest#vector-search',
-        text: 'Embeddings are a column type, so they sit in the row they describe.',
-        code: `tp.from('docs')\n  .nearest('embedding', vector, { k: 5 })`,
-    },
-    {
-        name: 'Auth',
-        href: '/docs/auth',
-        text: 'Passwords or OAuth. Give a table an owner column and people only see their own rows.',
-        code: `tp.auth.signUp({ email, password })`,
-    },
-    {
-        name: 'Storage',
-        href: '/docs/storage',
-        text: 'Public and private buckets. Ask for an image at any size and the result is cached.',
-        code: `tp.storage.from('avatars').getPublicUrl(\n  'me.png', { transform: { width: 256 } })`,
-    },
-    {
-        name: 'Realtime',
-        href: '/docs/realtime',
-        text: 'Row changes, broadcast and presence share one WebSocket.',
-        code: `tp.channel('chat')\n  .on('change', { table: 'messages', event: '*' }, render)\n  .subscribe()`,
-    },
-    {
-        name: 'Go functions',
-        href: '/docs/functions',
-        text: 'Endpoints, table hooks, queued jobs and cron. Saving one deploys it.',
-        code: `tp.functions.invoke('checkout', {\n  body: { cart },\n})`,
-    },
-];
 
 const hook = `func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	post, err := ctx.DB.First(
@@ -83,7 +45,7 @@ TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d`;
         <main>
             <section class="relative -mt-14 overflow-hidden pt-14">
                 <div
-                    class="mx-auto grid max-w-7xl items-center gap-16 px-4 pt-14 pb-24 sm:px-6 lg:min-h-[calc(100svh-3.5rem)] lg:grid-cols-[1fr_1.1fr] lg:gap-8 lg:py-12"
+                    class="shell grid items-center gap-16 pt-14 pb-24 lg:min-h-[calc(100svh-3.5rem)] lg:grid-cols-[1fr_1.1fr] lg:gap-8 lg:py-12"
                 >
                     <div class="relative z-10">
                         <h1
@@ -105,43 +67,29 @@ TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d`;
                             </Link>
                         </div>
                     </div>
-                    <PoolMap class="xl:-mr-16" />
+                    <PoolMap class="mx-auto w-full max-w-[calc(100svh-6rem)]" />
                 </div>
                 <div class="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-linear-to-t from-background" />
             </section>
 
             <section aria-labelledby="parts-heading">
-                <div class="mx-auto max-w-7xl px-4 py-24 sm:px-6 lg:py-32">
+                <div class="shell py-24 lg:py-32">
                     <h2
                         id="parts-heading"
                         class="max-w-3xl text-4xl font-semibold tracking-tight text-balance sm:text-5xl"
                     >
                         One client for everything in it
                     </h2>
-                    <p class="mt-5 max-w-2xl text-lg leading-8 text-muted-foreground">
+                    <p class="mt-5 max-w-2xl text-lg leading-8 text-pretty text-muted-foreground">
                         Your install serves the client at
                         <a
                             href="/sdk/tidepool.js"
-                            class="font-mono text-[0.9em] text-foreground underline decoration-brand underline-offset-4"
+                            class="text-link font-mono text-[0.9em]"
                             >/sdk/tidepool.js</a
                         >. It has types and no dependencies.
                     </p>
-                    <ul class="mt-16 border-t">
-                        <li
-                            v-for="p in parts"
-                            :key="p.name"
-                            class="grid gap-x-10 gap-y-3 border-b py-7 lg:grid-cols-[13rem_1fr_1.35fr] lg:items-baseline"
-                        >
-                            <h3 class="text-2xl font-medium tracking-tight">
-                                <Link :href="p.href" class="transition-colors hover:text-brand-text">{{ p.name }}</Link>
-                            </h3>
-                            <p class="max-w-md leading-7 text-muted-foreground">{{ p.text }}</p>
-                            <pre
-                                class="font-mono text-[13px] leading-6 break-words whitespace-pre-wrap"
-                            ><code class="hljs" v-html="highlight(p.code, 'typescript')" /></pre>
-                        </li>
-                    </ul>
-                    <p class="mt-8 text-muted-foreground">
+                    <PartsShowcase class="mt-14" />
+                    <p class="mt-10 text-muted-foreground">
                         You also get <Link href="/docs/webhooks" class="text-link">signed webhooks</Link>,
                         <Link href="/docs/backups" class="text-link">backups</Link>,
                         <Link href="/docs/logs" class="text-link">request logs</Link> and an OpenAPI spec for each
@@ -154,7 +102,7 @@ TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d`;
             <div class="deep dark bg-background text-foreground">
                 <section
                     aria-labelledby="agents-heading"
-                    class="mx-auto grid max-w-7xl gap-14 px-4 py-24 sm:px-6 lg:grid-cols-[1fr_1.35fr] lg:gap-16 lg:py-36"
+                    class="shell grid gap-14 py-24 lg:grid-cols-[1fr_1.35fr] lg:gap-16 lg:py-36"
                 >
                     <div>
                         <h2 id="agents-heading" class="text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
@@ -204,7 +152,7 @@ TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d`;
                     </figure>
                 </section>
 
-                <section aria-labelledby="host-heading" class="mx-auto max-w-7xl px-4 pb-24 sm:px-6 lg:pb-36">
+                <section aria-labelledby="host-heading" class="shell pb-24 lg:pb-36">
                     <div class="grid items-end gap-10 border-t pt-16 lg:grid-cols-2 lg:gap-20 lg:pt-20">
                         <div>
                             <h2
@@ -237,24 +185,6 @@ TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d`;
 </template>
 
 <style scoped>
-.deep {
-    --background: #06201a;
-    --border: #1c4338;
-    --border-strong: #2b5c4e;
-    --code-bg: #041813;
-    --accent: #12372d;
-    --muted-foreground: #a3bfb4;
-    --code-comment: #7f9c91;
-}
-.text-link {
-    color: var(--foreground);
-    text-decoration: underline;
-    text-decoration-color: var(--brand);
-    text-underline-offset: 4px;
-}
-.text-link:hover {
-    text-decoration-thickness: 2px;
-}
 .step {
     position: relative;
 }
@@ -271,6 +201,22 @@ TIDEPOOL_ADMIN_EMAILS=you@example.com docker compose up -d`;
 @media (min-width: 640px) {
     .step::before {
         left: calc(-2rem - 4.5px);
+    }
+}
+/* Each step surfaces as it scrolls into view. */
+@supports (animation-timeline: view()) {
+    @media (prefers-reduced-motion: no-preference) {
+        .step {
+            animation: rise linear both;
+            animation-timeline: view();
+            animation-range: entry 0% entry 12rem;
+        }
+    }
+}
+@keyframes rise {
+    from {
+        opacity: 0;
+        translate: 0 2rem;
     }
 }
 </style>

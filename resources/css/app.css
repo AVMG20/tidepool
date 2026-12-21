@@ -62,7 +62,8 @@
     --code-property: #1d4ed8;
 }
 
-.dark {
+.dark,
+.docs-article .code-block {
     --background: #121212;
     --foreground: #ededed;
     --surface: #171717;
@@ -110,6 +111,18 @@
     --code-property: #93c5fd;
 }
 
+/* The deep end of the pool: used with .dark, it stays the same green in both themes. */
+.deep,
+.docs-article .code-block {
+    --background: #06201a;
+    --border: #1c4338;
+    --border-strong: #2b5c4e;
+    --code-bg: #041813;
+    --accent: #12372d;
+    --muted-foreground: #a3bfb4;
+    --code-comment: #7f9c91;
+}
+
 @theme inline {
     --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
     --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -153,6 +166,20 @@
     --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);
     --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* The gutters and width every public page shares. */
+@utility shell {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 120rem;
+    padding-inline: --spacing(5);
+    @variant sm {
+        padding-inline: --spacing(8);
+    }
+    @variant lg {
+        padding-inline: --spacing(12);
+    }
 }
 
 @layer base {
@@ -199,12 +226,8 @@
         @apply text-[11px] font-medium tracking-wider text-muted-foreground uppercase;
     }
 
-    /* A faint grid backdrop for hero and feature cards. */
-    .bg-grid {
-        background-image:
-            linear-gradient(to right, color-mix(in oklab, var(--border) 55%, transparent) 1px, transparent 1px),
-            linear-gradient(to bottom, color-mix(in oklab, var(--border) 55%, transparent) 1px, transparent 1px);
-        background-size: 24px 24px;
+    .text-link {
+        @apply text-foreground underline decoration-brand underline-offset-4 hover:decoration-2;
     }
 
     .bg-dots {
@@ -269,7 +292,7 @@
 
 /* Markdown prose (docs site, SDK reference). */
 .prose-tp {
-    @apply text-[15px] leading-7 text-foreground/90;
+    @apply text-[15px] leading-7 wrap-break-word text-foreground/90;
 }
 .prose-tp > * + * {
     @apply mt-4;
@@ -291,7 +314,7 @@
     @apply text-foreground/80;
 }
 .prose-tp a {
-    @apply text-brand-text underline decoration-brand/30 underline-offset-4 hover:decoration-brand;
+    @apply text-foreground underline decoration-brand underline-offset-4 hover:decoration-2;
 }
 .prose-tp strong {
     @apply font-semibold text-foreground;
@@ -309,7 +332,7 @@
     @apply text-subtle-foreground;
 }
 .prose-tp :not(pre) > code {
-    @apply rounded-md border border-border bg-muted px-1.5 py-0.5 text-[0.85em] text-foreground;
+    @apply rounded bg-brand/10 px-1.5 py-0.5 text-[0.85em] text-foreground;
 }
 .prose-tp pre {
     @apply overflow-x-auto rounded-lg border border-border bg-code p-4 text-[13px] leading-6;
@@ -318,13 +341,16 @@
     @apply bg-transparent p-0;
 }
 .prose-tp blockquote {
-    @apply rounded-r-md border-l-2 border-brand bg-brand/5 px-4 py-3 text-foreground/80;
+    @apply rounded-lg bg-brand/10 px-5 py-4 text-foreground/80;
 }
 .prose-tp blockquote p {
     @apply m-0;
 }
+.prose-tp .table-scroll {
+    @apply overflow-x-auto;
+}
 .prose-tp table {
-    @apply block w-full overflow-x-auto text-sm;
+    @apply w-full text-sm;
     border-collapse: collapse;
 }
 .prose-tp th {

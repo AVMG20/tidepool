@@ -1,20 +1,17 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
-import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Copy, FileQuestion, FileText } from '@lucide/vue';
+import { Check, Copy, FileText, Menu } from '@lucide/vue';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Markdown from '@/components/Markdown.vue';
-import DocsHeader from '@/components/docs/DocsHeader.vue';
+import DepthContours from '@/components/marketing/DepthContours.vue';
+import MarketingFooter from '@/components/MarketingFooter.vue';
+import MarketingHeader from '@/components/MarketingHeader.vue';
 import DocsNav from '@/components/docs/DocsNav.vue';
 import DocsToc from '@/components/docs/DocsToc.vue';
 import DocsTocCollapsible from '@/components/docs/DocsTocCollapsible.vue';
+import LlmInstructions from '@/components/docs/LlmInstructions.vue';
 import { docHref, groupPages, type DocPage } from '@/components/docs/docs';
 import { Button } from '@/components/ui/button';
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { useCopy } from '@/composables/useCopy';
 import { useScrollSpy } from '@/composables/useScrollSpy';
@@ -92,159 +89,127 @@ const markdownUrl = computed(() => `${props.base}/docs/${props.slug}.md`);
 
 <template>
     <Head :title="page ? `${page.title} · Tidepool docs` : 'Docs · Tidepool'" />
-    <div class="min-h-dvh bg-background">
-        <DocsHeader :base="base" :slug="page ? slug : null" @menu="mobileNav = true" />
+    <div class="relative min-h-dvh bg-background">
+        <div
+            class="pointer-events-none absolute inset-x-0 top-0 h-[36rem] overflow-hidden mask-b-from-20%"
+            aria-hidden="true"
+        >
+            <div class="absolute -top-44 -right-48 w-[36rem] opacity-60 lg:-top-72 lg:-right-40 lg:w-[56rem]"><DepthContours /></div>
+        </div>
 
-        <div class="flex">
-            <aside class="hidden w-72 shrink-0 border-r lg:block" aria-label="Documentation">
-                <div class="sticky top-14 h-[calc(100dvh-3.5rem)] overflow-y-auto px-6 py-8">
+        <MarketingHeader wide>
+            <template #menu>
+                <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    class="lg:hidden"
+                    aria-label="Open navigation"
+                    @click="mobileNav = true"
+                >
+                    <Menu />
+                </Button>
+            </template>
+        </MarketingHeader>
+
+        <div class="shell relative flex max-w-none gap-12 xl:gap-16">
+            <aside class="-ml-4 hidden w-60 shrink-0 lg:block">
+                <div class="sticky top-14 max-h-[calc(100dvh-3.5rem)] overflow-y-auto py-12 pl-4 [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border-strong)_transparent]">
                     <DocsNav :groups="groups" :current="slug" />
                 </div>
             </aside>
 
-            <div class="flex min-w-0 flex-1 justify-center gap-12 px-5 sm:px-8 lg:px-12 xl:px-16">
-                <main class="w-full max-w-3xl min-w-0 py-10 lg:py-14">
-                    <template v-if="page && markdown">
-                        <div class="mb-5 flex items-center justify-between gap-3">
-                            <p class="text-sm font-medium text-brand-text">{{ page.group }}</p>
-                            <div class="flex items-center">
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    class="rounded-r-none"
-                                    @click="copy(markdown, 'Page copied as Markdown')"
-                                >
-                                    <component :is="copied ? Check : Copy" />
-                                    Copy page
-                                </Button>
-                                <DropdownMenu>
-                                    <DropdownMenuTrigger as-child>
-                                        <Button
-                                            variant="outline"
-                                            size="icon-sm"
-                                            class="-ml-px rounded-l-none"
-                                            aria-label="More page actions"
-                                        >
-                                            <ChevronDown />
-                                        </Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" class="w-60">
-                                        <DropdownMenuItem @select="copy(markdown, 'Page copied as Markdown')">
-                                            <Copy /> Copy page as Markdown
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem as-child>
-                                            <a :href="markdownUrl" target="_blank" rel="noreferrer"
-                                                ><FileText /> View as Markdown</a
-                                            >
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem @select="copy(markdownUrl, 'Link copied')">
-                                            <BookOpen /> Copy Markdown link for agents
-                                        </DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                </DropdownMenu>
-                            </div>
-                        </div>
+            <main class="min-w-0 flex-1 pt-10 pb-24 lg:pt-20 lg:pb-32">
+                <template v-if="page && markdown">
+                    <div ref="article" class="docs-article" @click="onClick">
+                        <Markdown :key="`${slug}-head`" :source="parts.head" class="docs-head" />
 
-                        <div ref="article" class="docs-article" @click="onClick">
-                            <Markdown :key="`${slug}-head`" :source="parts.head" class="docs-head" />
-
-                            <DocsTocCollapsible
-                                v-if="toc.length"
-                                :items="toc"
-                                class="mt-8 xl:hidden"
-                                @select="scrollToHeading"
-                            />
-
-                            <Markdown
-                                v-if="parts.body"
-                                :key="slug"
-                                :source="parts.body"
-                                class="docs-body"
-                                @toc="toc = $event"
-                            />
-                        </div>
-
-                        <nav aria-label="Pagination" class="mt-16 grid gap-3 border-t pt-8 sm:grid-cols-2">
-                            <Link
-                                v-if="prev"
-                                :href="docHref(prev.slug)"
-                                class="group flex flex-col gap-1 rounded-lg border bg-card p-4 transition-colors hover:border-brand/50"
+                        <div class="mt-8 flex flex-wrap gap-x-6 gap-y-3 text-sm text-muted-foreground">
+                            <button
+                                type="button"
+                                class="flex cursor-pointer items-center gap-2 hover:text-foreground"
+                                @click="copy(markdown, 'Page copied as Markdown')"
                             >
-                                <span class="flex items-center gap-1 text-xs text-muted-foreground"
-                                    ><ArrowLeft class="size-3" /> Previous</span
-                                >
-                                <span class="text-sm font-medium text-foreground group-hover:text-brand-text">{{
-                                    prev.title
-                                }}</span>
-                            </Link>
-                            <span v-else class="hidden sm:block" />
-                            <Link
-                                v-if="next"
-                                :href="docHref(next.slug)"
-                                class="group flex flex-col items-end gap-1 rounded-lg border bg-card p-4 text-right transition-colors hover:border-brand/50"
-                            >
-                                <span class="flex items-center gap-1 text-xs text-muted-foreground"
-                                    >Next <ArrowRight class="size-3"
-                                /></span>
-                                <span class="text-sm font-medium text-foreground group-hover:text-brand-text">{{
-                                    next.title
-                                }}</span>
-                            </Link>
-                        </nav>
-
-                        <p class="mt-10 text-xs text-muted-foreground">
-                            Building with an agent? Point it at
+                                <component :is="copied ? Check : Copy" class="size-4" /> Copy page
+                            </button>
                             <a
-                                :href="`${base}/docs/llms.txt`"
-                                class="font-mono text-brand-text underline-offset-4 hover:underline"
-                                >{{ base }}/docs/llms.txt</a
+                                :href="markdownUrl"
+                                target="_blank"
+                                rel="noreferrer"
+                                class="flex items-center gap-2 hover:text-foreground"
+                                ><FileText class="size-4" /> View as Markdown</a
                             >
-                            or read this page as
-                            <a :href="markdownUrl" class="text-brand-text underline-offset-4 hover:underline"
-                                >Markdown</a
-                            >.
-                        </p>
-                    </template>
-
-                    <div v-else class="flex flex-col items-start gap-6 py-10">
-                        <div
-                            class="flex size-11 items-center justify-center rounded-lg border bg-surface-2 text-muted-foreground"
-                        >
-                            <FileQuestion class="size-5" />
+                            <LlmInstructions :base="base" :slug="slug" />
                         </div>
-                        <div class="flex flex-col gap-2">
-                            <h1 class="text-2xl font-semibold tracking-tight">There's no page called “{{ slug }}”</h1>
-                            <p class="text-sm text-muted-foreground">It may have moved. These are the pages we have:</p>
-                        </div>
-                        <ul class="grid w-full gap-2 sm:grid-cols-2">
-                            <li v-for="item in pages" :key="item.slug">
-                                <Link
-                                    :href="docHref(item.slug)"
-                                    class="flex items-center gap-3 rounded-lg border bg-card px-4 py-3 text-sm transition-colors hover:border-border-strong"
-                                >
-                                    <BookOpen class="size-4 text-muted-foreground" />
-                                    <span class="flex flex-col">
-                                        <span class="text-foreground">{{ item.title }}</span>
-                                        <span class="text-xs text-muted-foreground">{{ item.group }}</span>
-                                    </span>
-                                </Link>
-                            </li>
-                        </ul>
-                    </div>
-                </main>
 
-                <aside v-if="page && toc.length" class="hidden w-56 shrink-0 xl:block" aria-label="On this page">
-                    <div class="sticky top-14 flex max-h-[calc(100dvh-3.5rem)] flex-col gap-3 overflow-y-auto py-14">
-                        <DocsToc :items="toc" :active-id="activeId" @select="scrollToHeading" />
+                        <DocsTocCollapsible
+                            v-if="toc.length"
+                            :key="slug"
+                            :items="toc"
+                            class="mt-10 min-[90rem]:hidden"
+                            @select="scrollToHeading"
+                        />
+
+                        <Markdown
+                            v-if="parts.body"
+                            :key="slug"
+                            :source="parts.body"
+                            class="docs-body"
+                            @toc="toc = $event"
+                        />
                     </div>
-                </aside>
-            </div>
+
+                    <nav aria-label="Pagination" class="mt-24 flex flex-wrap justify-between gap-8 border-t pt-8">
+                        <Link v-if="prev" :href="docHref(prev.slug)" class="group">
+                            <span class="text-sm text-muted-foreground">Previous</span>
+                            <span
+                                class="mt-1 block text-2xl font-medium tracking-tight transition-colors group-hover:text-brand-text"
+                                >{{ prev.title }}</span
+                            >
+                        </Link>
+                        <Link v-if="next" :href="docHref(next.slug)" class="group ml-auto text-right">
+                            <span class="text-sm text-muted-foreground">Next</span>
+                            <span
+                                class="mt-1 block text-2xl font-medium tracking-tight transition-colors group-hover:text-brand-text"
+                                >{{ next.title }}</span
+                            >
+                        </Link>
+                    </nav>
+                </template>
+
+                <template v-else>
+                    <h1 class="text-5xl font-semibold tracking-tight text-balance break-words lg:text-6xl">
+                        There's no page called “{{ slug }}”
+                    </h1>
+                    <p class="mt-6 text-lg text-muted-foreground">It may have moved. These are the pages we have:</p>
+                    <ul class="mt-12 border-t">
+                        <li v-for="item in pages" :key="item.slug" class="border-b">
+                            <Link
+                                :href="docHref(item.slug)"
+                                class="group grid gap-x-10 gap-y-1 py-4 md:grid-cols-[16rem_1fr] md:items-baseline"
+                            >
+                                <span class="text-lg font-medium tracking-tight group-hover:text-brand-text">{{
+                                    item.title
+                                }}</span>
+                                <span class="text-muted-foreground">{{ item.summary }}</span>
+                            </Link>
+                        </li>
+                    </ul>
+                </template>
+            </main>
+
+            <aside v-if="page && toc.length" class="hidden w-52 shrink-0 min-[90rem]:block" aria-label="On this page">
+                <div class="sticky top-14 max-h-[calc(100dvh-3.5rem)] overflow-y-auto py-12">
+                    <DocsToc :items="toc" :active-id="activeId" @select="scrollToHeading" />
+                </div>
+            </aside>
         </div>
+
+        <MarketingFooter wide />
 
         <Sheet v-model:open="mobileNav">
             <SheetContent side="left" class="w-80 gap-0 p-0">
-                <SheetTitle class="flex h-14 items-center border-b px-6 text-sm">Documentation</SheetTitle>
-                <div class="overflow-y-auto px-6 py-6">
+                <SheetTitle class="flex h-14 shrink-0 items-center px-8 text-sm">Documentation</SheetTitle>
+                <div class="overflow-y-auto px-8 pt-2 pb-8">
                     <DocsNav :groups="groups" :current="slug" @navigate="mobileNav = false" />
                 </div>
             </SheetContent>
@@ -254,40 +219,40 @@ const markdownUrl = computed(() => `${props.base}/docs/${props.slug}.md`);
 
 <style scoped>
 .docs-article :deep(.prose-tp) {
-    font-size: 1rem;
-    line-height: 1.75rem;
+    font-size: 1.0625rem;
+    line-height: 1.85rem;
+}
+/* Text keeps a readable line; code and tables use the whole column. */
+.docs-article :deep(.prose-tp > :not(.code-block, .table-scroll)) {
+    max-width: 52rem;
 }
 .docs-article :deep(.docs-head h1) {
-    font-size: 2.25rem;
-    line-height: 2.5rem;
-    margin-bottom: 1rem;
+    font-size: clamp(2.75rem, 5vw, 4.75rem);
+    line-height: 1;
+    letter-spacing: -0.04em;
+    text-wrap: balance;
 }
-.docs-article :deep(.docs-head p) {
-    font-size: 1.125rem;
-    line-height: 1.875rem;
-    color: var(--muted-foreground);
-}
-.docs-article :deep(.docs-body h2) {
-    margin-top: 3.5rem;
-    padding-top: 0;
-    border-top: 0;
-    font-size: 1.5rem;
+.docs-article :deep(.docs-head > p) {
+    margin-top: 1.75rem;
+    max-width: 44rem;
+    font-size: 1.25rem;
     line-height: 2rem;
 }
-.docs-article :deep(.docs-body > h2:first-child) {
-    margin-top: 2.5rem;
+.docs-article :deep(.docs-body h2) {
+    margin-top: 5rem;
+    padding-top: 0;
+    border-top: 0;
+    font-size: 2rem;
+    line-height: 2.5rem;
 }
 .docs-article :deep(.docs-body h3) {
-    margin-top: 2.25rem;
-    font-size: 1.125rem;
-}
-.docs-article :deep(.docs-body :is(h2, h3) > a) {
-    position: relative;
+    margin-top: 3rem;
+    font-size: 1.25rem;
 }
 .docs-article :deep(.docs-body :is(h2, h3) > a::before) {
     content: '#';
     position: absolute;
-    left: -1.1em;
+    margin-left: -1em;
     color: var(--brand);
     opacity: 0;
     transition: opacity 150ms;
@@ -295,25 +260,31 @@ const markdownUrl = computed(() => `${props.base}/docs/${props.slug}.md`);
 .docs-article :deep(.docs-body :is(h2, h3):hover > a::before) {
     opacity: 1;
 }
-.docs-article :deep(.docs-body :is(h2, h3) + p) {
-    margin-top: 0.75rem;
+.docs-article :deep(.prose-tp > :is(.code-block, .table-scroll, blockquote)) {
+    margin-block: 1.75rem;
 }
-.docs-article :deep(.code-block) {
-    margin-top: 1.25rem;
-    margin-bottom: 1.25rem;
+.docs-article :deep(table) {
+    font-size: 0.9375rem;
+}
+.docs-article :deep(:is(th, td)) {
+    padding: 0.75rem 1.5rem 0.75rem 0;
 }
 .docs-article :deep(.code-block pre) {
+    border: 0;
     border-radius: 0.75rem;
-    padding: 1.25rem;
+    background: var(--background);
+    padding: 1.5rem;
     font-size: 13.5px;
+    line-height: 1.6rem;
 }
 .docs-article :deep(.code-block .code-copy) {
+    top: 0.75rem;
+    right: 0.75rem;
+    border: 0;
+    background: var(--accent);
     opacity: 1;
-    top: 0.6rem;
-    right: 0.6rem;
 }
 .docs-article :deep(.code-block .code-lang) {
-    top: 0.85rem;
-    right: 4.5rem;
+    display: none;
 }
 </style>

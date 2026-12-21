@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Head, usePage } from '@inertiajs/vue3';
-import { ArrowLeft } from '@lucide/vue';
 import { computed } from 'vue';
-import AppLogo from '@/components/AppLogo.vue';
+import DepthContours from '@/components/marketing/DepthContours.vue';
+import MarketingHeader from '@/components/MarketingHeader.vue';
 import { Button } from '@/components/ui/button';
 import type { SharedProps } from '@/types';
 
@@ -48,18 +48,25 @@ const home = computed(() => (page.props.auth?.user ? '/projects' : '/'));
 
 <template>
     <Head :title="title" />
-    <div class="relative flex min-h-dvh flex-col items-center justify-center gap-6 overflow-hidden bg-background px-6 text-center">
-        <div class="absolute inset-0 bg-grid [mask-image:radial-gradient(ellipse_at_center,black_10%,transparent_65%)]" />
-        <div class="relative flex flex-col items-center gap-5">
-            <AppLogo />
-            <p class="font-mono text-6xl font-medium tracking-tight text-brand-text tabular-nums">{{ error.status }}</p>
-            <div class="flex flex-col gap-2">
-                <h1 class="text-xl font-semibold tracking-tight">{{ title }}</h1>
-                <p class="max-w-md text-sm text-muted-foreground">{{ detail }}</p>
+    <div class="min-h-dvh overflow-x-clip bg-background">
+        <MarketingHeader />
+        <main
+            class="shell grid items-center gap-16 py-16 lg:min-h-[calc(100svh-3.5rem)] lg:grid-cols-[1fr_1.1fr] lg:gap-8 lg:py-0"
+        >
+            <div class="relative z-10">
+                <h1
+                    class="text-6xl leading-[0.95] font-semibold tracking-[-0.045em] text-balance sm:text-7xl xl:text-8xl"
+                >
+                    {{ title }}
+                </h1>
+                <p class="mt-8 max-w-md text-lg leading-8 text-foreground/80">{{ detail }}</p>
+                <Button size="lg" as-child class="mt-10">
+                    <Link :href="home">Back to {{ page.props.auth?.user ? 'projects' : 'home' }}</Link>
+                </Button>
             </div>
-            <Button variant="outline" as-child>
-                <Link :href="home"><ArrowLeft /> Back to {{ page.props.auth?.user ? 'projects' : 'home' }}</Link>
-            </Button>
-        </div>
+            <DepthContours class="mx-auto w-full max-w-[calc(100svh-6rem)]">
+                <p class="text-3xl font-medium tabular-nums sm:text-5xl">{{ error.status }}</p>
+            </DepthContours>
+        </main>
     </div>
 </template>

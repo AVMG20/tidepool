@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import AppLogo from '@/components/AppLogo.vue';
-import ThemeToggle from '@/components/ThemeToggle.vue';
+import { cn } from '@/lib/utils';
+
+defineProps<{ wide?: boolean }>();
 
 interface FooterLink {
     href: string;
@@ -45,35 +47,27 @@ const columns: { title: string; links: FooterLink[] }[] = [
 </script>
 
 <template>
-    <footer class="border-t bg-surface">
-        <div class="mx-auto grid max-w-7xl gap-10 px-4 py-14 sm:px-6 md:grid-cols-[1.6fr_1fr_1fr_1fr]">
+    <footer class="deep dark border-t bg-background text-foreground">
+        <div :class="cn('shell grid gap-10 py-16 md:grid-cols-[1.6fr_1fr_1fr_1fr] lg:py-20', wide && 'max-w-none')">
             <div class="flex flex-col gap-4">
                 <AppLogo />
                 <p class="max-w-xs text-sm leading-6 text-muted-foreground">
                     A self-hosted backend on Turso, for apps and the agents that build them.
                 </p>
             </div>
-            <nav v-for="col in columns" :key="col.title" :aria-label="col.title" class="flex flex-col gap-3">
-                <span class="label-xs">{{ col.title }}</span>
-                <ul class="flex flex-col gap-2 text-sm">
+            <nav v-for="col in columns" :key="col.title" :aria-label="col.title" class="text-sm">
+                <p class="font-medium">{{ col.title }}</p>
+                <ul class="mt-4 flex flex-col gap-2.5">
                     <li v-for="l in col.links" :key="l.href">
-                        <a v-if="l.raw" :href="l.href" class="font-mono text-[13px] text-muted-foreground hover:text-foreground">{{
-                            l.label
-                        }}</a>
-                        <Link v-else :href="l.href" class="text-muted-foreground transition-colors hover:text-foreground">{{
-                            l.label
-                        }}</Link>
+                        <component
+                            :is="l.raw ? 'a' : 'Link'"
+                            :href="l.href"
+                            class="text-muted-foreground transition-colors hover:text-foreground"
+                            >{{ l.label }}</component
+                        >
                     </li>
                 </ul>
             </nav>
-        </div>
-        <div class="border-t">
-            <div
-                class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-subtle-foreground sm:px-6"
-            >
-                <span>Tidepool · Self-hosted · Built with Turso, Go and Laravel for Go</span>
-                <ThemeToggle />
-            </div>
         </div>
     </footer>
 </template>

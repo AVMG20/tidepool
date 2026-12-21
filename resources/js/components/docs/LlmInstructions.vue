@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useCopy } from '@/composables/useCopy';
 
-const props = defineProps<{ base: string; slug?: string | null }>();
+const props = defineProps<{ base: string; slug: string }>();
 
 const index = computed(() => `${props.base}/docs/llms.txt`);
 const prompt = computed(() => `Read ${index.value} and follow it when building against Tidepool.`);
@@ -16,12 +16,11 @@ const { copy, copied } = useCopy();
 <template>
     <Popover>
         <PopoverTrigger as-child>
-            <Button variant="outline" size="sm" aria-label="LLM instructions">
-                <Sparkles class="text-brand-text" />
-                <span class="hidden sm:inline">LLM instructions</span>
-            </Button>
+            <button type="button" class="flex cursor-pointer items-center gap-2 hover:text-foreground">
+                <Sparkles class="size-4" /> Use with an agent
+            </button>
         </PopoverTrigger>
-        <PopoverContent align="end" :side-offset="8" class="flex w-[min(28rem,calc(100vw-2rem))] flex-col gap-4 p-5">
+        <PopoverContent align="start" :side-offset="8" class="flex w-[min(28rem,calc(100vw-2rem))] flex-col gap-4 p-5">
             <div class="flex flex-col gap-1">
                 <h2 class="text-sm font-semibold text-foreground">Build with an AI agent</h2>
                 <p class="text-xs leading-5 text-muted-foreground">
@@ -40,7 +39,7 @@ const { copy, copied } = useCopy();
             <div class="flex flex-col gap-3">
                 <CopyField :value="index" label="Docs index (llms.txt)" />
                 <CopyField :value="`${base}/docs/llms-full.txt`" label="Every page in one file" />
-                <CopyField v-if="slug" :value="`${base}/docs/${slug}.md`" label="This page as Markdown" />
+                <CopyField :value="`${base}/docs/${slug}.md`" label="This page as Markdown" />
                 <CopyField :value="`${base}/skill.md`" label="Agent skill (SKILL.md)" />
             </div>
 
