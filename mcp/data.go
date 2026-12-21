@@ -499,7 +499,7 @@ var rowTools = []tool{
 	},
 	{
 		name:        "execute_sql",
-		description: `Run SQL (SQLite dialect, Turso). Several statements separated by semicolons run in order on one connection and return {"results": [{statement, columns, rows (arrays in column order), rows_affected, last_insert_id}]}, one per statement. params binds ? placeholders (single statement only). Raw SQL skips hooks, validation rules and read-only checks, and doesn't refresh updated() columns: use insert_rows/update_rows to go through them.`,
+		description: `Run SQL (SQLite dialect, Turso). Several statements separated by semicolons run in order on one connection and return {"results": [{statement, columns, rows (arrays in column order), rows_affected, last_insert_id}]}, one per statement. params binds ? placeholders (single statement only). Raw SQL skips hooks (before, after and on), validation rules and read-only checks, and doesn't refresh updated() columns: use insert_rows/update_rows to go through them. Column settings (hidden, read_only, rules, timestamps) follow ALTER TABLE renames and drops.`,
 		params:      object{"query": str("The SQL."), "params": object{"type": "array", "items": object{}, "description": "Values for ? placeholders."}},
 		required:    []string{"query"},
 		scope:       models.ScopeSQL,

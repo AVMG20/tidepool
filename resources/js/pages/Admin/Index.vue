@@ -3,6 +3,7 @@ import { usePage } from '@inertiajs/vue3';
 import { Check, Copy, MoreHorizontal, Plus, Search, Shield, Ticket, Trash2, Users } from '@lucide/vue';
 import { computed, ref } from 'vue';
 import { toast } from 'vue-sonner';
+import BackupsCard from '@/components/admin/BackupsCard.vue';
 import EditLimitsDialog from '@/components/admin/EditLimitsDialog.vue';
 import NewInviteDialog from '@/components/admin/NewInviteDialog.vue';
 import RegistrationCard from '@/components/admin/RegistrationCard.vue';
@@ -26,18 +27,20 @@ import { useCopy } from '@/composables/useCopy';
 import { webJson } from '@/composables/useWebJson';
 import AppLayout from '@/layouts/AppLayout.vue';
 import { formatBytes, formatDate, formatNumber, timeAgo } from '@/lib/format';
-import type { AdminUser, Invite, RegistrationMode, SharedProps } from '@/types';
+import type { AdminUser, BackupSettings, Invite, RegistrationMode, SharedProps } from '@/types';
 
 const props = defineProps<{
-    settings: { registration: RegistrationMode };
+    settings: { registration: RegistrationMode; backups: BackupSettings };
     users: AdminUser[];
     invites: Invite[];
+    backups: { count: number; bytes: number };
 }>();
 
 const page = usePage<SharedProps>();
 const me = computed(() => page.props.auth?.user?.id);
 
 const registration = ref<RegistrationMode>(props.settings.registration);
+const backupSettings = ref<BackupSettings>({ ...props.settings.backups });
 const users = ref<AdminUser[]>([...props.users]);
 const invites = ref<Invite[]>([...props.invites]);
 
@@ -142,6 +145,8 @@ function usageTone(u: AdminUser) {
         </div>
 
         <RegistrationCard v-model="registration" />
+
+        <BackupsCard v-model="backupSettings" :usage="backups" />
 
         <!-- Invites -->
         <section class="flex flex-col gap-3 rounded-xl border bg-card p-5" aria-labelledby="invites-heading">

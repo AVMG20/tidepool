@@ -32,6 +32,7 @@ var Pages = []Page{
 	{"functions-sdk", "Function SDK reference", "The tidepool package: Context, DB, Write, Reject, Fetch and allowed imports."},
 	{"webhooks", "Webhooks", "Signed HTTP callbacks on row changes."},
 	{"mcp", "MCP & agents", "Connect an agent over MCP and the full tool list."},
+	{"backups", "Backups", "Download a project's database, and back it up and restore it."},
 	{"self-hosting", "Self-hosting", "Run Tidepool on your own server."},
 }
 

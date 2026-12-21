@@ -134,6 +134,21 @@ export interface User {
 
 export type RegistrationMode = 'open' | 'invite' | 'closed';
 
+/** The install's automatic backup schedule. */
+export interface BackupSettings {
+    enabled: boolean;
+    /** Daily backups kept per project. */
+    retention: number;
+}
+
+/** A stored snapshot of a project database. */
+export interface Backup {
+    id: string;
+    kind: 'auto' | 'manual' | 'pre_restore';
+    created_at: string;
+    size_bytes: number;
+}
+
 /** A row on the admin page (effective limits, defaults filled in). */
 export interface AdminUser {
     id: number;

@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/access"
+	"app/backups"
 	"app/endusers"
 	"app/models"
 	"app/projects"
@@ -130,7 +131,16 @@ func Docs(r *web.Request) *web.Response {
 }
 
 func Settings(r *web.Request) *web.Response {
-	return Render(r, "Project/Settings", nil)
+	list, err := services.From(r).Backups.List(access.From(r).Project.Ref)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Settings", inertia.Props{
+		"backups":      list,
+		"auto_backups": projects.AutoBackups(r),
+		"max_manual":   backups.MaxManual,
+	})
 }
 
 func tablesOf(r *web.Request) ([]tursodb.Table, error) {

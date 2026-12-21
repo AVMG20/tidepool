@@ -2,6 +2,7 @@ package tursodb
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"regexp"
@@ -64,6 +65,14 @@ func (d *DB) Run(ctx context.Context, text string, args []any, source string) ([
 	// connection goes back with them on.
 	defer conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
 
+	var ddl bool
+	var renames []rename
+	defer func() {
+		if ddl {
+			d.afterDDL(context.WithoutCancel(ctx), conn, renames)
+		}
+	}()
+
 	var results []Result
 	for i, stmt := range stmts {
 		start := time.Now()
@@ -108,11 +117,31 @@ func (d *DB) Run(ctx context.Context, text string, args []any, source string) ([
 		}
 
 		res.DurationMS = float64(time.Since(start).Microseconds()) / 1000
+		if ddlPattern.MatchString(stmt) {
+			ddl = true
+			if r, ok := parseRename(stmt); ok {
+				renames = append(renames, r)
+				if err := syncRename(context.WithoutCancel(ctx), conn, r); err != nil {
+					return results, &StatementError{Index: i, Statement: stmt, Err: fmt.Errorf("the statement ran, but its column settings could not follow the rename: %w", err)}
+				}
+			}
+		}
 		results = append(results, res)
 		d.publishStatement(stmt, res.RowsAffected, source)
 	}
 
 	return results, nil
+}
+
+// afterDDL drops the column meta of tables and columns the SQL dropped and
+// tells the rename hooks about renamed tables.
+func (d *DB) afterDDL(ctx context.Context, conn *sql.Conn, renames []rename) {
+	pruneMeta(ctx, conn)
+	for _, r := range renames {
+		if r.column == "" {
+			d.manager.tableRenamed(ctx, d.Ref, r.table, r.to)
+		}
+	}
 }
 
 func (d *DB) publishStatement(stmt string, affected int64, source string) {

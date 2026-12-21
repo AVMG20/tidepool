@@ -47,13 +47,14 @@ func Create(ctx context.Context, user *models.User, name string) (models.Project
 	return project, anon, service, nil
 }
 
-// Delete removes the project, its keys and metadata, its database and its files.
+// Delete removes the project, its keys and metadata, its database, its
+// backups and its files.
 func Delete(ctx context.Context, project *models.Project) error {
 	if err := model.Delete(ctx, project); err != nil {
 		return fmt.Errorf("delete project: %w", err)
 	}
 	svc := services.From(ctx)
-	return errors.Join(svc.Turso.Delete(project.Ref), svc.Objects.RemoveProject(project.Ref))
+	return errors.Join(svc.Turso.Delete(project.Ref), svc.Objects.RemoveProject(project.Ref), svc.Backups.RemoveProject(project.Ref))
 }
 
 // Rename changes the project's display name.

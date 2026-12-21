@@ -49,7 +49,10 @@ const groups: { label: string; items: DocLink[] }[] = [
     },
     {
         label: 'Operate',
-        items: [{ slug: 'self-hosting', title: 'Self-hosting' }],
+        items: [
+            { slug: 'backups', title: 'Backups' },
+            { slug: 'self-hosting', title: 'Self-hosting' },
+        ],
     },
 ];
 

@@ -46,6 +46,8 @@ func init() {
 	tools = append(tools, functionTools...)
 	tools = append(tools, webhookTools...)
 	tools = append(tools, platformTools...)
+	tools = append(tools, savedQueryTools...)
+	tools = append(tools, backupTools...)
 }
 
 func (c *call) db() (*tursodb.DB, error) {

@@ -118,6 +118,8 @@ Use `"method": "tools/list"` to see every tool with its schema.
 | Projects | `list_projects`, `create_project`, `delete_project`, `get_project`, `rename_project` |
 | Schema | `list_tables`, `describe_table`, `create_table`, `rename_table`, `drop_table`, `add_column`, `alter_column`, `rename_column`, `drop_column`, `create_index`, `drop_index` |
 | Rows | `select_rows`, `insert_rows`, `update_rows`, `delete_rows`, `vector_search`, `execute_sql` |
+| Saved queries | `list_saved_queries`, `create_saved_query`, `update_saved_query`, `delete_saved_query` |
+| Backups | `list_backups`, `create_backup`, `restore_backup`, `delete_backup` |
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `invoke_function`, `get_function_logs`, `get_sdk_reference` |
 | Secrets | `list_secrets`, `set_secret`, `delete_secret` |
 | Webhooks | `list_webhooks`, `create_webhook`, `update_webhook`, `delete_webhook`, `list_webhook_deliveries`, `test_webhook` |
@@ -125,7 +127,15 @@ Use `"method": "tools/list"` to see every tool with its schema.
 | Users & keys | `list_users`, `create_user`, `delete_user`, `list_tokens`, `create_token`, `delete_token` |
 | Docs | `get_docs`, `get_openapi`, `get_llms_txt`, `get_realtime_info` |
 
-`list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`.
+`list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`. `execute_sql` is raw SQL: it skips hooks and validation rules. Saved queries and backups need the `sql` scope.
+
+Saved queries are the snippets in the dashboard's SQL editor, so an agent can leave useful queries behind:
+
+```json
+{"name": "create_saved_query", "arguments": {"name": "Unpaid orders", "sql": "SELECT * FROM orders WHERE status = 'pending'"}}
+```
+
+`restore_backup` replaces the whole database. It backs up the current one first and returns it as `safety_backup`; see [Backups](/docs/backups).
 
 ## Giving the agent context
 
@@ -141,6 +151,7 @@ Over MCP, the agent can call `get_llms_txt`, `get_sdk_reference` and `get_docs` 
 ## Tips for agent workflows
 
 - Ask the agent to put invariants in `before_*` hooks and test them with `invoke_function`.
+- Have it `create_backup` before a risky migration.
 - After a schema change, have it `describe_table`, insert a sample row and read it back.
 - Watch along on the dashboard's **Realtime** page.
 - Scope tokens down: an agent that only answers questions needs `data:read`, not `schema:write`.

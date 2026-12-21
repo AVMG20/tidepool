@@ -35,7 +35,7 @@ Generate the app key with `./tidepool key:generate --show`. `APP_URL` is used in
 | `APP_URL` | `http://localhost:8000` | public base URL |
 | `DATABASE_URL` | `sqlite:storage/tidepool.sqlite` | the control-plane database (users, projects, keys) |
 | `TIDEPOOL_DATA_DIR` | `storage/projects` | project databases, one `<ref>.db` per project |
-| `TIDEPOOL_STORAGE_DIR` | `storage` | uploaded files (`objects/`) and image renders (`cache/images/`) |
+| `TIDEPOOL_STORAGE_DIR` | `storage` | uploaded files (`objects/`), image renders (`cache/images/`) and database backups (`backups/`) |
 | `TIDEPOOL_IMAGE_CACHE_BYTES` | `1073741824` (1 GB) | size cap of the render cache |
 | `TIDEPOOL_ADMIN_EMAILS` | | comma-separated admin emails |
 | `TIDEPOOL_DEFAULT_QUOTA_BYTES` | `5368709120` (5 GB) | default storage cap per user |
@@ -109,7 +109,7 @@ Past the project cap, creating a project fails: `403 quota_exceeded` from the AP
 
 ## The admin page
 
-`/admin` lists every user with their projects, storage use and limits, the invites, and the registration mode. From there you can change a user's quota (in GB) and project cap, or delete a user with all their projects.
+`/admin` lists every user with their projects, storage use and limits, the invites, the registration mode and the [automatic backup](/docs/backups) schedule. From there you can change a user's quota (in GB) and project cap, or delete a user with all their projects.
 
 ## Backing up
 
@@ -122,6 +122,8 @@ systemctl start tidepool
 ```
 
 The render cache (`storage/cache`) can be skipped; it is rebuilt on demand. To restore, put the files back in place before starting the server.
+
+Tidepool can also snapshot each project database while it runs: see [Backups](/docs/backups).
 
 ## Upgrading
 
