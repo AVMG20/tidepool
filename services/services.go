@@ -39,6 +39,7 @@ func New(env *config.Env, app *laravel.App) Services {
 	allowPrivate := env.Bool("TIDEPOOL_ALLOW_PRIVATE_NETWORK", false)
 	runtime := functions.NewRuntime(turso, egress.Client(functions.HTTPTimeout, allowPrivate))
 	turso.OnWrite(runtime.Write)
+	turso.OnRead(runtime.Read)
 
 	return Services{
 		Turso:     turso,
@@ -47,7 +48,7 @@ func New(env *config.Env, app *laravel.App) Services {
 		Quota:     NewQuota(int64(env.Int("TIDEPOOL_DEFAULT_QUOTA_BYTES", 5<<30)), env.Int("TIDEPOOL_DEFAULT_MAX_PROJECTS", 100)),
 		Functions: runtime,
 		Webhooks:  webhooks.NewDispatcher(turso.Bus, egress.Client(webhooks.Timeout, allowPrivate)),
-		Realtime:  realtime.NewHub(turso.Bus),
+		Realtime:  realtime.NewHub(turso),
 	}
 }
 

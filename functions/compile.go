@@ -35,6 +35,7 @@ var symbols = sandboxSymbols()
 func sandboxSymbols() interp.Exports {
 	out := interp.Exports{
 		"tidepool/tidepool": {
+			"Cond":          reflect.ValueOf((*tidepool.Cond)(nil)),
 			"Context":       reflect.ValueOf((*tidepool.Context)(nil)),
 			"DB":            reflect.ValueOf((*tidepool.DB)(nil)),
 			"Error":         reflect.ValueOf((*tidepool.Error)(nil)),
@@ -45,7 +46,15 @@ func sandboxSymbols() interp.Exports {
 			"User":          reflect.ValueOf((*tidepool.User)(nil)),
 			"Where":         reflect.ValueOf((*tidepool.Where)(nil)),
 			"Write":         reflect.ValueOf((*tidepool.Write)(nil)),
+			"Eq":            reflect.ValueOf(tidepool.Eq),
+			"Gt":            reflect.ValueOf(tidepool.Gt),
+			"Gte":           reflect.ValueOf(tidepool.Gte),
+			"In":            reflect.ValueOf(tidepool.In),
+			"Is":            reflect.ValueOf(tidepool.Is),
 			"JSON":          reflect.ValueOf(tidepool.JSON),
+			"Lt":            reflect.ValueOf(tidepool.Lt),
+			"Lte":           reflect.ValueOf(tidepool.Lte),
+			"Neq":           reflect.ValueOf(tidepool.Neq),
 			"Redirect":      reflect.ValueOf(tidepool.Redirect),
 			"Reject":        reflect.ValueOf(tidepool.Reject),
 			"Text":          reflect.ValueOf(tidepool.Text),

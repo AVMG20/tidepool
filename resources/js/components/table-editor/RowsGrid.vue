@@ -18,6 +18,7 @@ import {
     Plus,
     TextCursorInput,
     Trash2,
+    UserRound,
 } from '@lucide/vue';
 import { computed, nextTick, ref } from 'vue';
 import CodeEditor from '@/components/CodeEditor.vue';
@@ -313,6 +314,12 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     </TooltipTrigger>
                                     <TooltipContent>Read-only for clients: only hooks and the service role can set it</TooltipContent>
                                 </Tooltip>
+                                <Tooltip v-if="col.owner">
+                                    <TooltipTrigger as-child>
+                                        <span class="flex shrink-0 text-brand-text"><UserRound class="size-3" aria-label="Owner column" /></span>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Owner: set to the signed-in user; clients only see and change their own rows</TooltipContent>
+                                </Tooltip>
                                 <Tooltip v-if="col.auto">
                                     <TooltipTrigger as-child>
                                         <span class="flex shrink-0 text-muted-foreground"><Clock class="size-3" :aria-label="col.auto === 'updated' ? 'Auto-updated' : 'Set on insert'" /></span>
@@ -340,8 +347,12 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     <span v-if="col.not_null"> · not null</span>
                                     <span v-if="col.default !== null"> · default {{ col.default }}</span>
                                     <span v-if="col.references" class="block font-mono">→ {{ col.references.table }}.{{ col.references.column }}</span>
-                                    <span v-if="col.hidden || col.read_only" class="block">
-                                        {{ [col.hidden && 'hidden from clients', col.read_only && 'read-only for clients'].filter(Boolean).join(' · ') }}
+                                    <span v-if="col.hidden || col.read_only || col.owner" class="block">
+                                        {{
+                                            [col.owner && 'owner', col.hidden && 'hidden from clients', col.read_only && 'read-only for clients']
+                                                .filter(Boolean)
+                                                .join(' · ')
+                                        }}
                                     </span>
                                 </div>
                                 <DropdownMenuSeparator />

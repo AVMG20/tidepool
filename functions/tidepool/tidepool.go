@@ -144,6 +144,9 @@ func Redirect(url string) *Response {
 // is insert, update or delete. In before hooks New holds the values being
 // written (nil for deletes) and may be changed; in after and on hooks it is
 // the stored row. Old holds the previous row for updates and deletes.
+//
+// A before_select hook gets a Write with Op "select" and no rows: it scopes
+// a client's read of the table with Where, Filter and Or.
 type Write struct {
 	Phase  string         `json:"phase"`
 	Op     string         `json:"op"`
@@ -152,6 +155,104 @@ type Write struct {
 	Old    map[string]any `json:"old"`
 	User   User           `json:"user"`
 	Source string         `json:"source"`
+
+	scope [][]Cond
+}
+
+// Cond is one column condition of a read scope, made by Eq, Neq, Gt, Gte,
+// Lt, Lte, In and Is.
+type Cond struct {
+	Column string `json:"column"`
+	Op     string `json:"op"`
+	Value  any    `json:"value"`
+}
+
+// Eq matches rows whose column equals value (nil matches NULL).
+func Eq(column string, value any) Cond {
+	if value == nil {
+		return Is(column, nil)
+	}
+	return Cond{Column: column, Op: "eq", Value: value}
+}
+
+// Neq matches rows whose column is set and differs from value.
+func Neq(column string, value any) Cond { return Cond{Column: column, Op: "neq", Value: value} }
+
+// Gt matches rows whose column is greater than value.
+func Gt(column string, value any) Cond { return Cond{Column: column, Op: "gt", Value: value} }
+
+// Gte matches rows whose column is at least value.
+func Gte(column string, value any) Cond { return Cond{Column: column, Op: "gte", Value: value} }
+
+// Lt matches rows whose column is less than value.
+func Lt(column string, value any) Cond { return Cond{Column: column, Op: "lt", Value: value} }
+
+// Lte matches rows whose column is at most value.
+func Lte(column string, value any) Cond { return Cond{Column: column, Op: "lte", Value: value} }
+
+// In matches rows whose column is one of values; a single slice argument is
+// spread. In with no values matches nothing.
+func In(column string, values ...any) Cond {
+	if len(values) == 1 {
+		switch list := values[0].(type) {
+		case []any:
+			values = list
+		case []string:
+			values = make([]any, len(list))
+			for i, v := range list {
+				values[i] = v
+			}
+		case []int:
+			values = make([]any, len(list))
+			for i, v := range list {
+				values[i] = v
+			}
+		case []int64:
+			values = make([]any, len(list))
+			for i, v := range list {
+				values[i] = v
+			}
+		}
+	}
+	return Cond{Column: column, Op: "in", Value: append([]any{}, values...)}
+}
+
+// Is matches rows whose column is NULL (value nil), true or false.
+func Is(column string, value any) Cond {
+	if value == nil {
+		value = "null"
+	}
+	return Cond{Column: column, Op: "is", Value: value}
+}
+
+// Where limits a before_select hook's read to rows whose column equals value
+// (nil matches NULL). Every Where, Filter and Or must hold, together with the
+// client's own filters.
+func (w *Write) Where(column string, value any) {
+	w.Or(Eq(column, value))
+}
+
+// Filter limits a read to rows matching column op value, with op one of eq,
+// neq, gt, gte, lt, lte, in (value a list) and is (nil, true or false).
+func (w *Write) Filter(column, op string, value any) {
+	if op == "in" {
+		w.Or(In(column, value))
+		return
+	}
+	w.Or(Cond{Column: column, Op: op, Value: value})
+}
+
+// Or limits a read to rows matching at least one of conds, e.g.
+// w.Or(tidepool.Eq("public", true), tidepool.Eq("user_id", ctx.User.ID)).
+// Or with no conditions matches nothing.
+func (w *Write) Or(conds ...Cond) {
+	w.scope = append(w.scope, append([]Cond{}, conds...))
+}
+
+// Scope returns the conditions a before_select hook added: every group
+// must hold, and a group holds when any of its conditions does.
+func (w *Write) Scope() [][]Cond {
+	return w.scope
 }
 
 // Error is an error with an HTTP status, made by Reject.

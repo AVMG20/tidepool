@@ -26,6 +26,7 @@ type Column struct {
 	References *Reference `json:"references"`
 	Hidden     bool       `json:"hidden"`    // never shown to clients
 	ReadOnly   bool       `json:"read_only"` // clients can't set it; hooks and the service role can
+	Owner      bool       `json:"owner"`     // the end user a row belongs to: set on client inserts, scopes client reads and writes
 	Rules      []string   `json:"rules"`     // validation rules for every data-plane write, see Rules
 	Auto       Auto       `json:"auto"`      // created or updated: set by Tidepool, see Auto
 }
@@ -250,6 +251,7 @@ type ColumnDef struct {
 	References *Reference `json:"references,omitempty"`
 	Hidden     bool       `json:"hidden,omitempty"`
 	ReadOnly   bool       `json:"read_only,omitempty"`
+	Owner      bool       `json:"owner,omitempty"`
 	Rules      []string   `json:"rules,omitempty"`
 }
 
@@ -328,6 +330,9 @@ func (d *DB) CreateTable(ctx context.Context, def TableDef) (*Table, error) {
 	}
 	for i := range cols {
 		cols[i] = automatic(cols[i], "")
+	}
+	if err := checkOwner(def.Name, cols); err != nil {
+		return nil, err
 	}
 	if err := d.checkReferences(ctx, def.Name, cols, cols); err != nil {
 		return nil, err
@@ -477,6 +482,9 @@ func (d *DB) AddColumn(ctx context.Context, table string, col ColumnDef) (*Table
 		return nil, err
 	}
 	col = automatic(col, "")
+	if err := checkOwner(table, append(t.defs(), col)); err != nil {
+		return nil, err
+	}
 	if err := d.checkReferences(ctx, table, []ColumnDef{col}, append(t.defs(), col)); err != nil {
 		return nil, err
 	}
@@ -570,6 +578,10 @@ func (d *DB) AlterColumn(ctx context.Context, table, name string, col ColumnDef)
 		col.Name = name
 	}
 	col = automatic(col, current.Auto)
+	others := slices.DeleteFunc(t.defs(), func(def ColumnDef) bool { return def.Name == name })
+	if err := checkOwner(table, append(others, col)); err != nil {
+		return nil, err
+	}
 	if err := d.checkReferences(ctx, table, []ColumnDef{col}, append(t.defs(), col)); err != nil {
 		return nil, err
 	}
@@ -769,7 +781,7 @@ func rowsDontFit(table, tmp string, err error) error {
 // Def is the column's definition as it stands, to change some of its fields
 // with AlterColumn.
 func (c Column) Def() ColumnDef {
-	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References, Hidden: c.Hidden, ReadOnly: c.ReadOnly, Rules: c.Rules}
+	def := ColumnDef{Name: c.Name, Type: c.Kind, Dimensions: c.Dimensions, NotNull: c.NotNull, PrimaryKey: c.PrimaryKey, Unique: c.Unique, References: c.References, Hidden: c.Hidden, ReadOnly: c.ReadOnly, Owner: c.Owner, Rules: c.Rules}
 	if c.Default != nil {
 		// SQLite reports the default as written in the CREATE statement:
 		// literals and parenthesized expressions round-trip as they are.

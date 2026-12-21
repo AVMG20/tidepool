@@ -439,6 +439,12 @@ function navClass(active: boolean) {
                                                 <span v-if="c.primary_key" class="rounded border border-brand/30 bg-brand/10 px-1 font-mono text-[10px] text-brand-text">PK</span>
                                                 <span v-if="c.unique" class="rounded border bg-secondary px-1 font-mono text-[10px] text-muted-foreground">unique</span>
                                                 <span
+                                                    v-if="c.owner"
+                                                    class="rounded border border-brand/30 bg-brand/10 px-1 font-mono text-[10px] text-brand-text"
+                                                    title="Set to the signed-in user on insert; clients only see and change their own rows"
+                                                    >owner</span
+                                                >
+                                                <span
                                                     v-if="c.hidden"
                                                     class="rounded border bg-secondary px-1 font-mono text-[10px] text-muted-foreground"
                                                     title="Not returned to anon keys or end-user tokens"
@@ -476,6 +482,10 @@ function navClass(active: boolean) {
                         <DocText
                             v-if="table.columns.some((c) => c.rules?.length)"
                             source="Green chips are **validation rules**. Every insert and update is checked against them, after before hooks; a failure returns `422` with `code: 'validation_failed'` and the messages per column in `fields` (see [Validation rules](/docs/rest#validation-rules))."
+                        />
+                        <DocText
+                            v-if="table.columns.some((c) => c.owner)"
+                            :source="`**owner**: each row belongs to an end user. A signed-in user's insert sets \`${table.columns.find((c) => c.owner)?.name}\` to their id, and they only read, update, delete and get realtime changes of their own rows. The anon key sees none and can't write (401). The service role sees every row.`"
                         />
                         <DocText
                             v-if="table.columns.some((c) => c.hidden || c.read_only)"

@@ -207,9 +207,23 @@ Field-level rules for clients, Tidepool's alternative to RLS for columns. Client
 
 - `hidden`: never shown to clients. It is stripped from REST rows (select, nearest, and the rows returned by insert/update/delete), MCP rows for an anon project token, and realtime `record`/`old_record` for client connections; a client realtime filter on it never matches. Selecting, filtering or ordering on it as a client is a 400, as if the column didn't exist. It is left out of the OpenAPI document; llms.txt marks it. Webhooks and after hooks receive full rows.
 - `read_only`: clients can't set it. A client insert or update that contains it answers 400 `{"error": {"code": "read_only_column", "message": "column X is read-only; it is set by hooks or the service role"}}`. The check runs before the before hooks, so a hook can fill it (slugs, author ids, computed scores).
-- Stored in the project database's internal `_tp_column_meta(table_name, column_name, hidden, read_only)` table, kept in step with table and column renames and drops (changes made with raw SQL `ALTER TABLE` are not tracked).
+- `owner`: the end user a row belongs to; see "Read scope".
+- Stored in the project database's internal `_tp_column_meta(table_name, column_name, hidden, read_only, owner)` table, kept in step with table and column renames and drops (changes made with raw SQL `ALTER TABLE` are not tracked).
 - `tursodb.Column` and `tursodb.ColumnDef` carry `hidden` and `read_only`; `CreateTable`, `AddColumn` and `AlterColumn` apply them, `db.SetColumnAccess(ctx, table, column, hidden, readOnly *bool)` changes them without a rebuild. `Query.Actor` says who reads (its zero value is trusted); `Insert`, `Update` and `Delete` use their actor.
 - API: `PATCH /api/v1/projects/{ref}/tables/{table}/columns/{column}` with only `{hidden?, read_only?}` sets the flags without a rebuild. MCP: `set_column_access`, and `hidden`/`read_only` in `create_table`, `add_column` and `alter_column`.
+
+## Read scope
+
+Hooks only run on writes, so reads are scoped separately, for clients only (`Actor.Role` `anon` or `authenticated`: the anon key and end-user JWTs, on REST, realtime and MCP with an anon project token). The service role, account and service tokens, the dashboard JWT, functions and hooks are never scoped. A client's scope is the AND of:
+
+- **The owner column** (`Column.owner`, `ColumnDef.owner`, `_tp_column_meta.owner`): at most one per table, type `text` or `uuid`. A client insert sets it to `Actor.UserID` before the before hooks; a client may not send it (400 `read_only_column`, "column X is the owner column; it is set to the signed-in user"); the scope is `owner = user id`. The anon key (no user id) matches no rows and gets 401 `rejected` ("sign in to change X ...") on insert, update and delete. Hooks and trusted callers set it freely. `db.SetColumnOwner(ctx, table, column, owner bool)`; API `PATCH .../columns/{column} {owner}` (no rebuild); MCP `set_column_access` `owner`, and `owner` in `create_table`, `add_column` and `alter_column`. The OpenAPI document marks it `readOnly` and leaves it out of insert schemas; llms.txt notes it.
+- **`before_select` hooks**: a function hook event (`w.Op == "select"`, `w.Phase == "before"`, no rows). SDK: `w.Where(column, value)`, `w.Filter(column, op, value)` (`eq neq gt gte lt lte in is`), `w.Or(conds...)` with `tidepool.Eq/Neq/Gt/Gte/Lt/Lte/In/Is` (type `tidepool.Cond`). Each call adds one group; a row is in scope when every group has a matching condition. `tidepool.Reject` denies the read with its status; other errors (422), timeouts (504) and conditions on unknown columns or with other operators (500) deny it too. Successful runs are only logged when they log lines. A hook test (`POST .../invoke {"event": "before_select", "table", "user"?}`) returns the conditions as `scope: [[{column, op, value}]]`.
+
+Where it applies: `db.Select` (REST select with count/order/paging, `nearest`, MCP `select_rows`/`vector_search` for anon tokens) adds the scope to its WHERE; client `Update`/`Delete` only match rows in scope (others are untouched, 0 rows); realtime (below). Foreign-key `exists:` rules and `unique` don't apply it.
+
+In tursodb: `Scope [][]Filter` (groups ANDed, filters within a group ORed), `Manager.OnRead(func(ctx, *Read) error)` registers read hooks (`Read{Project, Table, Actor, Scope}`; functions registers `Runtime.Read`), `db.ReadScope(ctx, table, actor)` returns the owner condition plus the hooks' groups (nil for trusted actors), `Scope.Match(record)` and `Filter.Match(record)` apply it in memory the way SQL would, and `Scope.Visible(change)` filters a `Change`.
+
+Realtime: `Hub.Serve(w, r, ref, actor tursodb.Actor)`. A client connection computes its scope of a table once, when it subscribes to it (a rejection refuses the subscription with an `error` carrying the hook's message), or at the first change for `"*"` subscriptions; it is dropped on a `SCHEMA` change of the table and when the connection re-authenticates (`conn.authenticate(actor)`). A change is delivered when its `record` is in scope; when only `old_record` is (the row left the scope) it is delivered with `record: null`; a row that entered the scope comes with `old_record: null`. Changes without records (raw SQL) are delivered as before. The subscription's own filter is applied after the scope.
 
 ## Column validation rules
 
@@ -224,7 +238,7 @@ Laravel-style rules per column, so simple validation needs no hook. They live in
 
 ## Hook phases
 
-A function attaches to table writes with `hooks: [{table, event}]` (table `"*"` for all). Events come in three phases:
+A function attaches to table writes with `hooks: [{table, event}]` (table `"*"` for all). `before_select` scopes client reads (see "Read scope"). Write events come in three phases:
 
 | Phase | Events | Runs | May |
 | --- | --- | --- | --- |

@@ -15,7 +15,8 @@ import (
 var hooksParam = object{
 	"type": "array",
 	"description": `When the function's Hook runs, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}]. Replaces the current hooks. ` +
-		"Phases: before_* runs in the write's transaction before the row is written (validate, tidepool.Reject, change w.New); " +
+		"before_select runs for every client read of the table (anon key and end users, never the service role): scope it with w.Where/w.Filter/w.Or or deny it with tidepool.Reject. " +
+		"Write phases: before_* runs in the write's transaction before the row is written (validate, tidepool.Reject, change w.New); " +
 		"after_* runs in the same transaction once the row is stored (w.New has its id; write to other tables with ctx.DB atomically, or Reject to roll everything back); " +
 		"on_* runs after commit, asynchronously (emails, ctx.Fetch; cannot reject).",
 	"items": object{
@@ -154,7 +155,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "invoke_function",
-		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. It runs as you (the service role) unless user says otherwise, e.g. {\"role\":\"anon\"} or {\"role\":\"authenticated\",\"id\":\"<user id>\"}. To test the whole chain for real, use insert_rows.",
+		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert or after_insert), table, new and old rows and get {accepted, status, error, new, logs}; everything the hook writes is rolled back. A before_select hook also returns the scope it set (groups of {column, op, value}; every group must hold, any condition in a group); pass user to test it as a client. It runs as you (the service role) unless user says otherwise, e.g. {\"role\":\"anon\"} or {\"role\":\"authenticated\",\"id\":\"<user id>\"}. To test the whole chain for real, use insert_rows.",
 		params: object{
 			"slug":    str("The function's slug."),
 			"method":  str("HTTP method (default GET, or POST with a body)."),

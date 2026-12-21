@@ -555,7 +555,12 @@ function newRow() {
                     </Tooltip>
                 </div>
             </div>
-            <HooksPanel v-if="view === 'hooks'" :table="table.name" :is-view="isView" />
+            <HooksPanel
+                v-if="view === 'hooks'"
+                :table="table.name"
+                :is-view="isView"
+                :owner="table.columns.find((c) => c.owner)?.name"
+            />
 
             <template v-else>
             <p v-if="!editable && !isView" class="shrink-0 border-b bg-warning/10 px-3 py-1.5 text-xs text-warning">

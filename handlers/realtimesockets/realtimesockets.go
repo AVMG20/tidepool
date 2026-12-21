@@ -11,5 +11,5 @@ import (
 
 var Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	p := access.From(r.Context())
-	services.From(r.Context()).Realtime.Serve(w, r, p.Project.Ref, p.Actor("realtime").IsClient())
+	services.From(r.Context()).Realtime.Serve(w, r, p.Project.Ref, p.Actor("realtime"))
 })
