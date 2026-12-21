@@ -1,8 +1,7 @@
 // Package oauth lets a project's end users sign in with an OAuth provider.
-// An account owner registers an OAuth client once (a connection) and
-// enables it on any of their projects. Every project shares one callback
-// URL, so the flow keeps what it needs (project, connection, where to send
-// the user back, PKCE verifier) in an encrypted state parameter.
+// Each project has its own providers, but they all share one callback URL, so
+// the flow keeps what it needs (project, provider, where to send the user
+// back, PKCE verifier) in an encrypted state parameter.
 package oauth
 
 import (
@@ -56,14 +55,14 @@ var Titles = map[string]string{
 	models.OAuthCustom:  "Custom (OAuth 2.0 / OIDC)",
 }
 
-func endpointsOf(c *models.OAuthConnection) endpoints {
+func endpointsOf(c *models.OAuthProvider) endpoints {
 	if e, ok := builtin[c.Provider]; ok {
 		return e
 	}
 	return endpoints{authorize: deref(c.AuthorizeURL), token: deref(c.TokenURL), userinfo: deref(c.UserinfoURL), scopes: customScopes}
 }
 
-func scopesOf(c *models.OAuthConnection) []string {
+func scopesOf(c *models.OAuthProvider) []string {
 	if len(c.Scopes.V) > 0 {
 		return c.Scopes.V
 	}
@@ -91,7 +90,7 @@ func (p profile) data() map[string]any {
 }
 
 // fetchProfile asks the provider who the access token belongs to.
-func fetchProfile(ctx context.Context, c *models.OAuthConnection, token string) (profile, error) {
+func fetchProfile(ctx context.Context, c *models.OAuthProvider, token string) (profile, error) {
 	api := client(ctx).Token(token).AcceptJSON()
 	e := endpointsOf(c)
 

@@ -211,7 +211,8 @@ export interface ProjectStats {
 
 export type OAuthProviderName = 'github' | 'google' | 'discord' | 'custom';
 
-export interface OAuthConnection {
+/** One of a project's ways to sign in, picked by its slug. */
+export interface OAuthProvider {
     id: number;
     provider: OAuthProviderName;
     slug: string;
@@ -222,20 +223,23 @@ export interface OAuthConnection {
     authorize_url: string | null;
     token_url: string | null;
     userinfo_url: string | null;
+    enabled: boolean;
     /** Whether a verified email from this provider may sign in to an existing passwordless account with that email. */
     trust_email: boolean;
-    callback_url: string;
-    projects: string[] | null;
     created_at: string;
     updated_at: string;
 }
 
-export interface ProjectOAuthProvider {
+/** A provider of another project, which can be copied to this one. */
+export interface OAuthProviderElsewhere {
+    project: string;
     slug: string;
-    provider: OAuthProviderName;
     name: string;
-    connection_id: number;
-    enabled: boolean;
+}
+
+export interface AuthRedirects {
+    redirect_urls: string[];
+    allow_localhost: boolean;
 }
 
 export interface Token {

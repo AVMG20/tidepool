@@ -90,7 +90,7 @@ func FeatureStates(ctx context.Context, project *models.Project) ([]FeatureState
 }
 
 func usesAuth(ctx context.Context, project *models.Project) (bool, error) {
-	oauth, err := model.Query[models.ProjectOAuthProvider]().WhereEq("project_id", project.ID).WhereEq("enabled", true).Exists(ctx)
+	oauth, err := model.Query[models.OAuthProvider]().WhereEq("project_id", project.ID).WhereEq("enabled", true).Exists(ctx)
 	if err != nil || oauth {
 		return oauth, err
 	}

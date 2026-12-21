@@ -12,72 +12,7 @@ import (
 	"go.laravel.com/model"
 
 	"app/models"
-	"app/tursodb"
 )
-
-// Provider is one of the owner's connections as a project sees it.
-type Provider struct {
-	Slug         string `json:"slug"`
-	Provider     string `json:"provider"`
-	Name         string `json:"name"`
-	ConnectionID int64  `json:"connection_id"`
-	Enabled      bool   `json:"enabled"`
-}
-
-// Providers lists the owner's connections and whether the project offers each.
-func Providers(ctx context.Context, project *models.Project) ([]Provider, error) {
-	conns, err := model.Query[models.OAuthConnection]().WhereEq("user_id", project.UserID).OrderBy("name").Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	links, err := model.Query[models.ProjectOAuthProvider]().WhereEq("project_id", project.ID).Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Provider, len(conns))
-	for i, c := range conns {
-		out[i] = Provider{Slug: c.Slug, Provider: c.Provider, Name: c.Name, ConnectionID: c.ID}
-		for _, l := range links {
-			if l.OAuthConnectionID == c.ID {
-				out[i].Enabled = l.Enabled
-			}
-		}
-	}
-	return out, nil
-}
-
-// SetEnabled turns sign-in with one of the owner's connections (by slug) on
-// or off for the project.
-func SetEnabled(ctx context.Context, project *models.Project, slug string, enabled bool) (Provider, error) {
-	c, err := model.Query[models.OAuthConnection]().WhereEq("user_id", project.UserID).WhereEq("slug", slug).First(ctx)
-	if db.IsNotFound(err) {
-		return Provider{}, fmt.Errorf("%w: the project owner has no OAuth connection %q; create one under Account → OAuth connections first", tursodb.ErrNotFound, slug)
-	}
-	if err != nil {
-		return Provider{}, err
-	}
-	_, _, err = model.UpdateOrCreate[models.ProjectOAuthProvider](ctx,
-		db.Values{"project_id": project.ID, "oauth_connection_id": c.ID},
-		db.Values{"enabled": enabled},
-	)
-	if err != nil {
-		return Provider{}, err
-	}
-	return Provider{Slug: c.Slug, Provider: c.Provider, Name: c.Name, ConnectionID: c.ID, Enabled: enabled}, nil
-}
-
-// enabledConnection is the connection a project offers under slug.
-func enabledConnection(ctx context.Context, project *models.Project, slug string) (models.OAuthConnection, error) {
-	c, err := model.Query[models.OAuthConnection]().WhereEq("user_id", project.UserID).WhereEq("slug", slug).First(ctx)
-	if err == nil {
-		_, err = model.Query[models.ProjectOAuthProvider]().
-			WhereEq("project_id", project.ID).WhereEq("oauth_connection_id", c.ID).WhereEq("enabled", true).First(ctx)
-	}
-	if db.IsNotFound(err) {
-		return c, fmt.Errorf("%w: sign-in with %q is not enabled for this project", tursodb.ErrInvalid, slug)
-	}
-	return c, err
-}
 
 // RedirectSettings are where OAuth sign-ins may send end users back to.
 type RedirectSettings struct {

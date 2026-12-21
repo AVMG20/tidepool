@@ -15,6 +15,7 @@ import (
 	"app/endusers"
 	"app/functions"
 	"app/models"
+	"app/oauth"
 	"app/projects"
 	"app/services"
 	"app/tursodb"
@@ -95,7 +96,24 @@ func Auth(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return Render(r, "Project/Auth", inertia.Props{"users": users, "sessions": sessions})
+	p := access.From(r)
+	providers, err := oauth.Providers(r, p.Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	elsewhere, err := oauth.ProvidersElsewhere(r, p.User, p.Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	redirects, err := oauth.Redirects(r, p.Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Auth", inertia.Props{
+		"users": users, "sessions": sessions,
+		"providers": providers, "providers_elsewhere": elsewhere, "callback_url": oauth.CallbackURL(r), "redirects": redirects,
+	})
 }
 
 func Storage(r *web.Request) *web.Response {

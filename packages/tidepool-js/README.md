@@ -329,7 +329,7 @@ subscription.unsubscribe()
 
 The callback fires once right away with `INITIAL_SESSION`. If your server issues tokens, hand them to the client with `tp.auth.setSession(accessToken, refreshToken)`.
 
-Sign in with an OAuth provider enabled on the project (`github`, `google`, `discord` or a custom connection's slug). `redirectTo` must be on the project's redirect allowlist:
+Sign in with an OAuth provider enabled on the project (`github`, `google`, `discord` or a custom provider's slug). `redirectTo` must be on the project's redirect allowlist:
 
 ```ts
 await tp.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: 'https://app.example.com/auth/callback' } })

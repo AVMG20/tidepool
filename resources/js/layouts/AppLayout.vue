@@ -15,7 +15,6 @@ const path = computed(() => page.url.split('?')[0]);
 const links = computed(() => [
     { href: '/projects', label: 'Projects' },
     { href: '/account/tokens', label: 'Account tokens' },
-    { href: '/account/oauth', label: 'OAuth' },
     ...(page.props.auth?.user?.is_admin ? [{ href: '/admin', label: 'Admin' }] : []),
     { href: '/docs', label: 'Docs' },
 ]);

@@ -127,7 +127,7 @@ Use `"method": "tools/list"` to see every tool with its schema.
 | Webhooks | `list_webhooks`, `create_webhook`, `update_webhook`, `delete_webhook`, `list_webhook_deliveries`, `test_webhook` |
 | Storage | `list_buckets`, `create_bucket`, `update_bucket`, `delete_bucket`, `list_objects`, `upload_object`, `read_object`, `delete_object`, `get_object_url` |
 | Users & keys | `list_users`, `create_user`, `issue_user_token`, `sign_out_user`, `delete_user`, `list_tokens`, `create_token`, `delete_token` |
-| OAuth sign-in | `list_oauth_providers`, `enable_oauth_provider`, `disable_oauth_provider`, `set_auth_redirect_urls`, `list_oauth_connections` (account server) |
+| OAuth sign-in | `list_oauth_providers`, `create_oauth_provider`, `update_oauth_provider`, `delete_oauth_provider`, `set_auth_redirect_urls` |
 | Docs | `get_docs`, `get_openapi`, `get_llms_txt`, `get_realtime_info` |
 
 `list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`. `execute_sql` is raw SQL: it skips hooks and validation rules. Saved queries and backups need the `sql` scope.

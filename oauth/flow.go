@@ -34,14 +34,14 @@ var ErrInvalidState = errors.New("the sign-in state is missing, invalid or was t
 // state travels to the provider and back, encrypted and signed with APP_KEY.
 type state struct {
 	Ref        string `json:"r"`
-	Connection int64  `json:"c"`
+	Provider   int64  `json:"p"`
 	RedirectTo string `json:"u"`
 	Verifier   string `json:"v"`
 	Nonce      string `json:"n"`
 	Challenge  string `json:"h"`
 	Expires    int64  `json:"e"`
 	// Link is the signed-in end user who connects the provider to their
-	// account, rather than signing in with it. The connection happens when
+	// account, rather than signing in with it. That happens when
 	// the app exchanges the code with its verifier (endusers.IssueLinkCode).
 	Link string `json:"l,omitempty"`
 }
@@ -87,13 +87,16 @@ func Authorize(ctx context.Context, project *models.Project, in AuthorizeRequest
 		}
 		return "", invalid(fmt.Sprintf("redirect_to %q is not in the project's redirect URL allowlist", redirectTo))
 	}
-	c, err := enabledConnection(ctx, project, in.Provider)
+	c, err := FindProvider(ctx, project, in.Provider)
+	if errors.Is(err, tursodb.ErrNotFound) || (err == nil && !c.Enabled) {
+		return "", invalid(fmt.Sprintf("sign-in with %q is not enabled for this project", in.Provider))
+	}
 	if err != nil {
 		return "", err
 	}
 
 	s := state{
-		Ref: project.Ref, Connection: c.ID, RedirectTo: redirectTo, Verifier: random(32), Nonce: random(16),
+		Ref: project.Ref, Provider: c.ID, RedirectTo: redirectTo, Verifier: random(32), Nonce: random(16),
 		Challenge: in.CodeChallenge, Expires: time.Now().Add(StateTTL).Unix(), Link: in.LinkUserID,
 	}
 	sealed, err := crypt.Encrypt(ctx, s)
@@ -161,10 +164,7 @@ func Callback(ctx context.Context, query url.Values, userAgent string) (string, 
 	if settings, err := Redirects(ctx, &project); err != nil || !settings.allowed(s.RedirectTo) {
 		return "", ErrInvalidState
 	}
-	c, err := model.Query[models.OAuthConnection]().WhereEq("id", s.Connection).WhereEq("user_id", project.UserID).First(ctx)
-	if err == nil {
-		c, err = enabledConnection(ctx, &project, c.Slug)
-	}
+	c, err := model.Query[models.OAuthProvider]().WhereEq("id", s.Provider).WhereEq("project_id", project.ID).WhereEq("enabled", true).First(ctx)
 	if err != nil {
 		return fail("provider_disabled", "this sign-in method is no longer enabled for the app")
 	}
@@ -219,7 +219,7 @@ func Callback(ctx context.Context, query url.Values, userAgent string) (string, 
 }
 
 // exchange trades the provider's authorization code for an access token.
-func exchange(ctx context.Context, c *models.OAuthConnection, code string, s state) (string, error) {
+func exchange(ctx context.Context, c *models.OAuthProvider, code string, s state) (string, error) {
 	res, err := client(ctx).AcceptJSON().Form(url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},

@@ -64,7 +64,7 @@ Sign-in, sign-up, refresh, sign-out and password changes share a limit of 30 req
 
 ## Signing in with OAuth
 
-Users can also sign in with GitHub, Google, Discord, or any OAuth 2.0 / OpenID Connect provider. Add the OAuth app once under **Account → OAuth connections**, then switch it on in the project's **Social sign-in** card and list your app's redirect URLs.
+Users can also sign in with GitHub, Google, Discord, or any OAuth 2.0 / OpenID Connect provider. Add the provider in the **Social sign-in** card on the project's **Auth** page and list your app's redirect URLs.
 
 ```ts
 await tp.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: 'https://app.example.com/auth/callback' } })
@@ -151,7 +151,7 @@ Disconnecting the last way to sign in (no password and no other provider) is ref
 When someone signs in with a provider that isn't connected to any user yet, but whose verified email matches an existing user:
 
 - **The account has a password:** the sign-in is refused with `account_exists` ("An account with this email already exists. Sign in with your password, then connect Google from your account."). The password and sessions are untouched. The user signs in with their password and calls `linkIdentity()`.
-- **The account only uses OAuth:** the provider is connected and the user is signed in, but only when the connection **trusts verified emails** (on by default for GitHub, Google and Discord, off for custom providers; set it under **Account → OAuth connections**). Otherwise it's `account_exists` too.
+- **The account only uses OAuth:** the provider is connected and the user is signed in, but only when the provider is set to **trust verified emails** (on by default for GitHub, Google and Discord, off for custom ones; change it by editing the provider). Otherwise it's `account_exists` too.
 
 Why: Tidepool doesn't verify emails on password sign-up yet, so anyone can register a password account with someone else's address. If an OAuth sign-in joined that account, the person who registered it first would keep a working password on the real owner's account. Refusing the join closes that hole. Provider-verified emails are a safe match between OAuth-only accounts, because every way into them was vouched for by a provider. Once Tidepool can confirm emails on sign-up, joining confirmed password accounts may become a project option.
 

@@ -27,9 +27,17 @@ import { useApi } from '@/composables/useApi';
 import { confirm } from '@/composables/useConfirm';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatDate, formatNumber, timeAgo } from '@/lib/format';
-import type { EndUser, Project } from '@/types';
+import type { AuthRedirects, EndUser, OAuthProvider, OAuthProviderElsewhere, Project } from '@/types';
 
-const props = defineProps<{ project: Project; users: EndUser[]; sessions: Record<string, number> }>();
+const props = defineProps<{
+    project: Project;
+    users: EndUser[];
+    sessions: Record<string, number>;
+    providers: OAuthProvider[];
+    providers_elsewhere: OAuthProviderElsewhere[];
+    callback_url: string;
+    redirects: AuthRedirects;
+}>();
 
 const api = useApi();
 const query = ref('');
@@ -325,7 +333,13 @@ const curlSnippet = computed(
             </section>
 
             <div class="flex flex-col gap-6 self-start">
-                <OAuthProvidersCard />
+                <OAuthProvidersCard
+                    :project="project"
+                    :providers="providers"
+                    :elsewhere="providers_elsewhere"
+                    :callback-url="callback_url"
+                    :redirects="redirects"
+                />
                 <aside class="flex flex-col gap-4 rounded-lg border bg-card p-4">
                     <div>
                         <h2 class="text-sm font-medium">Auth endpoints</h2>

@@ -1,6 +1,6 @@
 # OAuth sign-in
 
-Let your app's users sign in with Discord, Google, GitHub, or any OAuth 2.0 / OpenID Connect provider. You register an OAuth app with the provider once, as an **OAuth connection** on your Tidepool account, and then turn it on for any of your projects. Every project shares one callback URL, so you never have to touch the provider's settings again when you add a project.
+Let your app's users sign in with Discord, Google, GitHub, or any OAuth 2.0 / OpenID Connect provider. You register an OAuth app with the provider and add its client ID and secret to your project. Every project has its own providers, and you can copy one to another project in two clicks.
 
 ## How it works
 
@@ -11,9 +11,9 @@ Let your app's users sign in with Discord, Google, GitHub, or any OAuth 2.0 / Op
 
 The user ends up with the same session (access token and refresh token) as an email and password sign-in, so the rest of your app doesn't change.
 
-## Creating a connection
+## Adding a provider
 
-Open **Account → OAuth connections** and add one. The page shows the **callback URL** to register with the provider:
+On the project's **Auth** page, choose **Add provider** in the **Social sign-in** card. The dialog shows the **callback URL** to register with the provider; it is the same for every project:
 
 ```text
 https://your-tidepool.example.com/auth/v1/oauth/callback
@@ -26,38 +26,35 @@ https://your-tidepool.example.com/auth/v1/oauth/callback
 | Discord | Developer Portal → your application → OAuth2 | `identify`, `email` |
 | Custom | any OAuth 2.0 / OpenID Connect provider | `openid`, `email`, `profile` |
 
-Paste the provider's client ID and secret. The secret is encrypted and never shown again; leave it empty when editing a connection to keep it. Each connection has a **slug**, the name apps sign in with (`github`, `google` and `discord` by default; a custom connection picks its own, such as `okta`). Slugs are lowercase letters, digits and dashes.
+Paste the provider's client ID and secret. The secret is encrypted and never shown again; leave it empty when editing to keep it. Each provider has a **slug**, the name apps sign in with (`github`, `google` and `discord` by default; a custom provider picks its own, such as `okta`, and keeps it). Slugs are lowercase letters, digits and dashes.
 
-**Trust verified emails** decides whether a sign-in with this connection may join an existing OAuth-only user with the same verified email (see [Users and linked accounts](#users-and-linked-accounts)). It's on for GitHub, Google and Discord, which verify emails themselves, and off for custom connections; set `trust_email` through the API. It never joins accounts that have a password.
+**Trust verified emails** decides whether a sign-in with this provider may join an existing OAuth-only user with the same verified email (see [Users and linked accounts](#users-and-linked-accounts)). It's on for GitHub, Google and Discord, which verify emails themselves, and off for custom providers. It never joins accounts that have a password.
 
-A custom connection needs either an **issuer** (Tidepool reads its endpoints from `<issuer>/.well-known/openid-configuration`) or the three URLs: authorize, token and userinfo. You may override the scopes of any connection.
+A custom provider needs either an **issuer** (Tidepool reads its endpoints from `<issuer>/.well-known/openid-configuration`) or the three URLs: authorize, token and userinfo. You may override the scopes of any provider.
 
-Connections belong to your account, not to a project. You can also manage them with an account token (`tp_pat_…`):
+The switch next to a provider turns it off without losing its settings.
 
-```bash
-curl -X POST https://your-tidepool.example.com/api/v1/oauth/connections \
-  -H "Authorization: Bearer tp_pat_..." \
-  -H "Content-Type: application/json" \
-  -d '{"provider": "github", "client_id": "Iv1.abc123", "client_secret": "..."}'
-```
+### Copying to another project
 
-`GET /api/v1/oauth/connections` lists them with the callback URL and the projects that use each, and `PATCH`/`DELETE …/oauth/connections/<id>` change or remove one.
+To use the same OAuth app in more than one project, choose **Copy from project** in the card, or **Copy to project** in a provider's menu. The copy includes the client secret, without ever showing it, and starts switched on. From then on the two are separate: changing or deleting one doesn't affect the other. Redirect URLs aren't copied.
 
-## Enabling it on a project
+## Redirect URLs
 
-On the project's **Auth** page, the **Social sign-in** card lists your connections; switch on the ones this project offers. Then add your app's URL to the **redirect URLs**: sign-ins only redirect back to URLs on that list, so nobody can use your project to send users elsewhere.
+Add your app's URL to the **redirect URLs** in the same card: sign-ins only redirect back to URLs on that list, so nobody can use your project to send users elsewhere.
 
 - A `redirect_to` matches an entry with the same scheme and host and a path at or below the entry's path: `https://app.example.com/auth` allows `https://app.example.com/auth/callback`.
 - **Allow localhost** accepts any `http://localhost` or `127.0.0.1` URL, for development.
 - Without a `redirect_to`, the first URL on the list is used.
 
-The same settings through the API, with a key that has the `auth:admin` scope:
+## Managing providers over the API
+
+With a key that has the `auth:admin` scope:
 
 ```bash
-curl -X PUT https://your-tidepool.example.com/api/v1/projects/<ref>/auth/providers/github \
+curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/auth/providers \
   -H "Authorization: Bearer tp_sk_..." \
   -H "Content-Type: application/json" \
-  -d '{"enabled": true}'
+  -d '{"provider": "github", "client_id": "Iv1.abc123", "client_secret": "..."}'
 
 curl -X PUT https://your-tidepool.example.com/api/v1/projects/<ref>/auth/redirect-urls \
   -H "Authorization: Bearer tp_sk_..." \
@@ -65,7 +62,15 @@ curl -X PUT https://your-tidepool.example.com/api/v1/projects/<ref>/auth/redirec
   -d '{"redirect_urls": ["https://app.example.com"], "allow_localhost": true}'
 ```
 
-`GET …/auth/providers` lists every connection with whether this project enables it, and `GET …/auth/redirect-urls` returns the list. Agents use the MCP tools `list_oauth_connections`, `list_oauth_providers`, `enable_oauth_provider`, `disable_oauth_provider` and `set_auth_redirect_urls`.
+| Request | |
+| --- | --- |
+| `GET …/auth/providers` | the providers (never their secrets) and the callback URL |
+| `POST …/auth/providers` | add one: `provider`, `client_id`, `client_secret`, and optionally `slug`, `name`, `scopes`, `trust_email`, `enabled`; for `custom` also `issuer`, or `authorize_url`, `token_url` and `userinfo_url` |
+| `PATCH …/auth/providers/<slug>` | change the fields you send, such as `{"enabled": false}` |
+| `DELETE …/auth/providers/<slug>` | remove one |
+| `GET`, `PUT …/auth/redirect-urls` | read or replace the redirect URLs |
+
+Agents use the MCP tools `list_oauth_providers`, `create_oauth_provider`, `update_oauth_provider`, `delete_oauth_provider` and `set_auth_redirect_urls`.
 
 ## Signing in with the JS client
 
@@ -89,7 +94,7 @@ if (code) {
 }
 ```
 
-- `provider` is the connection's slug: `github`, `google`, `discord` or a custom one.
+- `provider` is the provider's slug: `github`, `google`, `discord` or a custom one.
 - `signInWithOAuth` keeps the PKCE verifier in the client's storage until the user comes back, so call `exchangeCodeForSession` in the same browser.
 - `options.scopes` asks for extra scopes (space-separated); `options.skipBrowserRedirect: true` returns `{ url }` without navigating, for example to open it in a popup or a mobile browser.
 - Without `redirectTo`, the project's first redirect URL is used.
@@ -111,7 +116,7 @@ https://your-tidepool.example.com/auth/v1/<ref>/authorize
   &apikey=<anon key>
 ```
 
-`scopes` (space-separated) asks the provider for extra scopes on top of the connection's. The user has 10 minutes to finish at the provider.
+`scopes` (space-separated) asks the provider for extra scopes on top of the configured ones. The user has 10 minutes to finish at the provider.
 
 Tidepool redirects back to `redirect_to` with `?code=<auth code>`. Exchange it within 5 minutes; each code works once:
 
@@ -132,9 +137,9 @@ When a sign-in fails, Tidepool still redirects to `redirect_to`, with `?error=` 
 | --- | --- |
 | `access_denied` (or another code from the provider) | the user cancelled, or the provider refused |
 | `email_not_verified` | the provider has no verified email address for the user |
-| `account_exists` | a user with this email already exists and has a password (or the connection doesn't trust emails): they sign in the way they did before, then connect this provider with `linkIdentity` |
+| `account_exists` | a user with this email already exists and has a password (or the provider isn't set to trust emails): they sign in the way they did before, then connect this provider with `linkIdentity` |
 | `identity_already_linked` | `linkIdentity` was used with a provider account that belongs to another user |
-| `provider_disabled` | the connection was switched off for the project during sign-in |
+| `provider_disabled` | the provider was switched off or removed during sign-in |
 | `invalid_request` | the sign-in took too long, the provider sent no code, or the user to link no longer exists |
 | `server_error` | the provider couldn't be reached or answered unexpectedly |
 
@@ -145,10 +150,10 @@ Problems with the request itself, such as a `redirect_to` that isn't allowed or 
 - The first sign-in with a provider creates a user, with no password, from the provider's verified email address, and their row in the [`users` table](/docs/auth#users-and-profiles). Empty `name`, `avatar_url` and `username` columns are filled from the provider profile on every sign-in (`data` keeps the raw `name`, `user_name` and `avatar_url` too).
 - A user who signs in again with the same provider account is the same user, even if their email changed there.
 - A new provider account whose verified email matches an existing user **never** joins a user who has a password: the sign-in redirects with `account_exists`, and the password and sessions are untouched. Tidepool doesn't verify emails on password sign-up yet, so the password may have been chosen by someone else who registered the address first; joining would hand them the account. The user signs in with their password and connects the provider from your app with `linkIdentity`.
-- A matching user who only signs in with OAuth is joined when the connection trusts verified emails, and gets `email_confirmed_at`. Otherwise it's `account_exists` too.
+- A matching user who only signs in with OAuth is joined when the provider is set to trust verified emails, and gets `email_confirmed_at`. Otherwise it's `account_exists` too.
 - Providers that don't vouch for the email address can't sign in (`email_not_verified`).
-- GitHub, Google and Discord identities are shared across connections of the same provider; a custom connection's are its own.
-- Turning a provider off stops new sign-ins; users who signed in with it keep their accounts.
+- A user's GitHub, Google or Discord identity stays the same when you replace the OAuth app; a custom provider's identities are tied to its slug.
+- Turning a provider off or deleting it stops new sign-ins; users who signed in with it keep their accounts.
 
 ## Connecting providers to a signed-in user
 

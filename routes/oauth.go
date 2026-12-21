@@ -7,40 +7,28 @@ import (
 	"go.laravel.com/routing"
 
 	"app/access"
-	"app/handlers/apioauthconnections"
 	"app/handlers/authproviders"
 	"app/handlers/authredirects"
 	"app/handlers/oauthauthorizations"
 	"app/handlers/oauthcallbacks"
-	"app/handlers/oauthconnections"
+	"app/handlers/providercopies"
 	"app/handlers/useridentities"
 	"app/models"
 )
 
-// OAuth sign-in for projects' end users: account-level connections, their
-// per-project enablement, and the shared authorize/callback flow.
+// OAuth sign-in for projects' end users: each project's providers, and the
+// shared authorize/callback flow.
 
 func oauthWeb(route *routing.Router, cfg *config.Config) {
-	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
-		route.Get("/account/oauth", oauthconnections.Index)
-		route.Post("/account/oauth", oauthconnections.Store)
-		route.Put("/account/oauth/{id}", oauthconnections.Update)
-		route.Delete("/account/oauth/{id}", oauthconnections.Destroy)
-	})
+	route.Post("/project/{ref}/auth/provider-copies", providercopies.Store).Middleware(auth.Authenticate{}, access.Project{})
 }
 
 func oauthAPI(route *routing.Router, cfg *config.Config) {
-	v1 := route.Prefix("/v1")
-
-	account := v1.Middleware(access.Account{})
-	account.Get("/oauth/connections", apioauthconnections.Index)
-	account.Post("/oauth/connections", apioauthconnections.Store)
-	account.Patch("/oauth/connections/{id}", apioauthconnections.Update)
-	account.Delete("/oauth/connections/{id}", apioauthconnections.Destroy)
-
-	project := v1.Prefix("/projects/{ref}/auth").Middleware(access.Project{}, access.Scope(models.ScopeAuthAdmin))
+	project := route.Prefix("/v1/projects/{ref}/auth").Middleware(access.Project{}, access.Scope(models.ScopeAuthAdmin))
 	project.Get("/providers", authproviders.Index)
-	project.Put("/providers/{slug}", authproviders.Update)
+	project.Post("/providers", authproviders.Store)
+	project.Patch("/providers/{slug}", authproviders.Update)
+	project.Delete("/providers/{slug}", authproviders.Destroy)
 	project.Get("/redirect-urls", authredirects.Show)
 	project.Put("/redirect-urls", authredirects.Update)
 }

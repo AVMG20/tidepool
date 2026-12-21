@@ -86,10 +86,10 @@ export const mcpToolGroups: { title: string; tools: McpTool[] }[] = [
     {
         title: 'OAuth sign-in',
         tools: [
-            { name: 'list_oauth_connections', description: "Your account's OAuth clients and the projects using each.", scope: 'auth:admin', accountOnly: true },
-            { name: 'list_oauth_providers', description: 'Providers this project can offer, the redirect allowlist and callback URL.', scope: 'auth:admin' },
-            { name: 'enable_oauth_provider', description: 'Offer sign-in with one of your OAuth connections, by slug.', scope: 'auth:admin' },
-            { name: 'disable_oauth_provider', description: 'Stop offering an OAuth provider; accounts stay.', scope: 'auth:admin' },
+            { name: 'list_oauth_providers', description: 'The project’s sign-in providers, redirect allowlist and callback URL.', scope: 'auth:admin' },
+            { name: 'create_oauth_provider', description: 'Offer sign-in with GitHub, Google, Discord or a custom provider.', scope: 'auth:admin' },
+            { name: 'update_oauth_provider', description: 'Change a provider, or switch it on or off.', scope: 'auth:admin' },
+            { name: 'delete_oauth_provider', description: 'Remove a provider; accounts stay.', scope: 'auth:admin' },
             { name: 'set_auth_redirect_urls', description: 'Replace the URLs sign-ins may redirect back to.', scope: 'auth:admin' },
         ],
     },

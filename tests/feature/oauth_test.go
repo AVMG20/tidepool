@@ -13,11 +13,11 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
-	"go.laravel.com/model"
 	"go.laravel.com/webtest"
 
 	"app/endusers"
 	"app/models"
+	"app/oauth"
 	"app/projects"
 )
 
@@ -26,30 +26,32 @@ const (
 	verifier    = "a-long-random-code-verifier-made-by-the-sdk-0123456789"
 )
 
-// oauthApp is a project with a GitHub connection enabled and app.example.com
-// allowed as a redirect target.
+// oauthApp is a project with a GitHub provider and app.example.com allowed
+// as a redirect target.
 type oauthApp struct {
 	fixture
-	account    string
-	connection map[string]any
+	providers string // the API's URL
+	github    models.OAuthProvider
 }
 
 func newOAuthApp(t *testing.T, client *laraveltest.Client) oauthApp {
 	t.Helper()
 	f := newProject(t, client)
-	_, account, err := projects.CreateAccountToken(client.Context(), &f.user, projects.NewToken{Name: "agent"})
+	api := client.WithToken(f.service)
+	base := "/api/v1/projects/" + f.project.Ref + "/auth"
+	api.PostJSON(base+"/providers", map[string]any{"provider": "github", "client_id": "gh-client", "client_secret": "gh-secret"}).
+		AssertCreated().AssertJSONPath("slug", "github").AssertJSONPath("enabled", true).AssertDontSee("gh-secret")
+	api.PutJSON(base+"/redirect-urls", map[string]any{"redirect_urls": []string{appCallback}}).AssertOK()
+	return oauthApp{fixture: f, providers: base + "/providers", github: provider(t, client, f.project, "github")}
+}
+
+func provider(t *testing.T, client *laraveltest.Client, project models.Project, slug string) models.OAuthProvider {
+	t.Helper()
+	p, err := oauth.FindProvider(client.Context(), &project, slug)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := client.WithToken(account).PostJSON("/api/v1/oauth/connections", map[string]any{
-		"provider": "github", "client_id": "gh-client", "client_secret": "gh-secret",
-	}).AssertCreated().JSON[map[string]any]()
-
-	api := client.WithToken(f.service)
-	base := "/api/v1/projects/" + f.project.Ref + "/auth"
-	api.PutJSON(base+"/providers/github", map[string]any{"enabled": true}).AssertOK().AssertJSONPath("enabled", true)
-	api.PutJSON(base+"/redirect-urls", map[string]any{"redirect_urls": []string{appCallback}}).AssertOK()
-	return oauthApp{fixture: f, account: account, connection: conn}
+	return p
 }
 
 // fakeGitHub answers GitHub's token and profile endpoints.
@@ -109,7 +111,7 @@ func TestEndUsersSignInWithGitHub(t *testing.T) {
 		t.Fatalf("redirected to %s", provider)
 	}
 	q := provider.Query()
-	if q.Get("client_id") != "gh-client" || q.Get("redirect_uri") != app.connection["callback_url"] || q.Get("code_challenge_method") != "S256" || q.Get("scope") != "read:user user:email" {
+	if q.Get("client_id") != "gh-client" || !strings.HasSuffix(q.Get("redirect_uri"), oauth.CallbackPath) || q.Get("code_challenge_method") != "S256" || q.Get("scope") != "read:user user:email" {
 		t.Fatalf("unexpected provider query %v", q)
 	}
 	if strings.Contains(provider.String(), "gh-secret") || strings.Contains(provider.String(), app.project.Ref) {
@@ -273,15 +275,15 @@ func TestOAuthOnlyUsersJoinAccountsByTrustedEmailAndSetAPassword(t *testing.T) {
 		t.Fatalf("a trusted provider should confirm the email of a passwordless user: %+v", google)
 	}
 
-	// An untrusted connection can't join the account by email.
-	connection := "/api/v1/oauth/connections/" + itoa(int64(app.connection["id"].(float64)))
-	client.WithToken(app.account).PatchJSON(connection, map[string]any{"trust_email": false}).AssertOK().AssertJSONPath("trust_email", false)
+	// An untrusted provider can't join the account by email.
+	api := client.WithToken(app.service)
+	api.PatchJSON(app.providers+"/github", map[string]any{"trust_email": false}).AssertOK().AssertJSONPath("trust_email", false)
 	fakeGitHub(client, verifiedEmail("ada@example.com"))
 	if back := signInWithGitHub(t, client, app.project.Ref); back.Query().Get("error") != "account_exists" {
 		t.Fatalf("an untrusted provider joined an account by email: %s", back)
 	}
 
-	client.WithToken(app.account).PatchJSON(connection, map[string]any{"trust_email": true}).AssertOK()
+	api.PatchJSON(app.providers+"/github", map[string]any{"trust_email": true}).AssertOK()
 	session := exchange(t, client, app, signInWithGitHub(t, client, app.project.Ref))
 	if userID(session) != google.ID {
 		t.Fatal("a trusted provider's verified email did not join the OAuth-only account")
@@ -315,9 +317,8 @@ func TestOAuthStateCannotBeTamperedWithOrReplayedLate(t *testing.T) {
 		AssertBadRequest().AssertJSONPath("error.code", "invalid_state")
 	client.WithoutRedirects().Get("/auth/v1/oauth/callback?code=x").AssertBadRequest()
 
-	conn := int64(app.connection["id"].(float64))
 	expired, err := crypt.Encrypt(client.Context(), map[string]any{
-		"r": app.project.Ref, "c": conn, "u": appCallback, "v": "v", "n": "n", "h": endusers.Challenge(verifier), "e": time.Now().Add(-time.Minute).Unix(),
+		"r": app.project.Ref, "p": app.github.ID, "u": appCallback, "v": "v", "n": "n", "h": endusers.Challenge(verifier), "e": time.Now().Add(-time.Minute).Unix(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -374,7 +375,7 @@ func TestOAuthRedirectsOnlyToAllowedURLs(t *testing.T) {
 		AssertBadRequest() // no PKCE challenge
 }
 
-func TestOAuthProvidersAreEnabledPerProject(t *testing.T) {
+func TestOAuthProvidersBelongToOneProject(t *testing.T) {
 	client := platform(t)
 	app := newOAuthApp(t, client)
 	fakeGitHub(client, verifiedEmail("ada@example.com"))
@@ -385,96 +386,84 @@ func TestOAuthProvidersAreEnabledPerProject(t *testing.T) {
 	}
 	q := url.Values{"provider": {"github"}, "redirect_to": {appCallback}, "code_challenge": {endusers.Challenge(verifier)}}
 	client.WithoutRedirects().Get("/auth/v1/" + other.Ref + "/authorize?" + q.Encode()).AssertBadRequest()
-
-	stranger := newProject(t, client)
-	client.WithToken(stranger.service).PutJSON("/api/v1/projects/"+stranger.project.Ref+"/auth/providers/github", map[string]any{"enabled": true}).AssertNotFound()
-	client.WithToken(service).GetJSON("/api/v1/projects/"+other.Ref+"/auth/providers").AssertOK().
-		AssertJSONPath("providers.0.slug", "github").AssertJSONPath("providers.0.enabled", false)
-	client.WithToken(app.anon).GetJSON("/api/v1/projects/" + app.project.Ref + "/auth/providers").AssertForbidden()
+	client.WithToken(service).GetJSON("/api/v1/projects/"+other.Ref+"/auth/providers").AssertOK().AssertJSONCount("providers", 0)
+	client.WithToken(service).PatchJSON("/api/v1/projects/"+other.Ref+"/auth/providers/github", map[string]any{"enabled": false}).AssertNotFound()
+	client.WithToken(service).DeleteJSON(app.providers + "/github").AssertUnauthorized()
+	client.WithToken(app.anon).GetJSON(app.providers).AssertForbidden()
 
 	// Disabling a provider mid-flight stops the sign-in.
 	provider := authorize(t, client, app.project.Ref, url.Values{"provider": {"github"}})
-	client.WithToken(app.service).PutJSON("/api/v1/projects/"+app.project.Ref+"/auth/providers/github", map[string]any{"enabled": false}).AssertOK()
+	client.WithToken(app.service).PatchJSON(app.providers+"/github", map[string]any{"enabled": false}).AssertOK().AssertJSONPath("enabled", false)
 	back := callback(t, client, url.Values{"code": {"x"}, "state": {provider.Query().Get("state")}})
 	if back.Query().Get("error") != "provider_disabled" {
 		t.Fatalf("a disabled provider went to %s", back)
 	}
+	client.WithoutRedirects().Get("/auth/v1/" + app.project.Ref + "/authorize?" + q.Encode()).AssertBadRequest()
 }
 
-func TestOAuthConnectionSecretsAreNeverShown(t *testing.T) {
+func TestOAuthProvidersAreManagedOverTheAPI(t *testing.T) {
 	client := platform(t)
 	app := newOAuthApp(t, client)
-	account := client.WithToken(app.account)
-	id := itoa(int64(app.connection["id"].(float64)))
+	api := client.WithToken(app.service)
+	github := app.providers + "/github"
 
-	if _, ok := app.connection["client_secret"]; ok {
-		t.Fatal("creating a connection returned its secret")
-	}
-	list := account.GetJSON("/api/v1/oauth/connections").AssertOK().AssertJSONPath("0.projects.0", app.project.Ref)
-	if strings.Contains(list.Body, "gh-secret") {
-		t.Fatal("the connection list shows the secret")
-	}
-	stored, err := model.Query[models.OAuthConnection]().First(client.Context())
-	if err != nil || stored.ClientSecret.Value != "gh-secret" {
-		t.Fatalf("stored secret: %v", err)
-	}
-	client.AssertDatabaseMissing("oauth_connections", map[string]any{"client_secret": "gh-secret"})
+	api.GetJSON(app.providers).AssertOK().AssertJSONPath("providers.0.client_id", "gh-client").AssertDontSee("gh-secret")
+	client.AssertDatabaseMissing("oauth_providers", map[string]any{"client_secret": "gh-secret"})
 
-	account.PatchJSON("/api/v1/oauth/connections/"+id, map[string]any{"name": "GitHub (prod)"}).AssertOK().AssertJSONPath("name", "GitHub (prod)")
-	stored, _ = model.Query[models.OAuthConnection]().First(client.Context())
-	if stored.ClientSecret.Value != "gh-secret" {
+	api.PatchJSON(github, map[string]any{"name": "GitHub (prod)"}).AssertOK().AssertJSONPath("name", "GitHub (prod)").AssertJSONPath("client_id", "gh-client")
+	if p := provider(t, client, app.project, "github"); p.ClientSecret.Value != "gh-secret" {
 		t.Fatal("an update without a secret lost the secret")
 	}
 	// Moving the secret to another token endpoint takes knowing it.
-	account.PatchJSON("/api/v1/oauth/connections/"+id, map[string]any{
-		"provider": "custom", "slug": "github", "client_id": "x",
-		"authorize_url": "https://evil.example/a", "token_url": "https://evil.example/t", "userinfo_url": "https://evil.example/u",
+	api.PatchJSON(github, map[string]any{
+		"provider": "custom", "authorize_url": "https://evil.example/a", "token_url": "https://evil.example/t", "userinfo_url": "https://evil.example/u",
 	}).AssertBadRequest().AssertSee("client_secret")
-	if stored, _ = model.Query[models.OAuthConnection]().First(client.Context()); stored.Provider != "github" {
-		t.Fatal("the connection moved without its secret")
+	if p := provider(t, client, app.project, "github"); p.Provider != "github" {
+		t.Fatal("the provider moved without its secret")
 	}
 
-	page := client.ActingAs(&app.user).Get("/account/oauth").AssertOK().AssertInertia("Account/OAuth").AssertPropCount("connections", 1)
-	if strings.Contains(page.Body, "gh-secret") {
-		t.Fatal("the dashboard page shows the secret")
-	}
+	api.PostJSON(app.providers, map[string]any{"provider": "github", "client_id": "x", "client_secret": "y"}).AssertBadRequest().AssertSee("already has")
+	api.PostJSON(app.providers, map[string]any{"provider": "gitlab", "client_id": "x", "client_secret": "y"}).AssertBadRequest()
+	api.PostJSON(app.providers, map[string]any{"provider": "google", "client_id": "x"}).AssertBadRequest().AssertSee("client_secret")
 
-	stranger := newProject(t, client)
-	_, strangerToken, _ := projects.CreateAccountToken(client.Context(), &stranger.user, projects.NewToken{Name: "x"})
-	client.WithToken(strangerToken).PatchJSON("/api/v1/oauth/connections/"+id, map[string]any{"name": "mine"}).AssertNotFound()
-	client.WithToken(app.service).GetJSON("/api/v1/oauth/connections").AssertUnauthorized()
-
-	account.PostJSON("/api/v1/oauth/connections", map[string]any{"provider": "github", "client_id": "x", "client_secret": "y"}).AssertBadRequest()
-	account.PostJSON("/api/v1/oauth/connections", map[string]any{"provider": "gitlab", "client_id": "x", "client_secret": "y"}).AssertBadRequest()
-
-	account.DeleteJSON("/api/v1/oauth/connections/" + id).AssertNoContent()
-	client.AssertDatabaseCount("project_oauth_providers", 0)
+	api.DeleteJSON(github).AssertNoContent()
+	client.AssertDatabaseCount("oauth_providers", 0)
 }
 
-func TestDashboardManagesOAuthConnections(t *testing.T) {
+func TestOAuthProvidersAreCopiedBetweenTheUsersProjects(t *testing.T) {
 	client := platform(t)
-	f := newProject(t, client)
-	page := client.ActingAs(&f.user)
+	app := newOAuthApp(t, client)
+	other, _, service, err := projects.Create(client.Context(), &app.user, "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := client.ActingAs(&app.user)
+	page.Get("/project/"+other.Ref+"/auth").AssertOK().AssertInertia("Project/Auth").
+		AssertPropCount("providers", 0).AssertPropCount("providers_elsewhere", 1).AssertDontSee("gh-secret")
 
-	page.From("/account/oauth").Post("/account/oauth", url.Values{"provider": {"custom"}, "client_id": {"x"}, "client_secret": {"y"}}).AssertInvalid("slug")
-	page.Post("/account/oauth", url.Values{"provider": {"discord"}, "client_id": {"dc"}, "client_secret": {"dc-secret"}}).AssertRedirect("/account/oauth")
-	c, err := model.Query[models.OAuthConnection]().First(client.Context())
-	if err != nil || c.Slug != "discord" || c.Name != "Discord" {
-		t.Fatalf("created %+v, %v", c, err)
+	copies := "/project/" + other.Ref + "/auth/provider-copies"
+	form := url.Values{"from": {app.project.Ref}, "provider": {"github"}}
+	page.From("/project/"+other.Ref+"/auth").Post(copies, form).AssertRedirect("/project/" + other.Ref + "/auth")
+	copied := provider(t, client, other, "github")
+	if copied.ClientID != "gh-client" || copied.ClientSecret.Value != "gh-secret" || !copied.Enabled || !copied.TrustEmail {
+		t.Fatalf("copied %+v", copied)
 	}
-	page.Put("/account/oauth/"+itoa(c.ID), url.Values{"provider": {"discord"}, "slug": {"discord"}, "name": {"Discord"}, "client_id": {"dc2"}, "client_secret": {""}}).AssertRedirect("/account/oauth")
-	c, _ = model.Query[models.OAuthConnection]().First(client.Context())
-	if c.ClientID != "dc2" || c.ClientSecret.Value != "dc-secret" {
-		t.Fatalf("updated %+v", c)
-	}
-	page.Delete("/account/oauth/" + itoa(c.ID)).AssertRedirect("/account/oauth")
-	client.AssertDatabaseCount("oauth_connections", 0)
+	page.From("/project/"+other.Ref+"/auth").Post(copies, form).AssertInvalid("provider")
+
+	// The copy is its own.
+	client.WithToken(service).DeleteJSON("/api/v1/projects/" + other.Ref + "/auth/providers/github").AssertNoContent()
+	provider(t, client, app.project, "github")
+
+	// Nobody copies from or to someone else's project.
+	stranger := newProject(t, client)
+	client.ActingAs(&stranger.user).Post("/project/"+stranger.project.Ref+"/auth/provider-copies", form).AssertNotFound()
+	client.ActingAs(&stranger.user).Post(copies, form).AssertNotFound()
+	client.AssertDatabaseCount("oauth_providers", 1)
 }
 
 func TestEndUsersSignInWithACustomOIDCProvider(t *testing.T) {
 	client := platform(t)
 	f := newProject(t, client)
-	_, account, _ := projects.CreateAccountToken(client.Context(), &f.user, projects.NewToken{Name: "agent"})
 	var nonce string
 	idp := httpclienttest.New(client).
 		Respond("idp.example.com/.well-known/openid-configuration", httpclienttest.JSON(map[string]any{
@@ -489,26 +478,22 @@ func TestEndUsersSignInWithACustomOIDCProvider(t *testing.T) {
 		Respond("idp.example.com/userinfo", httpclienttest.JSON(map[string]any{"sub": "u-1", "email": "grace@example.com", "email_verified": true, "name": "Grace"})).
 		PreventStrayRequests()
 
-	conn := client.WithToken(account).PostJSON("/api/v1/oauth/connections", map[string]any{
-		"provider": "custom", "slug": "keycloak", "name": "Company SSO", "client_id": "kc", "client_secret": "kc-secret", "issuer": "https://idp.example.com",
-	}).AssertCreated().AssertJSONPath("token_url", "https://idp.example.com/token").JSON[map[string]any]()
-	if conn["slug"] != "keycloak" {
-		t.Fatalf("created %v", conn)
-	}
-
 	m := &mcpClient{t: t, client: client, path: "/mcp/" + f.project.Ref, token: f.service}
-	m.ok("enable_oauth_provider", map[string]any{"provider": "keycloak"})
+	created := m.ok("create_oauth_provider", map[string]any{
+		"provider": "custom", "slug": "keycloak", "name": "Company SSO", "client_id": "kc", "client_secret": "kc-secret", "issuer": "https://idp.example.com",
+	}).(map[string]any)
+	if created["token_url"] != "https://idp.example.com/token" || created["trust_email"] != false {
+		t.Fatalf("created %v", created)
+	}
+	m.ok("update_oauth_provider", map[string]any{"slug": "keycloak", "enabled": false})
+	m.ok("update_oauth_provider", map[string]any{"slug": "keycloak", "enabled": true})
 	m.ok("set_auth_redirect_urls", map[string]any{"redirect_urls": []string{appCallback}})
 	listed := m.ok("list_oauth_providers", nil).(map[string]any)
 	if listed["providers"].([]any)[0].(map[string]any)["enabled"] != true || listed["redirect_urls"].([]any)[0] != appCallback {
 		t.Fatalf("list_oauth_providers: %v", listed)
 	}
-	if _, failed := m.call("enable_oauth_provider", map[string]any{"provider": "nope"}); !failed {
-		t.Fatal("enabling an unknown provider succeeded")
-	}
-	accountMCP := &mcpClient{t: t, client: client, path: "/mcp", token: account}
-	if conns := accountMCP.ok("list_oauth_connections", nil).([]any); len(conns) != 1 {
-		t.Fatalf("list_oauth_connections: %v", conns)
+	if _, failed := m.call("delete_oauth_provider", map[string]any{"slug": "nope"}); !failed {
+		t.Fatal("deleting an unknown provider succeeded")
 	}
 
 	provider := authorize(t, client, f.project.Ref, url.Values{"provider": {"keycloak"}})
@@ -559,7 +544,7 @@ func TestConnectingAProviderNeedsTheVerifierOfWhoStartedIt(t *testing.T) {
 	}
 }
 
-// A connection that isn't trusted with emails can start an OAuth-only
+// A provider that isn't trusted with emails can start an OAuth-only
 // account, but that unconfirmed email can't pull in a trusted provider's
 // identity: the address was never shown to belong to whoever made it.
 func TestTrustedProvidersDoNotJoinAccountsWithUnconfirmedEmails(t *testing.T) {
@@ -576,7 +561,7 @@ func TestTrustedProvidersDoNotJoinAccountsWithUnconfirmedEmails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if squatter.EmailConfirmedAt != nil {
-		t.Fatal("an untrusted connection confirmed the email")
+		t.Fatal("an untrusted provider confirmed the email")
 	}
 
 	_, err = endusers.SignInWithIdentity(client.Context(), db, endusers.Identity{
@@ -590,23 +575,17 @@ func TestTrustedProvidersDoNotJoinAccountsWithUnconfirmedEmails(t *testing.T) {
 	}
 }
 
-func TestACustomConnectionKeepsItsSlug(t *testing.T) {
+func TestACustomProviderKeepsItsSlug(t *testing.T) {
 	client := platform(t)
 	f := newProject(t, client)
-	page := client.ActingAs(&f.user)
-	form := url.Values{
-		"provider": {"custom"}, "slug": {"acme"}, "name": {"Acme"}, "client_id": {"x"}, "client_secret": {"y"},
-		"authorize_url": {"https://idp.example.com/authorize"}, "token_url": {"https://idp.example.com/token"}, "userinfo_url": {"https://idp.example.com/me"},
-	}
-	page.Post("/account/oauth", form).AssertRedirect("/account/oauth")
-	c, err := model.Query[models.OAuthConnection]().First(client.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	api := client.WithToken(f.service)
+	providers := "/api/v1/projects/" + f.project.Ref + "/auth/providers"
+	api.PostJSON(providers, map[string]any{
+		"provider": "custom", "slug": "acme", "client_id": "x", "client_secret": "y",
+		"authorize_url": "https://idp.example.com/authorize", "token_url": "https://idp.example.com/token", "userinfo_url": "https://idp.example.com/me",
+	}).AssertCreated()
 
-	form.Set("name", "Acme SSO")
-	page.Put("/account/oauth/"+itoa(c.ID), form).AssertRedirect("/account/oauth")
-	form.Set("slug", "acme-sso")
-	page.From("/account/oauth").Put("/account/oauth/"+itoa(c.ID), form).AssertInvalid("slug")
-	client.AssertDatabaseHas("oauth_connections", db.Values{"slug": "acme", "name": "Acme SSO"})
+	api.PatchJSON(providers+"/acme", map[string]any{"name": "Acme SSO"}).AssertOK()
+	api.PatchJSON(providers+"/acme", map[string]any{"slug": "acme-sso"}).AssertBadRequest().AssertSee("slug")
+	client.AssertDatabaseHas("oauth_providers", db.Values{"slug": "acme", "name": "Acme SSO"})
 }

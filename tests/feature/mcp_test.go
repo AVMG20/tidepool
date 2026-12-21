@@ -75,7 +75,7 @@ func TestMCPToolsAreWellFormed(t *testing.T) {
 	name := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	projectTools := project.rpc("tools/list", nil)["tools"].([]any)
 	accountTools := account.rpc("tools/list", nil)["tools"].([]any)
-	if len(projectTools) < 45 || len(accountTools) != len(projectTools)+4 {
+	if len(projectTools) < 45 || len(accountTools) != len(projectTools)+3 {
 		t.Fatalf("got %d project tools and %d account tools", len(projectTools), len(accountTools))
 	}
 
