@@ -128,7 +128,8 @@ const open = ref(0);
 </script>
 
 <template>
-    <!-- One list: on wide screens the open part's code moves to the right-hand side. -->
+    <!-- One list: on wide screens the open part's code moves to the right-hand side.
+         Animate only inside it: an animated ancestor would become what the panel is positioned against. -->
     <ul class="relative lg:min-h-[37rem]">
         <li v-for="(p, i) in parts" :key="p.name" class="border-b lg:w-[38%] lg:border-0">
             <h3>
@@ -146,8 +147,8 @@ const open = ref(0);
                     {{ p.name }}
                 </button>
             </h3>
-            <div v-if="open === i" class="animate-in pb-6 duration-300 fade-in motion-reduce:animate-none lg:pb-5">
-                <p class="max-w-md leading-7 text-muted-foreground">
+            <div v-if="open === i" class="pb-6 lg:pb-5">
+                <p class="max-w-md animate-in duration-300 fade-in motion-reduce:animate-none leading-7 text-muted-foreground">
                     {{ p.text }}
                     <Link :href="p.href" class="text-link whitespace-nowrap">Read the docs</Link>
                 </p>
@@ -157,7 +158,7 @@ const open = ref(0);
                     <figure
                         v-for="s in p.snippets"
                         :key="s.title"
-                        class="flex flex-col p-5 not-first:border-t sm:p-8 lg:flex-1 lg:p-10"
+                        class="flex animate-in duration-300 fade-in motion-reduce:animate-none flex-col p-5 not-first:border-t sm:p-8 lg:flex-1 lg:p-10"
                     >
                         <figcaption class="font-mono text-xs text-muted-foreground">{{ s.title }}</figcaption>
                         <pre
