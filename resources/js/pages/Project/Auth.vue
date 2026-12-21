@@ -1,0 +1,247 @@
+<script setup lang="ts">
+import { router } from '@inertiajs/vue3';
+import { Loader2, Plus, Search, Trash2, UserRound, Users } from '@lucide/vue';
+import { computed, reactive, ref } from 'vue';
+import { toast } from 'vue-sonner';
+import CodeBlock from '@/components/CodeBlock.vue';
+import EmptyState from '@/components/EmptyState.vue';
+import Field from '@/components/Field.vue';
+import JsonView from '@/components/JsonView.vue';
+import PageHeader from '@/components/PageHeader.vue';
+import { Button } from '@/components/ui/button';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
+import { useApi } from '@/composables/useApi';
+import { confirm } from '@/composables/useConfirm';
+import ProjectLayout from '@/layouts/ProjectLayout.vue';
+import { formatDate, formatNumber, timeAgo } from '@/lib/format';
+import type { EndUser, Project } from '@/types';
+
+const props = defineProps<{ project: Project; users: EndUser[] }>();
+
+const api = useApi();
+const query = ref('');
+const filtered = computed(() => {
+    const q = query.value.trim().toLowerCase();
+    if (!q) return props.users;
+    return props.users.filter((u) => u.email.toLowerCase().includes(q) || String(u.id).toLowerCase().includes(q));
+});
+
+const creating = ref(false);
+const saving = ref(false);
+const form = reactive({ email: '', password: '', data: '' });
+const errors = reactive<{ data?: string; form?: string }>({});
+
+function openCreate() {
+    Object.assign(form, { email: '', password: '', data: '' });
+    errors.data = errors.form = undefined;
+    creating.value = true;
+}
+
+async function submit() {
+    errors.data = errors.form = undefined;
+    let data: Record<string, unknown> | undefined;
+    if (form.data.trim()) {
+        try {
+            const parsed = JSON.parse(form.data);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+            data = parsed;
+        } catch {
+            errors.data = 'Metadata must be a JSON object, like {"plan": "pro"}.';
+            return;
+        }
+    }
+    saving.value = true;
+    const res = await api.post<EndUser>('/users', { email: form.email.trim(), password: form.password, data });
+    saving.value = false;
+    if (res.error) {
+        errors.form = res.error.message;
+        return;
+    }
+    creating.value = false;
+    toast.success(`Created ${res.data.email}`);
+    router.reload({ only: ['users'] });
+}
+
+async function remove(u: EndUser) {
+    const ok = await confirm({
+        title: `Delete ${u.email}?`,
+        description: 'The user can no longer sign in. Tokens already issued stay valid until they expire (one hour). Rows they own are not touched.',
+        confirmText: 'Delete user',
+        destructive: true,
+    });
+    if (!ok) return;
+    const res = await api.del(`/users/${encodeURIComponent(String(u.id))}`);
+    if (res.error) {
+        toast.error('Could not delete the user', { description: res.error.message });
+        return;
+    }
+    toast.success(`Deleted ${u.email}`);
+    router.reload({ only: ['users'] });
+}
+
+function hasData(u: EndUser) {
+    return !!u.data && typeof u.data === 'object' && Object.keys(u.data).length > 0;
+}
+
+const base = computed(() => `${props.project.api_url}/auth/v1/${props.project.ref}`);
+const jsSnippet = `// Sign up and sign in; the session is kept in localStorage
+await tp.auth.signUp({ email, password, options: { data: { name: 'Ada' } } })
+const { data, error } = await tp.auth.signInWithPassword({ email, password })
+
+// Every later request carries the user's JWT
+const { data: { user } } = await tp.auth.getUser()
+
+tp.auth.onAuthStateChange((event, session) => console.log(event, session?.user.email))
+await tp.auth.signOut()`;
+const curlSnippet = computed(
+    () => `curl -X POST '${base.value}/token' \\
+  -H "Authorization: Bearer ${props.project.anon_key || 'tp_anon_...'}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"email":"ada@example.com","password":"correct horse"}'`,
+);
+</script>
+
+<template>
+    <ProjectLayout title="Authentication" width="wide">
+        <PageHeader
+            title="Users"
+            description="The people who sign in to your app. They get a JWT with data:read, data:write and realtime; your Go hooks decide what they may actually change."
+        >
+            <Button @click="openCreate"><Plus /> Add user</Button>
+        </PageHeader>
+
+        <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
+            <section aria-labelledby="users-heading" class="flex min-w-0 flex-col gap-3">
+                <div class="flex items-center gap-3">
+                    <h2 id="users-heading" class="sr-only">Users</h2>
+                    <div class="relative w-full max-w-xs">
+                        <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                        <Input v-model="query" placeholder="Search by email or id" aria-label="Search users" class="pl-8" />
+                    </div>
+                    <span class="ml-auto text-xs text-muted-foreground tabular-nums">{{ formatNumber(users.length) }} users</span>
+                </div>
+
+                <EmptyState
+                    v-if="users.length === 0"
+                    :icon="Users"
+                    title="No users yet"
+                    description="Users appear here when they sign up through /auth/v1 or the JS client, or when you add one."
+                >
+                    <Button variant="outline" @click="openCreate"><Plus /> Add a user</Button>
+                </EmptyState>
+                <div v-else class="overflow-x-auto rounded-lg border bg-card">
+                    <Table>
+                        <TableHeader>
+                            <TableRow>
+                                <TableHead>User</TableHead>
+                                <TableHead>Created</TableHead>
+                                <TableHead>Last sign in</TableHead>
+                                <TableHead>Metadata</TableHead>
+                                <TableHead class="w-10"><span class="sr-only">Actions</span></TableHead>
+                            </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                            <TableRow v-for="u in filtered" :key="u.id">
+                                <TableCell>
+                                    <div class="flex items-center gap-2.5">
+                                        <div class="flex size-7 shrink-0 items-center justify-center rounded-full border bg-surface-2 text-muted-foreground">
+                                            <UserRound class="size-3.5" />
+                                        </div>
+                                        <div class="flex min-w-0 flex-col">
+                                            <span class="truncate text-foreground">{{ u.email }}</span>
+                                            <span class="truncate font-mono text-[10px] text-muted-foreground">{{ u.id }}</span>
+                                        </div>
+                                    </div>
+                                </TableCell>
+                                <TableCell class="text-muted-foreground">{{ formatDate(u.created_at) }}</TableCell>
+                                <TableCell class="text-muted-foreground">{{ timeAgo(u.last_sign_in_at ?? null) }}</TableCell>
+                                <TableCell>
+                                    <Popover v-if="hasData(u)">
+                                        <PopoverTrigger as-child>
+                                            <button type="button" class="max-w-[14rem] truncate font-mono text-xs text-muted-foreground hover:text-foreground">
+                                                {{ JSON.stringify(u.data) }}
+                                            </button>
+                                        </PopoverTrigger>
+                                        <PopoverContent class="w-96 p-2" align="start">
+                                            <JsonView :value="u.data" max-height="20rem" />
+                                        </PopoverContent>
+                                    </Popover>
+                                    <span v-else class="text-xs text-subtle-foreground">—</span>
+                                </TableCell>
+                                <TableCell>
+                                    <Button variant="ghost" size="icon-sm" :aria-label="`Delete ${u.email}`" @click="remove(u)">
+                                        <Trash2 />
+                                    </Button>
+                                </TableCell>
+                            </TableRow>
+                            <TableRow v-if="filtered.length === 0">
+                                <TableCell colspan="5" class="py-8 text-center text-muted-foreground">No users match “{{ query }}”.</TableCell>
+                            </TableRow>
+                        </TableBody>
+                    </Table>
+                </div>
+            </section>
+
+            <aside class="flex flex-col gap-4 self-start rounded-lg border bg-card p-4">
+                <div>
+                    <h2 class="text-sm font-medium">Auth endpoints</h2>
+                    <p class="mt-1 text-xs text-muted-foreground">Email and password auth. Tokens are HS256 JWTs valid for an hour.</p>
+                </div>
+                <ul class="flex flex-col gap-1.5 font-mono text-xs">
+                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/signup</span></li>
+                    <li class="flex gap-2"><span class="w-10 text-brand-text">POST</span><span class="truncate">/auth/v1/{{ project.ref }}/token</span></li>
+                    <li class="flex gap-2"><span class="w-10 text-info">GET</span><span class="truncate">/auth/v1/{{ project.ref }}/user</span></li>
+                </ul>
+                <Tabs default-value="js">
+                    <TabsList>
+                        <TabsTrigger value="js">JS client</TabsTrigger>
+                        <TabsTrigger value="curl">curl</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="js" class="mt-3"><CodeBlock :code="jsSnippet" language="typescript" bare /></TabsContent>
+                    <TabsContent value="curl" class="mt-3"><CodeBlock :code="curlSnippet" language="bash" bare /></TabsContent>
+                </Tabs>
+                <Link href="/docs/auth" class="text-xs text-brand-text hover:underline">Auth guide →</Link>
+            </aside>
+        </div>
+
+        <Dialog v-model:open="creating">
+            <DialogContent class="sm:max-w-md">
+                <form class="flex flex-col gap-4" @submit.prevent="submit">
+                    <DialogHeader>
+                        <DialogTitle>Add a user</DialogTitle>
+                        <DialogDescription>The user can sign in right away with this email and password.</DialogDescription>
+                    </DialogHeader>
+                    <Field label="Email" for="user-email">
+                        <Input id="user-email" v-model="form.email" type="email" autocomplete="off" placeholder="ada@example.com" required autofocus />
+                    </Field>
+                    <Field label="Password" for="user-password" hint="6 to 72 characters.">
+                        <Input id="user-password" v-model="form.password" type="password" autocomplete="new-password" minlength="6" maxlength="72" required />
+                    </Field>
+                    <Field label="Metadata" for="user-data" optional :error="errors.data" hint="A JSON object stored as the user's data (available as claims in functions).">
+                        <Textarea id="user-data" v-model="form.data" rows="3" class="font-mono text-xs" placeholder='{"name": "Ada", "plan": "pro"}' />
+                    </Field>
+                    <p v-if="errors.form" class="text-sm text-destructive" role="alert">{{ errors.form }}</p>
+                    <DialogFooter>
+                        <Button type="button" variant="outline" @click="creating = false">Cancel</Button>
+                        <Button type="submit" :disabled="saving || !form.email || form.password.length < 6">
+                            <Loader2 v-if="saving" class="animate-spin" />
+                            Add user
+                        </Button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
+    </ProjectLayout>
+</template>

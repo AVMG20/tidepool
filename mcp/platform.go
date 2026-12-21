@@ -1,0 +1,483 @@
+package mcp
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strconv"
+	"unicode/utf8"
+
+	"app/endusers"
+	"app/models"
+	"app/objects"
+	"app/openapi"
+	"app/projects"
+	"app/realtime"
+	"app/services"
+)
+
+const maxReadObject = 1 << 20
+
+var accountTools = []tool{
+	{
+		name:        "list_projects",
+		description: "List your projects with their ref, name, table count and size.",
+		scope:       models.ScopeProjectsRead,
+		account:     true,
+		run: func(c *call) (any, error) {
+			return projects.Summaries(c.ctx, c.principal.User)
+		},
+	},
+	{
+		name:        "create_project",
+		description: "Create a project with its own database. Returns the project, its publishable anon key and its service key (shown once: store it safely).",
+		params:      object{"name": str("Project name.")},
+		required:    []string{"name"},
+		scope:       models.ScopeProjectsCreate,
+		account:     true,
+		run: func(c *call) (any, error) {
+			name, err := c.str("name")
+			if err != nil {
+				return nil, err
+			}
+			project, anon, service, err := projects.Create(c.ctx, c.principal.User, name)
+			if err != nil {
+				return nil, err
+			}
+			return object{"project": project, "anon_key": anon, "service_key": service}, nil
+		},
+	},
+	{
+		name:        "delete_project",
+		description: "Delete a project with its database, keys, functions, webhooks and files. This cannot be undone.",
+		params:      object{"project": str("The project ref.")},
+		required:    []string{"project"},
+		scope:       models.ScopeProjectsDelete,
+		account:     true,
+		run: func(c *call) (any, error) {
+			ref, err := c.str("project")
+			if err != nil {
+				return nil, err
+			}
+			project, err := projects.Find(c.ctx, c.principal.User, ref)
+			if err != nil {
+				return nil, err
+			}
+			if err := projects.Delete(c.ctx, &project); err != nil {
+				return nil, err
+			}
+			return object{"deleted": ref}, nil
+		},
+	},
+}
+
+var platformTools = []tool{
+	{
+		name:        "get_project",
+		description: "The project with its stats: tables, rows, size, functions, webhooks, buckets and users.",
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			stats, err := projects.ProjectStats(c.ctx, c.project)
+			if err != nil {
+				return nil, err
+			}
+			return object{"project": c.project, "stats": stats}, nil
+		},
+	},
+	{
+		name:        "list_tokens",
+		description: "List the project's API keys (anon and service) with their scopes. Secrets are not shown, except the publishable anon key.",
+		scope:       scopeManage,
+		run: func(c *call) (any, error) {
+			return projects.Tokens(c.ctx, c.project)
+		},
+	},
+	{
+		name:        "create_token",
+		description: "Create a project API key. role anon is publishable (default scopes data:read, realtime); service is secret (default all scopes). Returns the secret once.",
+		params: object{
+			"name":       str("A label."),
+			"role":       object{"type": "string", "enum": []string{models.RoleAnon, models.RoleService}, "description": "Key role (default service)."},
+			"scopes":     object{"type": "array", "items": object{"type": "string", "enum": models.ProjectScopes}, "description": "Scopes (default depends on role)."},
+			"expires_at": str("Optional RFC 3339 expiry time."),
+		},
+		required: []string{"name"},
+		scope:    scopeManage,
+		run: func(c *call) (any, error) {
+			var in projects.NewToken
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			tok, secret, err := projects.CreateToken(c.ctx, c.project, in)
+			if err != nil {
+				return nil, err
+			}
+			return object{"token": tok, "secret": secret}, nil
+		},
+	},
+	{
+		name:        "delete_token",
+		description: "Revoke a project API key by id.",
+		params:      object{"id": integer("The token's id (see list_tokens).")},
+		required:    []string{"id"},
+		scope:       scopeManage,
+		run: func(c *call) (any, error) {
+			id, err := c.id("id")
+			if err != nil {
+				return nil, err
+			}
+			if err := projects.DeleteToken(c.ctx, c.project, id); err != nil {
+				return nil, err
+			}
+			return object{"deleted": id}, nil
+		},
+	},
+	{
+		name:        "list_users",
+		description: "List the project's end users (people who signed up to the app).",
+		params:      object{"limit": integer("How many (default 100)."), "offset": integer("Skip this many.")},
+		scope:       models.ScopeAuthAdmin,
+		run: func(c *call) (any, error) {
+			limit, err := c.int("limit", 100)
+			if err != nil {
+				return nil, err
+			}
+			offset, err := c.int("offset", 0)
+			if err != nil {
+				return nil, err
+			}
+			db, err := c.db()
+			if err != nil {
+				return nil, err
+			}
+			return endusers.List(c.ctx, db, limit, offset)
+		},
+	},
+	{
+		name:        "create_user",
+		description: "Create an end user with an email and password (at least 8 characters) and optional data.",
+		params:      object{"email": str("Email address."), "password": str("Password."), "data": anyObject("Extra user data.")},
+		required:    []string{"email", "password"},
+		scope:       models.ScopeAuthAdmin,
+		run: func(c *call) (any, error) {
+			var in endusers.NewUser
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			db, err := c.db()
+			if err != nil {
+				return nil, err
+			}
+			return endusers.Create(c.ctx, db, in)
+		},
+	},
+	{
+		name:        "delete_user",
+		description: "Delete an end user by id.",
+		params:      object{"id": str("The user's id.")},
+		required:    []string{"id"},
+		scope:       models.ScopeAuthAdmin,
+		run: func(c *call) (any, error) {
+			id, err := c.str("id")
+			if err != nil {
+				return nil, err
+			}
+			db, err := c.db()
+			if err != nil {
+				return nil, err
+			}
+			if err := endusers.Delete(c.ctx, db, id); err != nil {
+				return nil, err
+			}
+			return object{"deleted": id}, nil
+		},
+	},
+	{
+		name:        "list_buckets",
+		description: "List the project's storage buckets.",
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			return services.From(c.ctx).Objects.Buckets(c.ctx, c.project)
+		},
+	},
+	{
+		name:        "create_bucket",
+		description: "Create a storage bucket. Objects in a public bucket can be read (and rendered) without a key.",
+		params: object{
+			"name":               str("Bucket name."),
+			"public":             boolean("Readable without a key (default false)."),
+			"file_size_limit":    integer("Maximum object size in bytes."),
+			"allowed_mime_types": stringList(`Allowed content types, e.g. ["image/*"] (default any).`),
+		},
+		required: []string{"name"},
+		scope:    models.ScopeDataWrite,
+		run: func(c *call) (any, error) {
+			var in objects.BucketInput
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			return services.From(c.ctx).Objects.CreateBucket(c.ctx, c.project, in)
+		},
+	},
+	{
+		name:        "update_bucket",
+		description: "Change a bucket's public flag, size limit or allowed types.",
+		params: object{
+			"name":               str("Bucket name."),
+			"public":             boolean("Readable without a key."),
+			"file_size_limit":    integer("Maximum object size in bytes."),
+			"allowed_mime_types": stringList("Allowed content types."),
+		},
+		required: []string{"name"},
+		scope:    models.ScopeDataWrite,
+		run: func(c *call) (any, error) {
+			var in objects.BucketInput
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			return services.From(c.ctx).Objects.UpdateBucket(c.ctx, c.project, in.Name, in)
+		},
+	},
+	{
+		name:        "delete_bucket",
+		description: "Delete a bucket and every object in it.",
+		params:      object{"name": str("Bucket name.")},
+		required:    []string{"name"},
+		scope:       models.ScopeDataWrite,
+		run: func(c *call) (any, error) {
+			name, err := c.str("name")
+			if err != nil {
+				return nil, err
+			}
+			if err := services.From(c.ctx).Objects.DeleteBucket(c.ctx, c.project, name); err != nil {
+				return nil, err
+			}
+			return object{"deleted": name}, nil
+		},
+	},
+	{
+		name:        "list_objects",
+		description: "List the objects in a bucket, optionally under a path prefix.",
+		params:      object{"bucket": str("Bucket name."), "prefix": str("Path prefix, e.g. avatars/.")},
+		required:    []string{"bucket"},
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			name, err := c.str("bucket")
+			if err != nil {
+				return nil, err
+			}
+			store := services.From(c.ctx).Objects
+			if _, err := store.Bucket(c.ctx, c.project, name); err != nil {
+				return nil, fmt.Errorf("bucket %q: %w", name, err)
+			}
+			return store.List(c.project.Ref, name, c.optStr("prefix"))
+		},
+	},
+	{
+		name:        "upload_object",
+		description: `Store a file in a bucket, replacing any file at that path. Pass the content as text (content) or as base64 (content_base64) for binary files such as images. Returns the object and its URLs. Example: {"bucket":"docs","path":"readme.txt","content":"Hello"}.`,
+		params: object{
+			"bucket":         str("Bucket name."),
+			"path":           str("Object path inside the bucket, e.g. avatars/42.png."),
+			"content":        str("The file as text."),
+			"content_base64": str("The file as standard base64 (use for binary files)."),
+			"content_type":   str("MIME type (default: detected from the name and content)."),
+		},
+		required: []string{"bucket", "path"},
+		scope:    models.ScopeDataWrite,
+		run: func(c *call) (any, error) {
+			bucket, path, err := c.objectPath()
+			if err != nil {
+				return nil, err
+			}
+			var body []byte
+			switch {
+			case c.args["content_base64"] != nil:
+				body, err = base64.StdEncoding.DecodeString(c.optStr("content_base64"))
+				if err != nil {
+					return nil, fmt.Errorf("content_base64 is not valid base64: %v", err)
+				}
+			case c.args["content"] != nil:
+				body = []byte(c.optStr("content"))
+			default:
+				return nil, fmt.Errorf("pass the file as content (text) or content_base64")
+			}
+			store := services.From(c.ctx).Objects
+			b, err := store.Bucket(c.ctx, c.project, bucket)
+			if err != nil {
+				return nil, fmt.Errorf("bucket %q: %w (see list_buckets or create_bucket)", bucket, err)
+			}
+			obj, err := store.Put(c.ctx, c.project, b, path, bytes.NewReader(body), c.optStr("content_type"))
+			if err != nil {
+				return nil, err
+			}
+			return object{"object": obj, "urls": objectURLs(c, b, path)}, nil
+		},
+	},
+	{
+		name:        "read_object",
+		description: "Read a stored file (up to 1 MiB). Text comes back as content, anything else as content_base64.",
+		params:      object{"bucket": str("Bucket name."), "path": str("Object path.")},
+		required:    []string{"bucket", "path"},
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			bucket, path, err := c.objectPath()
+			if err != nil {
+				return nil, err
+			}
+			file, obj, err := services.From(c.ctx).Objects.File(c.project.Ref, bucket, path)
+			if err != nil {
+				return nil, err
+			}
+			if obj.Size > maxReadObject {
+				return nil, fmt.Errorf("the object is %d bytes; read_object returns at most %d (download it from its URL instead)", obj.Size, maxReadObject)
+			}
+			f, err := os.Open(file)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			data, err := io.ReadAll(f)
+			if err != nil {
+				return nil, err
+			}
+			out := object{"object": obj}
+			if utf8.Valid(data) {
+				out["content"] = string(data)
+			} else {
+				out["content_base64"] = base64.StdEncoding.EncodeToString(data)
+			}
+			return out, nil
+		},
+	},
+	{
+		name:        "delete_object",
+		description: "Delete a stored file and its cached image renders.",
+		params:      object{"bucket": str("Bucket name."), "path": str("Object path.")},
+		required:    []string{"bucket", "path"},
+		scope:       models.ScopeDataWrite,
+		run: func(c *call) (any, error) {
+			bucket, path, err := c.objectPath()
+			if err != nil {
+				return nil, err
+			}
+			if err := services.From(c.ctx).Objects.Remove(c.project.Ref, bucket, path); err != nil {
+				return nil, err
+			}
+			return object{"deleted": bucket + "/" + path}, nil
+		},
+	},
+	{
+		name:        "get_object_url",
+		description: "The download URL of a stored file and, for images, a render URL that resizes or converts it. Public buckets need no key; private ones need a key with data:read.",
+		params: object{
+			"bucket":  str("Bucket name."),
+			"path":    str("Object path."),
+			"width":   integer("Render width in pixels."),
+			"height":  integer("Render height in pixels."),
+			"format":  object{"type": "string", "enum": []string{"webp", "jpeg", "png"}, "description": "Render format."},
+			"quality": integer("Render quality, 1-100."),
+			"fit":     object{"type": "string", "enum": []string{"cover", "contain", "fill"}, "description": "How the render fits the box."},
+		},
+		required: []string{"bucket", "path"},
+		scope:    models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			bucket, path, err := c.objectPath()
+			if err != nil {
+				return nil, err
+			}
+			b, err := services.From(c.ctx).Objects.Bucket(c.ctx, c.project, bucket)
+			if err != nil {
+				return nil, err
+			}
+			return objectURLs(c, b, path), nil
+		},
+	},
+	{
+		name:        "rename_project",
+		description: "Change the project's display name (its ref stays the same).",
+		params:      object{"name": str("The new name.")},
+		required:    []string{"name"},
+		scope:       scopeManage,
+		run: func(c *call) (any, error) {
+			name, err := c.str("name")
+			if err != nil {
+				return nil, err
+			}
+			if err := projects.Rename(c.ctx, c.project, name); err != nil {
+				return nil, err
+			}
+			return c.project, nil
+		},
+	},
+	{
+		name:        "get_realtime_info",
+		description: "How apps receive live changes: the project's WebSocket URL and its message protocol (table subscriptions with filters, broadcast, presence).",
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			return realtimeGuide(c), nil
+		},
+	},
+}
+
+func (c *call) objectPath() (string, string, error) {
+	bucket, err := c.str("bucket")
+	if err != nil {
+		return "", "", err
+	}
+	path, err := c.str("path")
+	return bucket, path, err
+}
+
+func objectURLs(c *call, b models.Bucket, path string) object {
+	base := openapi.BaseURL(c.ctx) + "/storage/v1/" + c.project.Ref
+	escaped := (&url.URL{Path: b.Name + "/" + path}).EscapedPath()
+	out := object{"url": base + "/object/" + escaped, "public": b.Public}
+
+	q := url.Values{}
+	for _, k := range []string{"width", "height", "quality"} {
+		if n, err := c.int(k, 0); err == nil && n > 0 {
+			q.Set(k, strconv.Itoa(n))
+		}
+	}
+	for _, k := range []string{"format", "fit"} {
+		if v := c.optStr(k); v != "" {
+			q.Set(k, v)
+		}
+	}
+	render := base + "/render/" + escaped
+	if len(q) > 0 {
+		render += "?" + q.Encode()
+	}
+	out["render_url"] = render
+	if !b.Public {
+		out["note"] = "private bucket: send Authorization: Bearer <key> (or ?apikey=) with data:read"
+	}
+	return out
+}
+
+func realtimeGuide(c *call) object {
+	return object{
+		"url":    openapi.WebSocketURL(openapi.BaseURL(c.ctx)) + "/realtime/v1/" + c.project.Ref + "?apikey=<key with the realtime scope>",
+		"limits": object{"subscriptions_per_connection": realtime.MaxSubscriptions, "channels_per_connection": realtime.MaxChannels},
+		"client_messages": []string{
+			`{"type":"subscribe","id":"s1","table":"posts","events":["INSERT","UPDATE","DELETE"],"filter":"author_id=eq.42"}  (table "*" for all tables; filter ops eq, neq, gt, gte, lt, lte, in)`,
+			`{"type":"unsubscribe","id":"s1"}`,
+			`{"type":"join","channel":"room1","presence":{"name":"Ada"}}`,
+			`{"type":"leave","channel":"room1"}`,
+			`{"type":"broadcast","channel":"room1","event":"cursor","payload":{"x":1}}  (reaches the channel's other members)`,
+			`{"type":"ping"}`,
+		},
+		"server_messages": []string{
+			`{"type":"ack","id":"s1"}`,
+			`{"type":"change","id":"s1","change":{"project","table","type","record","old_record","source","commit_timestamp"}}`,
+			`{"type":"presence","channel":"room1","members":[{"id":"<connection id>","presence":{...}}]}`,
+			`{"type":"broadcast","channel":"room1","event":"cursor","payload":{...}}`,
+			`{"type":"error","id":"s1","message":"..."}`,
+			`{"type":"pong"}`,
+		},
+	}
+}

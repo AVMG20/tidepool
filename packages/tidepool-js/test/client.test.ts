@@ -1,0 +1,527 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createClient, type Change } from '../src/index';
+
+interface Call {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body: unknown;
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+    return new Response(body === null ? null : JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json', ...headers },
+    });
+}
+
+/** A fetch stub that records calls and answers with the queued responses (default `[]`). */
+function mockFetch(...responses: (Response | (() => Response) | Error)[]) {
+    const calls: Call[] = [];
+    const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        let body: unknown = init?.body ?? undefined;
+        if (typeof body === 'string' && headers['Content-Type'] === 'application/json') body = JSON.parse(body);
+        calls.push({ url: String(input), method: init?.method ?? 'GET', headers, body });
+        const next = responses.shift();
+        if (next instanceof Error) throw next;
+        if (typeof next === 'function') return next();
+        return next ?? json([]);
+    });
+    return { fetch: fn as unknown as typeof fetch, calls };
+}
+
+const URL_ = 'https://tp.example.com';
+const REF = 'abcdefghijklmnopqrst';
+const KEY = 'tp_anon_test';
+
+function client(...responses: Parameters<typeof mockFetch>) {
+    const m = mockFetch(...responses);
+    const tp = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { persistSession: false } });
+    return { tp, calls: m.calls };
+}
+
+function query(url: string): URLSearchParams {
+    return new URL(url).searchParams;
+}
+
+describe('query builder', () => {
+    it('builds select, filters, order and limit', async () => {
+        const { tp, calls } = client(json([{ id: 1 }]));
+        const { data, error } = await tp
+            .from('todos')
+            .select('id, title')
+            .eq('done', false)
+            .gt('priority', 2)
+            .ilike('title', '%ship%')
+            .is('deleted_at', null)
+            .order('created_at', { ascending: false })
+            .order('id')
+            .limit(20);
+
+        expect(error).toBeNull();
+        expect(data).toEqual([{ id: 1 }]);
+        const call = calls[0]!;
+        expect(call.method).toBe('GET');
+        expect(call.url.startsWith(`${URL_}/rest/v1/${REF}/todos?`)).toBe(true);
+        expect(call.headers.Authorization).toBe(`Bearer ${KEY}`);
+        const q = query(call.url);
+        expect(q.get('select')).toBe('id,title');
+        expect(q.get('done')).toBe('eq.false');
+        expect(q.get('priority')).toBe('gt.2');
+        expect(q.get('title')).toBe('ilike.%ship%');
+        expect(q.get('deleted_at')).toBe('is.null');
+        expect(q.get('order')).toBe('created_at.desc,id');
+        expect(q.get('limit')).toBe('20');
+    });
+
+    it('serializes in() and not() lists, quoting values with commas', async () => {
+        const { tp, calls } = client();
+        await tp
+            .from('t')
+            .select()
+            .in('id', [1, 2, 3])
+            .in('tag', ['a,b', 'c'])
+            .not('status', 'in', ['draft', 'archived'])
+            .not('owner', 'is', null)
+            .neq('n', 0);
+        const q = query(calls[0]!.url);
+        expect(q.get('id')).toBe('in.(1,2,3)');
+        expect(q.get('tag')).toBe('in.("a,b",c)');
+        expect(q.get('status')).toBe('not.in.(draft,archived)');
+        expect(q.get('owner')).toBe('not.is.null');
+        expect(q.get('n')).toBe('neq.0');
+        expect(q.has('select')).toBe(false);
+    });
+
+    it('keeps several filters on the same column', async () => {
+        const { tp, calls } = client();
+        await tp.from('t').select().gte('age', 18).lt('age', 65);
+        expect(query(calls[0]!.url).getAll('age')).toEqual(['gte.18', 'lt.65']);
+    });
+
+    it('turns range() into offset and limit', async () => {
+        const { tp, calls } = client();
+        await tp.from('t').select().range(20, 29);
+        const q = query(calls[0]!.url);
+        expect(q.get('offset')).toBe('20');
+        expect(q.get('limit')).toBe('10');
+    });
+
+    it('asks for and reads an exact count', async () => {
+        const { tp, calls } = client(json([{ id: 1 }], 200, { 'x-total-count': '42' }));
+        const res = await tp.from('t').select('*', { count: 'exact' }).limit(1);
+        expect(res.count).toBe(42);
+        expect(query(calls[0]!.url).get('count')).toBe('exact');
+        expect(calls[0]!.headers.Prefer).toBe('count=exact');
+    });
+
+    it('head: true returns only the count', async () => {
+        const { tp } = client(json([{ id: 1 }], 200, { 'x-total-count': '7' }));
+        const res = await tp.from('t').select('*', { count: 'exact', head: true });
+        expect(res.data).toBeNull();
+        expect(res.count).toBe(7);
+    });
+
+    it('single() resolves to one row or an error', async () => {
+        const { tp, calls } = client(json([{ id: 1 }]), json([]), json([{ id: 1 }, { id: 2 }]));
+        const one = await tp.from('t').select().eq('id', 1).single();
+        expect(one.data).toEqual({ id: 1 });
+        expect(query(calls[0]!.url).get('limit')).toBe('2');
+
+        const none = await tp.from('t').select().eq('id', 9).single();
+        expect(none.data).toBeNull();
+        expect(none.error?.code).toBe('not_found');
+
+        const many = await tp.from('t').select().single();
+        expect(many.error?.code).toBe('multiple_rows');
+    });
+
+    it('maybeSingle() resolves to null when nothing matches', async () => {
+        const { tp } = client(json([]));
+        const res = await tp.from('t').select().eq('id', 9).maybeSingle();
+        expect(res.error).toBeNull();
+        expect(res.data).toBeNull();
+    });
+
+    it('insert posts the rows and resolves to the stored rows', async () => {
+        const { tp, calls } = client(json([{ id: 5, title: 'Ship it' }], 201));
+        const { data, status } = await tp.from('todos').insert({ title: 'Ship it' }).select();
+        expect(status).toBe(201);
+        expect(data).toEqual([{ id: 5, title: 'Ship it' }]);
+        expect(calls[0]!.method).toBe('POST');
+        expect(calls[0]!.body).toEqual({ title: 'Ship it' });
+        expect(calls[0]!.url).toBe(`${URL_}/rest/v1/${REF}/todos`);
+    });
+
+    it('update sends PATCH with filters', async () => {
+        const { tp, calls } = client(json([{ id: 1, done: true }]));
+        await tp.from('todos').update({ done: true }).eq('id', 1);
+        expect(calls[0]!.method).toBe('PATCH');
+        expect(calls[0]!.body).toEqual({ done: true });
+        expect(query(calls[0]!.url).get('id')).toBe('eq.1');
+    });
+
+    it('delete sends DELETE with filters', async () => {
+        const { tp, calls } = client(json([{ id: 1 }, { id: 2 }]));
+        const { data } = await tp.from('todos').delete().in('id', [1, 2]);
+        expect(calls[0]!.method).toBe('DELETE');
+        expect(calls[0]!.body).toBeUndefined();
+        expect(query(calls[0]!.url).get('id')).toBe('in.(1,2)');
+        expect(data).toHaveLength(2);
+    });
+
+    it('nearest posts the vector and puts select in the body', async () => {
+        const { tp, calls } = client(json([{ id: 1, _distance: 0.1 }]));
+        const { data } = await tp
+            .from('docs')
+            .nearest('embedding', new Float32Array([0.5, 0.25]), { k: 3, metric: 'l2' })
+            .select('id,title')
+            .eq('lang', 'en');
+        expect(data?.[0]?._distance).toBe(0.1);
+        const call = calls[0]!;
+        expect(call.method).toBe('POST');
+        expect(call.url.split('?')[0]).toBe(`${URL_}/rest/v1/${REF}/docs/nearest`);
+        expect(call.body).toEqual({ column: 'embedding', vector: [0.5, 0.25], k: 3, metric: 'l2', select: 'id,title' });
+        const q = query(call.url);
+        expect(q.get('lang')).toBe('eq.en');
+        expect(q.has('select')).toBe(false);
+    });
+
+    it('is a real thenable', async () => {
+        const { tp } = client(json([{ id: 1 }]));
+        const ids = await tp
+            .from('t')
+            .select()
+            .then((r) => r.data?.map((row) => row.id));
+        expect(ids).toEqual([1]);
+    });
+});
+
+describe('errors', () => {
+    it('maps the error envelope to { data: null, error }', async () => {
+        const { tp } = client(json({ error: { code: 'forbidden', message: 'this key lacks data:write' } }, 403));
+        const res = await tp.from('t').insert({ a: 1 });
+        expect(res.data).toBeNull();
+        expect(res.status).toBe(403);
+        expect(res.error).toMatchObject({ code: 'forbidden', message: 'this key lacks data:write', status: 403 });
+    });
+
+    it('turns a rejected hook into an error with its status', async () => {
+        const { tp } = client(json({ error: { code: 'rejected', message: 'comments need a public post' } }, 422));
+        const res = await tp.from('comments').insert({ post_id: 1 });
+        expect(res.error?.code).toBe('rejected');
+        expect(res.error?.status).toBe(422);
+    });
+
+    it('reports network failures without throwing', async () => {
+        const { tp } = client(new TypeError('Failed to fetch'));
+        const res = await tp.from('t').select();
+        expect(res.data).toBeNull();
+        expect(res.error?.code).toBe('network_error');
+        expect(res.error?.status).toBe(0);
+    });
+
+    it('keeps plain-text error bodies', async () => {
+        const { tp } = client(new Response('upstream exploded', { status: 502 }));
+        const res = await tp.from('t').select();
+        expect(res.error).toMatchObject({ code: 'server_error', message: 'upstream exploded', status: 502 });
+    });
+});
+
+describe('sql', () => {
+    it('returns the results array', async () => {
+        const result = { statement: 'select 1', columns: ['1'], rows: [[1]], rows_affected: 0, last_insert_id: 0, duration_ms: 0.2 };
+        const { tp, calls } = client(json({ results: [result] }));
+        const { data } = await tp.sql('select 1');
+        expect(data).toEqual([result]);
+        expect(calls[0]!.url).toBe(`${URL_}/api/v1/projects/${REF}/sql`);
+        expect(calls[0]!.body).toEqual({ query: 'select 1' });
+    });
+
+    it('exposes statement_index and the partial results', async () => {
+        const { tp } = client(
+            json({ error: { code: 'sql_error', message: 'no such table: nope', statement_index: 1 }, results: [{ statement: 'select 1' }] }, 400),
+        );
+        const { error } = await tp.sql('select 1; select * from nope');
+        expect(error?.statement_index).toBe(1);
+        expect(error?.details).toEqual({ results: [{ statement: 'select 1' }] });
+    });
+});
+
+describe('auth', () => {
+    const session = { access_token: 'h.eyJleHAiOjk5OTk5OTk5OTl9.s', token_type: 'bearer', expires_in: 3600, user: { id: 'u1', email: 'a@b.c' } };
+
+    it('signs in, then uses the user token for requests', async () => {
+        const { tp, calls } = client(json(session), json([]));
+        const events: string[] = [];
+        tp.auth.onAuthStateChange((e) => events.push(e));
+        const { data, error } = await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'secret12' });
+        expect(error).toBeNull();
+        expect(data?.user.id).toBe('u1');
+        expect(calls[0]!.url).toBe(`${URL_}/auth/v1/${REF}/token`);
+        expect(calls[0]!.body).toEqual({ email: 'a@b.c', password: 'secret12' });
+
+        await tp.from('t').select();
+        expect(calls[1]!.headers.Authorization).toBe(`Bearer ${session.access_token}`);
+
+        const s = await tp.auth.getSession();
+        expect(s.data.session?.user.email).toBe('a@b.c');
+
+        await tp.auth.signOut();
+        expect((await tp.auth.getSession()).data.session).toBeNull();
+        await Promise.resolve();
+        expect(events).toContain('SIGNED_IN');
+        expect(events).toContain('SIGNED_OUT');
+    });
+
+    it('signUp stores the returned session', async () => {
+        const { tp, calls } = client(json(session, 201));
+        const { data } = await tp.auth.signUp({ email: 'a@b.c', password: 'secret12', options: { data: { name: 'A' } } });
+        expect(data?.session?.access_token).toBe(session.access_token);
+        expect(calls[0]!.body).toEqual({ email: 'a@b.c', password: 'secret12', data: { name: 'A' } });
+    });
+
+    it('persists the session in the given storage', async () => {
+        const store = new Map<string, string>();
+        const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+        const m = mockFetch(json(session));
+        const tp = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { storage } });
+        await tp.auth.signInWithPassword({ email: 'a@b.c', password: 'x' });
+        expect(store.has(`tidepool.auth.${REF}`)).toBe(true);
+
+        const again = createClient(URL_, REF, KEY, { fetch: m.fetch, auth: { storage } });
+        expect((await again.auth.getSession()).data.session?.user.id).toBe('u1');
+    });
+
+    it('getUser without a session is an error', async () => {
+        const { tp } = client();
+        const res = await tp.auth.getUser();
+        expect(res.error?.code).toBe('no_session');
+    });
+});
+
+describe('storage', () => {
+    it('uploads with PUT and the blob type', async () => {
+        const { tp, calls } = client(json({ bucket: 'avatars', name: 'me.png', size: 3 }));
+        const { data } = await tp.storage.from('avatars').upload('people/me.png', new Blob(['abc'], { type: 'image/png' }));
+        expect(calls[0]!.method).toBe('PUT');
+        expect(calls[0]!.url).toBe(`${URL_}/storage/v1/${REF}/object/avatars/people/me.png`);
+        expect(calls[0]!.headers['Content-Type']).toBe('image/png');
+        expect(data?.path).toBe('people/me.png');
+    });
+
+    it('builds public and transform URLs', () => {
+        const { tp } = client();
+        const b = tp.storage.from('avatars');
+        expect(b.getPublicUrl('a b.png').data.publicUrl).toBe(`${URL_}/storage/v1/${REF}/object/avatars/a%20b.png`);
+        expect(b.getPublicUrl('me.png', { transform: { width: 256, format: 'webp', quality: 80 } }).data.publicUrl).toBe(
+            `${URL_}/storage/v1/${REF}/render/avatars/me.png?width=256&format=webp&quality=80`,
+        );
+    });
+
+    it('downloads a transformed image from the renderer', async () => {
+        const { tp, calls } = client(new Response(new Blob(['x']), { status: 200, headers: { 'content-type': 'image/webp' } }));
+        const { data } = await tp.storage.from('avatars').download('me.png', { transform: { width: 64 } });
+        expect(data).toBeInstanceOf(Blob);
+        expect(calls[0]!.url).toBe(`${URL_}/storage/v1/${REF}/render/avatars/me.png?width=64`);
+    });
+
+    it('lists objects through the management API', async () => {
+        const { tp, calls } = client(json([{ name: 'a.png' }]));
+        const { data } = await tp.storage.from('avatars').list('people/');
+        expect(data).toEqual([{ name: 'a.png' }]);
+        expect(calls[0]!.url).toBe(`${URL_}/api/v1/projects/${REF}/buckets/avatars/objects?prefix=people%2F`);
+    });
+
+    it('removes each path', async () => {
+        const { tp, calls } = client(new Response(null, { status: 204 }), json({ error: { code: 'not_found', message: 'gone' } }, 404));
+        const { data } = await tp.storage.from('avatars').remove(['a.png', 'b.png']);
+        expect(data).toEqual(['a.png', 'b.png']);
+        expect(calls.map((c) => c.method)).toEqual(['DELETE', 'DELETE']);
+    });
+});
+
+describe('functions', () => {
+    it('invokes with a JSON body and parses JSON', async () => {
+        const { tp, calls } = client(json({ hello: 'x' }));
+        const { data } = await tp.functions.invoke<{ hello: string }>('hello', { body: { name: 'x' } });
+        expect(data).toEqual({ hello: 'x' });
+        expect(calls[0]!.url).toBe(`${URL_}/functions/v1/${REF}/hello`);
+        expect(calls[0]!.method).toBe('POST');
+        expect(calls[0]!.headers['Content-Type']).toBe('application/json');
+        expect(calls[0]!.body).toEqual({ name: 'x' });
+    });
+
+    it('supports sub-paths, query and other methods', async () => {
+        const { tp, calls } = client(new Response('ok', { headers: { 'content-type': 'text/plain' } }));
+        const { data } = await tp.functions.invoke('orders/42', { method: 'GET', query: { full: '1' } });
+        expect(data).toBe('ok');
+        expect(calls[0]!.url).toBe(`${URL_}/functions/v1/${REF}/orders/42?full=1`);
+    });
+
+    it('returns rejections as errors', async () => {
+        const { tp } = client(json({ error: { code: 'rejected', message: 'nope' } }, 403));
+        const { error } = await tp.functions.invoke('hello');
+        expect(error).toMatchObject({ code: 'rejected', message: 'nope', status: 403 });
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Realtime
+// ---------------------------------------------------------------------------
+
+class FakeSocket {
+    static instances: FakeSocket[] = [];
+    readyState = 0;
+    sent: Record<string, unknown>[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onclose: ((e: { code: number; reason: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+
+    constructor(readonly url: string) {
+        FakeSocket.instances.push(this);
+    }
+    send(data: string) {
+        this.sent.push(JSON.parse(data) as Record<string, unknown>);
+    }
+    close() {
+        this.readyState = 3;
+    }
+    open() {
+        this.readyState = 1;
+        this.onopen?.();
+    }
+    receive(msg: unknown) {
+        this.onmessage?.({ data: JSON.stringify(msg) });
+    }
+    drop() {
+        this.readyState = 3;
+        this.onclose?.({ code: 1006, reason: '' });
+    }
+}
+
+describe('realtime', () => {
+    beforeEach(() => {
+        FakeSocket.instances = [];
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    function rt() {
+        return createClient('http://localhost:8080', REF, KEY, {
+            fetch: mockFetch().fetch,
+            auth: { persistSession: false },
+            realtime: { WebSocket: FakeSocket as unknown as new (url: string) => WebSocket, heartbeatIntervalMs: 1000 },
+        });
+    }
+
+    it('connects with the key, subscribes and dispatches changes', () => {
+        const tp = rt();
+        const changes: Change[] = [];
+        const statuses: string[] = [];
+        tp.channel('todos')
+            .on('change', { table: 'todos', event: 'INSERT', filter: 'done=eq.false' }, (c) => changes.push(c))
+            .subscribe((s) => statuses.push(s));
+
+        const ws = FakeSocket.instances[0]!;
+        expect(ws.url).toBe(`ws://localhost:8080/realtime/v1/${REF}?apikey=${KEY}`);
+        ws.open();
+        const sub = ws.sent[0]!;
+        expect(sub).toMatchObject({ type: 'subscribe', table: 'todos', events: ['INSERT'], filter: 'done=eq.false' });
+
+        ws.receive({ type: 'ack', id: sub.id });
+        expect(statuses).toEqual(['SUBSCRIBED']);
+
+        const change = { project: REF, table: 'todos', type: 'INSERT', record: { id: 1 }, old_record: null, count: 1, source: 'rest', commit_timestamp: '2026-01-01T00:00:00Z' };
+        ws.receive({ type: 'change', id: sub.id, change });
+        ws.receive({ type: 'change', id: 'someone-else', change });
+        expect(changes).toEqual([change]);
+    });
+
+    it('joins for broadcast and presence, sends and receives', () => {
+        const tp = rt();
+        const got: unknown[] = [];
+        let members: unknown[] = [];
+        const ch = tp
+            .channel('room1')
+            .on('broadcast', { event: 'cursor' }, (m) => got.push(m.payload))
+            .on('presence', (m) => (members = m))
+            .subscribe();
+        const ws = FakeSocket.instances[0]!;
+        ws.open();
+        expect(ws.sent[0]).toEqual({ type: 'join', channel: 'room1' });
+
+        ch.send({ event: 'cursor', payload: { x: 1 } });
+        expect(ws.sent[1]).toEqual({ type: 'broadcast', channel: 'room1', event: 'cursor', payload: { x: 1 } });
+        ch.track({ user: 'me' });
+        expect(ws.sent[2]).toEqual({ type: 'join', channel: 'room1', presence: { user: 'me' } });
+
+        ws.receive({ type: 'broadcast', channel: 'room1', event: 'cursor', payload: { x: 2 } });
+        ws.receive({ type: 'broadcast', channel: 'room1', event: 'other', payload: {} });
+        ws.receive({ type: 'broadcast', channel: 'room2', event: 'cursor', payload: {} });
+        expect(got).toEqual([{ x: 2 }]);
+
+        ws.receive({ type: 'presence', channel: 'room1', members: [{ id: 'c1', presence: { user: 'me' } }] });
+        expect(members).toEqual([{ id: 'c1', presence: { user: 'me' } }]);
+
+        tp.removeChannel(ch);
+        expect(ws.sent.at(-1)).toEqual({ type: 'leave', channel: 'room1' });
+    });
+
+    it('queues broadcasts sent before the socket opens', () => {
+        const tp = rt();
+        const ch = tp.channel('room1').on('broadcast', { event: '*' }, () => {}).subscribe();
+        expect(ch.send({ event: 'hello' })).toBe('queued');
+        const ws = FakeSocket.instances[0]!;
+        ws.open();
+        expect(ws.sent).toContainEqual({ type: 'broadcast', channel: 'room1', event: 'hello', payload: {} });
+    });
+
+    it('reconnects with backoff and resubscribes', () => {
+        const tp = rt();
+        const states: string[] = [];
+        tp.realtime.onConnectionChange((s) => states.push(s));
+        tp.channel('c').on('change', { table: '*' }, () => {}).subscribe();
+        const first = FakeSocket.instances[0]!;
+        first.open();
+        expect(first.sent[0]).toMatchObject({ type: 'subscribe', table: '*', events: ['INSERT', 'UPDATE', 'DELETE'] });
+
+        first.drop();
+        expect(states).toEqual(['connecting', 'open', 'closed']);
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        vi.advanceTimersByTime(1100);
+        const second = FakeSocket.instances[1]!;
+        expect(second).toBeDefined();
+        second.open();
+        expect(second.sent[0]).toMatchObject({ type: 'subscribe', table: '*' });
+        expect(states.at(-1)).toBe('open');
+    });
+
+    it('pings and closes a socket that stops answering', () => {
+        const tp = rt();
+        tp.channel('c').on('change', { table: 't' }, () => {}).subscribe();
+        const ws = FakeSocket.instances[0]!;
+        const close = vi.spyOn(ws, 'close');
+        ws.open();
+        vi.advanceTimersByTime(1000);
+        expect(ws.sent.at(-1)).toEqual({ type: 'ping' });
+        vi.advanceTimersByTime(1000);
+        expect(close).toHaveBeenCalled();
+    });
+
+    it('closes the socket when the last channel is removed', () => {
+        const tp = rt();
+        const ch = tp.channel('c').on('change', { table: 't' }, () => {}).subscribe();
+        const ws = FakeSocket.instances[0]!;
+        ws.open();
+        tp.removeChannel(ch);
+        expect(ws.sent.at(-1)).toMatchObject({ type: 'unsubscribe' });
+        expect(tp.realtime.state).toBe('closed');
+        expect(tp.getChannels()).toHaveLength(0);
+    });
+});

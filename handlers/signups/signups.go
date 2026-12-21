@@ -1,0 +1,35 @@
+// Package signups registers a project's end users at /auth/v1/{ref}/signup.
+package signups
+
+import (
+	"go.laravel.com/web"
+
+	"app/access"
+	"app/apierr"
+	"app/endusers"
+	"app/projects"
+)
+
+// Store creates the user and signs them in.
+func Store(r *web.Request) *web.Response {
+	in, res := apierr.Decode[endusers.NewUser](r)
+	if res != nil {
+		return res
+	}
+	project := access.From(r).Project
+	db, err := projects.DB(r, project)
+	if err != nil {
+		return apierr.Response(err)
+	}
+
+	user, err := endusers.Create(r, db, in)
+	if err != nil {
+		return apierr.Response(err)
+	}
+	session, err := endusers.Issue(project, user)
+	if err != nil {
+		return apierr.Response(err)
+	}
+
+	return web.Created(session)
+}

@@ -1,0 +1,404 @@
+package mcp
+
+import (
+	"fmt"
+
+	"app/functions"
+	"app/models"
+	"app/openapi"
+	"app/services"
+	"app/webhooks"
+)
+
+var hooksParam = object{
+	"type":        "array",
+	"description": `Row-write hooks that run the function's Hook, e.g. [{"table":"comments","event":"before_insert"}]. Replaces the current hooks.`,
+	"items": object{
+		"type": "object",
+		"properties": object{
+			"table": str(`Table name, or "*" for every table.`),
+			"event": object{"type": "string", "enum": functions.Events},
+		},
+		"required": []string{"table", "event"},
+	},
+}
+
+func functionParams(slugDescription string) object {
+	return object{
+		"slug":        str(slugDescription),
+		"source":      str("Go source: package main, import \"tidepool\", with func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) for HTTP and/or func Hook(ctx *tidepool.Context, w *tidepool.Write) error for hooks. Call get_sdk_reference first."),
+		"description": str("What the function does."),
+		"http":        boolean("Serve Handle at /functions/v1/{ref}/{slug} (default true)."),
+		"public":      boolean("Allow calls without a key (default false)."),
+		"enabled":     boolean("Run the function (default true)."),
+		"hooks":       hooksParam,
+	}
+}
+
+var functionTools = []tool{
+	{
+		name:        "list_functions",
+		description: "List the project's Go functions with their triggers (HTTP URL, hooks), state and build errors.",
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fns, err := functions.List(c.ctx, c.project)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]object, len(fns))
+			for i, fn := range fns {
+				out[i] = summary(c, fn)
+			}
+			return out, nil
+		},
+	},
+	{
+		name:        "get_function",
+		description: "Get a function with its source.",
+		params:      object{"slug": str("The function's slug.")},
+		required:    []string{"slug"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fn, err := c.function()
+			if err != nil {
+				return nil, err
+			}
+			out := summary(c, fn)
+			out["source"] = fn.Source
+			return out, nil
+		},
+	},
+	{
+		name:        "create_function",
+		description: "Create a Go function. It deploys when saved; without source it starts from a template. If the code does not build, the function is saved with the build error and this tool reports it so you can fix it with update_function.",
+		params:      functionParams("Unique name: lowercase letters, digits, - and _."),
+		required:    []string{"slug"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			var in functions.Input
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			fn, err := services.From(c.ctx).Functions.Create(c.ctx, c.project, in)
+			if err != nil {
+				return nil, err
+			}
+			return built(c, fn)
+		},
+	},
+	{
+		name:        "update_function",
+		description: "Change a function's source, description, hooks, http, public or enabled flags (only the arguments you pass change). Saving deploys it.",
+		params: func() object {
+			p := functionParams("The function to change.")
+			p["new_slug"] = str("Rename the function.")
+			return p
+		}(),
+		required: []string{"slug"},
+		scope:    models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fn, err := c.function()
+			if err != nil {
+				return nil, err
+			}
+			var in functions.Input
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			in.Slug = nil
+			if s := c.optStr("new_slug"); s != "" {
+				in.Slug = &s
+			}
+			fn, err = services.From(c.ctx).Functions.Update(c.ctx, c.project, fn, in)
+			if err != nil {
+				return nil, err
+			}
+			return built(c, fn)
+		},
+	},
+	{
+		name:        "delete_function",
+		description: "Delete a function, its hooks and its logs.",
+		params:      object{"slug": str("The function's slug.")},
+		required:    []string{"slug"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fn, err := c.function()
+			if err != nil {
+				return nil, err
+			}
+			if err := services.From(c.ctx).Functions.Delete(c.ctx, c.project, fn); err != nil {
+				return nil, err
+			}
+			return object{"deleted": fn.Slug}, nil
+		},
+	},
+	{
+		name:        "invoke_function",
+		description: "Test-run a function. For HTTP pass method/path/query/headers/body and get {status, headers, body, logs, error}. For a hook pass event (e.g. before_insert), table, new and old rows and get {accepted, status, error, new, logs}; SQL a test hook runs is rolled back.",
+		params: object{
+			"slug":    str("The function's slug."),
+			"method":  str("HTTP method (default GET, or POST with a body)."),
+			"path":    str("Path after the slug, e.g. /items/1."),
+			"query":   anyObject("Query parameters (name → value)."),
+			"headers": anyObject("Request headers (name → value)."),
+			"body":    object{"description": "Request body: a JSON value, or a string sent as is."},
+			"event":   object{"type": "string", "enum": functions.Events, "description": "Test the Hook with a fake write instead of HTTP."},
+			"table":   str("Table of the fake write (default: the table of the function's hook for event)."),
+			"new":     anyObject("w.New of the fake write."),
+			"old":     anyObject("w.Old of the fake write."),
+		},
+		required: []string{"slug"},
+		scope:    models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fn, err := c.function()
+			if err != nil {
+				return nil, err
+			}
+			var in functions.TestInput
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			return services.From(c.ctx).Functions.Test(c.ctx, c.project, fn, in, functions.UserOf(c.principal))
+		},
+	},
+	{
+		name:        "get_function_logs",
+		description: "Read a function's latest invocations and ctx.Log lines, newest first.",
+		params:      object{"slug": str("The function's slug."), "limit": integer("How many entries (default 50).")},
+		required:    []string{"slug"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fn, err := c.function()
+			if err != nil {
+				return nil, err
+			}
+			limit, err := c.int("limit", 50)
+			if err != nil {
+				return nil, err
+			}
+			return functions.Logs(c.ctx, fn, limit)
+		},
+	},
+	{
+		name:        "get_sdk_reference",
+		description: "The Go functions SDK reference (Markdown): triggers, Context, DB, Request, Write, Reject, allowed imports and examples. Read it before writing a function.",
+		run: func(c *call) (any, error) {
+			return functions.Reference, nil
+		},
+	},
+	{
+		name:        "set_secret",
+		description: "Create or replace a project secret. Functions read it with ctx.Env(name). Values cannot be read back.",
+		params:      object{"name": str("Secret name, e.g. STRIPE_KEY."), "value": str("Secret value.")},
+		required:    []string{"name", "value"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			name, err := c.str("name")
+			if err != nil {
+				return nil, err
+			}
+			value, ok := c.args["value"].(string)
+			if !ok {
+				return nil, fmt.Errorf("argument %q must be a string", "value")
+			}
+			return services.From(c.ctx).Functions.SetSecret(c.ctx, c.project, name, value)
+		},
+	},
+	{
+		name:        "list_secrets",
+		description: "List the names of the project's secrets.",
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			return functions.Secrets(c.ctx, c.project)
+		},
+	},
+	{
+		name:        "delete_secret",
+		description: "Delete a project secret.",
+		params:      object{"name": str("Secret name.")},
+		required:    []string{"name"},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			name, err := c.str("name")
+			if err != nil {
+				return nil, err
+			}
+			if err := services.From(c.ctx).Functions.DeleteSecret(c.ctx, c.project, name); err != nil {
+				return nil, err
+			}
+			return object{"deleted": name}, nil
+		},
+	},
+	{
+		name:        "get_openapi",
+		description: "The project's OpenAPI 3.1 document (REST per table, auth, storage, HTTP functions), generated from the live schema.",
+		params:      object{"format": object{"type": "string", "enum": []string{"json", "yaml"}, "description": "Output format (default json)."}},
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			doc, err := openapi.Document(c.ctx, c.project)
+			if err != nil || c.optStr("format") != "yaml" {
+				return doc, err
+			}
+			b, err := openapi.YAML(doc)
+			return string(b), err
+		},
+	},
+	{
+		name:        "get_llms_txt",
+		description: "A compact Markdown guide to the project for agents: URLs, keys, every table with example calls, realtime protocol and the functions SDK.",
+		scope:       models.ScopeDataRead,
+		run: func(c *call) (any, error) {
+			return openapi.LLMs(c.ctx, c.project)
+		},
+	},
+}
+
+var webhookParams = object{
+	"name":    str("A label."),
+	"url":     str("Where to POST changes (http or https)."),
+	"table":   str(`Table to watch, or "*" for every table (default).`),
+	"events":  object{"type": "array", "items": object{"type": "string", "enum": webhooks.Events}, "description": "Events to send (default all)."},
+	"headers": anyObject("Extra request headers (name → value)."),
+	"enabled": boolean("Send deliveries (default true)."),
+}
+
+var webhookTools = []tool{
+	{
+		name:        "list_webhooks",
+		description: "List the project's webhooks.",
+		scope:       models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			return webhooks.List(c.ctx, c.project)
+		},
+	},
+	{
+		name:        "create_webhook",
+		description: "Create a webhook that POSTs row changes as {type, table, record, old_record, project, commit_timestamp}, signed with X-Tidepool-Signature: sha256=<HMAC of the body>. Returns the signing secret once.",
+		params:      webhookParams,
+		required:    []string{"url"},
+		scope:       models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			var in webhooks.Input
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			return webhooks.Create(c.ctx, c.project, in)
+		},
+	},
+	{
+		name:        "update_webhook",
+		description: "Change a webhook (only the arguments you pass change).",
+		params: func() object {
+			p := object{"id": integer("The webhook's id.")}
+			for k, v := range webhookParams {
+				p[k] = v
+			}
+			return p
+		}(),
+		required: []string{"id"},
+		scope:    models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			wh, err := c.webhook()
+			if err != nil {
+				return nil, err
+			}
+			var in webhooks.Input
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			return webhooks.Update(c.ctx, wh, in)
+		},
+	},
+	{
+		name:        "delete_webhook",
+		description: "Delete a webhook and its delivery log.",
+		params:      object{"id": integer("The webhook's id.")},
+		required:    []string{"id"},
+		scope:       models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			wh, err := c.webhook()
+			if err != nil {
+				return nil, err
+			}
+			if err := webhooks.Delete(c.ctx, wh); err != nil {
+				return nil, err
+			}
+			return object{"deleted": wh.ID}, nil
+		},
+	},
+	{
+		name:        "list_webhook_deliveries",
+		description: "Recent delivery attempts (status, response, error), newest first, for one webhook or all.",
+		params:      object{"id": integer("Only this webhook's deliveries."), "limit": integer("How many (default 50).")},
+		scope:       models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			id, err := c.int("id", 0)
+			if err != nil {
+				return nil, err
+			}
+			limit, err := c.int("limit", 50)
+			if err != nil {
+				return nil, err
+			}
+			return webhooks.Deliveries(c.ctx, c.project, int64(id), limit)
+		},
+	},
+	{
+		name:        "test_webhook",
+		description: "Send a sample TEST event to a webhook now and return the delivery.",
+		params:      object{"id": integer("The webhook's id.")},
+		required:    []string{"id"},
+		scope:       models.ScopeWebhooks,
+		run: func(c *call) (any, error) {
+			wh, err := c.webhook()
+			if err != nil {
+				return nil, err
+			}
+			return services.From(c.ctx).Webhooks.Test(c.ctx, c.project, wh)
+		},
+	},
+}
+
+func (c *call) function() (models.Function, error) {
+	slug, err := c.str("slug")
+	if err != nil {
+		return models.Function{}, err
+	}
+	return functions.Find(c.ctx, c.project, slug)
+}
+
+func (c *call) webhook() (models.Webhook, error) {
+	id, err := c.id("id")
+	if err != nil {
+		return models.Webhook{}, err
+	}
+	return webhooks.Find(c.ctx, c.project, id)
+}
+
+func summary(c *call, fn models.Function) object {
+	out := object{
+		"slug":        fn.Slug,
+		"description": fn.Description,
+		"http":        fn.HTTP,
+		"public":      fn.Public,
+		"enabled":     fn.Enabled,
+		"hooks":       fn.Hooks.V,
+		"version":     fn.Version,
+		"build_error": fn.BuildError,
+		"updated_at":  fn.UpdatedAt,
+	}
+	if fn.HTTP {
+		out["url"] = openapi.BaseURL(c.ctx) + "/functions/v1/" + c.project.Ref + "/" + fn.Slug
+	}
+	return out
+}
+
+// built reports a saved function, as an error when it does not build so the
+// agent sees it must fix the code.
+func built(c *call, fn models.Function) (any, error) {
+	if fn.BuildError != nil {
+		return nil, fmt.Errorf("function %s was saved (version %d) but does not build, fix the source with update_function:\n%s", fn.Slug, fn.Version, *fn.BuildError)
+	}
+	return summary(c, fn), nil
+}

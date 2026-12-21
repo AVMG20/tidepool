@@ -1,0 +1,146 @@
+package dashboard
+
+import (
+	"net/http"
+
+	"go.laravel.com/inertia"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
+
+	"app/access"
+	"app/endusers"
+	"app/models"
+	"app/projects"
+	"app/services"
+	"app/tursodb"
+)
+
+func Overview(r *web.Request) *web.Response {
+	stats, err := projects.ProjectStats(r, access.From(r).Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	tables, err := tablesOf(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Overview", inertia.Props{"stats": stats, "tables": tables})
+}
+
+func TableEditor(r *web.Request) *web.Response {
+	tables, err := tablesOf(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	var table *tursodb.Table
+	if name := r.PathValue("table"); name != "" {
+		for i := range tables {
+			if tables[i].Name == name {
+				table = &tables[i]
+			}
+		}
+		if table == nil {
+			return web.Abort(http.StatusNotFound)
+		}
+	}
+
+	return Render(r, "Project/TableEditor", inertia.Props{"tables": tables, "table": table})
+}
+
+func SqlEditor(r *web.Request) *web.Response {
+	tables, err := tablesOf(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	queries, err := model.Query[models.SavedQuery]().WhereEq("project_id", access.From(r).Project.ID).OrderBy("name").Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/SqlEditor", inertia.Props{"schema": tables, "queries": queries})
+}
+
+func Database(r *web.Request) *web.Response {
+	tables, err := tablesOf(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Database", inertia.Props{"tables": tables})
+}
+
+func Auth(r *web.Request) *web.Response {
+	db, err := projects.DB(r, access.From(r).Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	users, err := endusers.List(r, db, 1000, 0)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/Auth", inertia.Props{"users": users})
+}
+
+func Storage(r *web.Request) *web.Response {
+	project := access.From(r).Project
+	store := services.From(r).Objects
+	buckets, err := store.Buckets(r, project)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	var bucket *models.Bucket
+	if name := r.PathValue("bucket"); name != "" {
+		b, err := store.Bucket(r, project, name)
+		if err != nil {
+			return web.Abort(http.StatusNotFound)
+		}
+		bucket = &b
+	}
+
+	return Render(r, "Project/Storage", inertia.Props{"buckets": buckets, "bucket": bucket})
+}
+
+func ApiKeys(r *web.Request) *web.Response {
+	tokens, err := projects.Tokens(r, access.From(r).Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return Render(r, "Project/ApiKeys", inertia.Props{"tokens": tokens, "scopes": models.ProjectScopes})
+}
+
+func Docs(r *web.Request) *web.Response {
+	tables, err := tablesOf(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	base, ref := BaseURL(r), access.From(r).Project.Ref
+
+	return Render(r, "Project/Docs", inertia.Props{
+		"tables":      tables,
+		"section":     r.PathValue("section"),
+		"openapi_url": base + "/api/v1/projects/" + ref + "/openapi.yaml",
+		"llms_url":    base + "/api/v1/projects/" + ref + "/llms.txt",
+		"mcp_url":     base + "/mcp/" + ref,
+	})
+}
+
+func Settings(r *web.Request) *web.Response {
+	return Render(r, "Project/Settings", nil)
+}
+
+func tablesOf(r *web.Request) ([]tursodb.Table, error) {
+	db, err := projects.DB(r, access.From(r).Project)
+	if err != nil {
+		return nil, err
+	}
+	tables, err := db.Tables(r)
+	if tables == nil {
+		tables = []tursodb.Table{}
+	}
+	return tables, err
+}

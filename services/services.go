@@ -6,18 +6,46 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 
+	"app/functions"
+	"app/objects"
+	"app/realtime"
 	"app/tursodb"
+	"app/webhooks"
 )
 
 type Services struct {
 	// Turso opens each project's database and carries the change bus that
 	// realtime, webhooks and functions subscribe to.
 	Turso *tursodb.Manager
+
+	// Objects keeps buckets' files and their cached image renders.
+	Objects *objects.Store
+
+	// Admins are the emails in TIDEPOOL_ADMIN_EMAILS, who administer the
+	// install. Quota holds the default per-user limits and cached usage.
+	Admins []string
+	Quota  *Quota
+
+	// Functions runs Go functions over HTTP and as write hooks; Webhooks
+	// delivers changes to registered URLs; Realtime serves the WebSockets.
+	Functions *functions.Runtime
+	Webhooks  *webhooks.Dispatcher
+	Realtime  *realtime.Hub
 }
 
 func New(env *config.Env, app *laravel.App) Services {
+	turso := tursodb.NewManager(env.String("TIDEPOOL_DATA_DIR", "storage/projects"))
+	runtime := functions.NewRuntime(turso)
+	turso.OnWrite(runtime.BeforeWrite)
+
 	return Services{
-		Turso: tursodb.NewManager(env.String("TIDEPOOL_DATA_DIR", "storage/projects")),
+		Turso:     turso,
+		Objects:   objects.NewStore(env.String("TIDEPOOL_STORAGE_DIR", "storage"), int64(env.Int("TIDEPOOL_IMAGE_CACHE_BYTES", 1<<30))),
+		Admins:    env.List("TIDEPOOL_ADMIN_EMAILS"),
+		Quota:     NewQuota(int64(env.Int("TIDEPOOL_DEFAULT_QUOTA_BYTES", 5<<30)), env.Int("TIDEPOOL_DEFAULT_MAX_PROJECTS", 100)),
+		Functions: runtime,
+		Webhooks:  webhooks.NewDispatcher(turso.Bus),
+		Realtime:  realtime.NewHub(turso.Bus),
 	}
 }
 

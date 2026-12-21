@@ -1,0 +1,60 @@
+// Package functionendpoints serves HTTP functions at
+// /functions/v1/{ref}/{slug}.
+package functionendpoints
+
+import (
+	"errors"
+	"io"
+	"net/http"
+
+	"go.laravel.com/web"
+
+	"app/access"
+	"app/apierr"
+	"app/functions"
+	"app/functions/tidepool"
+	"app/services"
+)
+
+// Handle answers every method by calling the function's Handle.
+func Handle(r *web.Request) *web.Response {
+	p := access.From(r)
+	rt := services.From(r).Functions
+
+	fn, err := rt.Lookup(r, p.Project.Ref, r.PathValue("slug"))
+	if errors.Is(err, functions.ErrNotFound) || (err == nil && (!fn.HTTP || !fn.Enabled)) {
+		return access.Deny(http.StatusNotFound, "function not found")
+	}
+	if err != nil {
+		return apierr.Response(err)
+	}
+	if !fn.Public && p.User == nil && p.Token == nil && p.EndUser == nil {
+		return access.Deny(http.StatusUnauthorized, "this function needs a key: send Authorization: Bearer <key>")
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return access.Deny(http.StatusBadRequest, "could not read the request body")
+	}
+	req := &tidepool.Request{Method: r.Method, Path: "/" + r.PathValue("path"), Query: map[string]string{}, Headers: map[string]string{}, Body: body}
+	for k := range r.URL.Query() {
+		req.Query[k] = r.URL.Query().Get(k)
+	}
+	for k := range r.Header {
+		req.Headers[k] = r.Header.Get(k)
+	}
+
+	reply, err := rt.Serve(r, p.Project.Ref, fn, req, functions.UserOf(p), "http")
+	if err != nil {
+		return apierr.Response(err)
+	}
+	if reply.Status == http.StatusNoContent {
+		return web.NoContent()
+	}
+
+	res := web.Text(string(reply.Body)).WithStatus(reply.Status)
+	for k, v := range reply.Headers {
+		res = res.WithHeader(k, v)
+	}
+	return res
+}

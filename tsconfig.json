@@ -3,7 +3,8 @@
         "target": "ESNext",
         "module": "ESNext",
         "moduleResolution": "bundler",
-        "jsx": "react-jsx",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "jsx": "preserve",
         "strict": true,
         "noEmit": true,
         "isolatedModules": true,
@@ -12,8 +13,16 @@
         "forceConsistentCasingInFileNames": true,
         "types": ["vite/client", "node"],
         "paths": {
-            "@/*": ["./resources/js/*"]
+            "@/*": ["./resources/js/*"],
+            "@docs/*": ["./resources/docs/*"],
+            "@tidepool/js": ["./packages/tidepool-js/src/index.ts"]
         }
     },
-    "include": ["resources/js/**/*.ts", "resources/js/**/*.tsx", "vite.config.ts"]
+    "include": [
+        "resources/js/**/*.ts",
+        "resources/js/**/*.vue",
+        "packages/tidepool-js/src/**/*.ts",
+        "packages/tidepool-js/test/**/*.ts",
+        "vite.config.ts"
+    ]
 }

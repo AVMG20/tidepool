@@ -1,0 +1,589 @@
+<script setup lang="ts">
+import { router, usePage } from '@inertiajs/vue3';
+import {
+    BookOpen,
+    Bot,
+    ChevronLeft,
+    ChevronRight,
+    Code2,
+    Copy,
+    Eye,
+    MoreHorizontal,
+    Plus,
+    RefreshCw,
+    Rows3,
+    Table2,
+    TextCursorInput,
+    Trash2,
+} from '@lucide/vue';
+import type { QueryBuilder } from '@tidepool/js';
+import { computed, ref, shallowRef, watch } from 'vue';
+import { toast } from 'vue-sonner';
+import CodeBlock from '@/components/CodeBlock.vue';
+import EmptyState from '@/components/EmptyState.vue';
+import ColumnSheet from '@/components/table-editor/ColumnSheet.vue';
+import CreateTableDialog from '@/components/table-editor/CreateTableDialog.vue';
+import FilterPopover from '@/components/table-editor/FilterPopover.vue';
+import RenameDialog from '@/components/table-editor/RenameDialog.vue';
+import RowSheet from '@/components/table-editor/RowSheet.vue';
+import RowsGrid from '@/components/table-editor/RowsGrid.vue';
+import SortPopover from '@/components/table-editor/SortPopover.vue';
+import TableList from '@/components/table-editor/TableList.vue';
+import { isEditable, primaryKey, type FilterRule, type RowData, type SortRule } from '@/components/table-editor/editor';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useApi } from '@/composables/useApi';
+import { useConfirm } from '@/composables/useConfirm';
+import { useCopy } from '@/composables/useCopy';
+import { useTidepool } from '@/composables/useTidepool';
+import ProjectLayout from '@/layouts/ProjectLayout.vue';
+import { formatNumber, pluralize } from '@/lib/format';
+import type { Column, ProjectProps, Table } from '@/types';
+
+const props = defineProps<{ tables: Table[]; table: Table | null }>();
+
+const page = usePage<ProjectProps>();
+const ref_ = computed(() => page.props.project.ref);
+const tp = useTidepool();
+const api = useApi();
+const confirm = useConfirm();
+const { copy } = useCopy();
+
+const rows = shallowRef<RowData[]>([]);
+const total = ref<number | null>(null);
+const loading = ref(false);
+const loadError = ref<string | null>(null);
+const pageIndex = ref(0);
+const pageSize = ref(100);
+const filters = ref<FilterRule[]>([]);
+const sorts = ref<SortRule[]>([]);
+const selected = ref(new Set<string>());
+
+const createOpen = ref(false);
+const columnOpen = ref(false);
+const editingColumn = ref<Column | null>(null);
+const rowOpen = ref(false);
+const openRow = ref<RowData | null>(null);
+const renameTableOpen = ref(false);
+const renameColumnOpen = ref(false);
+const renamingColumn = ref<Column | null>(null);
+const definitionOpen = ref(false);
+
+const table = computed(() => props.table);
+const pk = computed(() => (table.value ? primaryKey(table.value) : []));
+const editable = computed(() => !!table.value && isEditable(table.value));
+const schemaEditable = computed(() => !!table.value && table.value.type !== 'view');
+const isView = computed(() => table.value?.type === 'view');
+const pageCount = computed(() => (total.value === null ? null : Math.max(1, Math.ceil(total.value / pageSize.value))));
+const from = computed(() => (rows.value.length ? pageIndex.value * pageSize.value + 1 : 0));
+const to = computed(() => pageIndex.value * pageSize.value + rows.value.length);
+
+function rowKey(row: RowData, index: number): string {
+    if (!pk.value.length) return `#${index}`;
+    return JSON.stringify(pk.value.map((k) => row[k]));
+}
+
+let controller: AbortController | null = null;
+
+function applyFilters<T>(q: QueryBuilder<T>): QueryBuilder<T> {
+    for (const f of filters.value) {
+        const v = f.value.trim();
+        switch (f.op) {
+            case 'is':
+                q.is(f.column, v.toLowerCase() === 'true' ? true : v.toLowerCase() === 'false' ? false : null);
+                break;
+            case 'in':
+                q.in(
+                    f.column,
+                    v
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                );
+                break;
+            case 'like':
+                q.like(f.column, v);
+                break;
+            case 'ilike':
+                q.ilike(f.column, v);
+                break;
+            default:
+                q.match(f.column, f.op, v);
+        }
+    }
+    return q;
+}
+
+async function load() {
+    const t = table.value;
+    if (!t) return;
+    controller?.abort();
+    const current = (controller = new AbortController());
+    loading.value = true;
+    loadError.value = null;
+
+    const q = applyFilters(tp.from(t.name).select('*', { count: 'exact' }));
+    const order = sorts.value.length ? sorts.value : pk.value.map((column) => ({ column, ascending: true }));
+    for (const s of order) q.order(s.column, { ascending: s.ascending });
+    q.range(pageIndex.value * pageSize.value, (pageIndex.value + 1) * pageSize.value - 1).abortSignal(current.signal);
+
+    const res = await q;
+    if (current.signal.aborted) return;
+    loading.value = false;
+    if (res.error) {
+        loadError.value = res.error.message;
+        rows.value = [];
+        total.value = null;
+        return;
+    }
+    rows.value = res.data;
+    total.value = res.count;
+    selected.value = new Set();
+}
+
+watch(
+    () => table.value?.name,
+    () => {
+        rows.value = [];
+        total.value = null;
+        selected.value = new Set();
+        const reset = pageIndex.value !== 0 || filters.value.length > 0 || sorts.value.length > 0;
+        pageIndex.value = 0;
+        if (filters.value.length) filters.value = [];
+        if (sorts.value.length) sorts.value = [];
+        if (!reset) load();
+    },
+    { immediate: true },
+);
+watch([filters, sorts, pageSize], () => {
+    pageIndex.value = 0;
+    load();
+});
+watch(pageIndex, load);
+// Columns can change under us (edit column, add column): refetch rows.
+watch(
+    () => table.value?.columns.map((c) => `${c.name}:${c.type}`).join(','),
+    (now, before) => {
+        if (before !== undefined && now !== before) load();
+    },
+);
+
+function match(q: QueryBuilder<RowData[]>, row: RowData) {
+    for (const k of pk.value) q.eq(k, row[k]);
+    return q;
+}
+
+async function saveCell(row: RowData, column: Column, value: unknown, done: (ok: boolean) => void) {
+    const t = table.value!;
+    const res = await match(tp.from(t.name).update({ [column.name]: value }), row);
+    if (res.error) {
+        toast.error(`Could not update ${column.name}`, { description: res.error.message });
+        return done(false);
+    }
+    const updated = res.data[0];
+    if (!updated) {
+        toast.error('The row no longer exists', { description: 'Someone may have deleted it. Refreshing.' });
+        load();
+        return done(false);
+    }
+    rows.value = rows.value.map((r) => (r === row ? updated : r));
+    done(true);
+}
+
+async function updateRow(row: RowData, values: RowData, done: (ok: boolean) => void) {
+    const t = table.value!;
+    const res = await match(tp.from(t.name).update(values), row);
+    if (res.error) {
+        toast.error('Could not save the row', { description: res.error.message });
+        return done(false);
+    }
+    const updated = res.data[0];
+    if (updated) rows.value = rows.value.map((r) => (r === row ? updated : r));
+    toast.success('Row saved');
+    done(true);
+}
+
+async function insertRow(values: RowData, done: (ok: boolean) => void) {
+    const t = table.value!;
+    const res = await tp.from(t.name).insert(values);
+    if (res.error) {
+        toast.error('Could not insert the row', { description: res.error.message });
+        return done(false);
+    }
+    toast.success(`Inserted ${pluralize(res.data.length, 'row')} into ${t.name}`);
+    done(true);
+    await load();
+    router.reload({ only: ['tables'] });
+}
+
+async function deleteRows(target: RowData[]) {
+    const t = table.value!;
+    if (!target.length) return;
+    const ok = await confirm({
+        title: `Delete ${pluralize(target.length, 'row')}?`,
+        description: `This permanently removes ${target.length === 1 ? 'the row' : 'these rows'} from ${t.name}. Before-delete hooks still run and may reject it.`,
+        confirmText: 'Delete',
+        destructive: true,
+    });
+    if (!ok) return;
+
+    let deleted = 0;
+    if (pk.value.length === 1) {
+        const key = pk.value[0]!;
+        const res = await tp
+            .from(t.name)
+            .delete()
+            .in(
+                key,
+                target.map((r) => r[key]),
+            );
+        if (res.error) {
+            toast.error('Could not delete rows', { description: res.error.message });
+            return;
+        }
+        deleted = res.data.length;
+    } else {
+        for (const row of target) {
+            const res = await match(tp.from(t.name).delete(), row);
+            if (res.error) {
+                toast.error('Could not delete a row', { description: res.error.message });
+                break;
+            }
+            deleted += res.data.length;
+        }
+    }
+    toast.success(`Deleted ${pluralize(deleted, 'row')}`);
+    rowOpen.value = false;
+    await load();
+    router.reload({ only: ['tables'] });
+}
+
+const selectedRows = computed(() => rows.value.filter((r, i) => selected.value.has(rowKey(r, i))));
+
+function sortBy(column: string, ascending: boolean) {
+    sorts.value = [{ column, ascending }, ...sorts.value.filter((s) => s.column !== column)];
+}
+
+function addColumn() {
+    editingColumn.value = null;
+    columnOpen.value = true;
+}
+
+function editColumn(c: Column) {
+    editingColumn.value = c;
+    columnOpen.value = true;
+}
+
+function renameColumn(c: Column) {
+    renamingColumn.value = c;
+    renameColumnOpen.value = true;
+}
+
+async function submitColumnRename(name: string): Promise<string | null> {
+    const t = table.value!;
+    const c = renamingColumn.value!;
+    const res = await api.patch<Table>(`/tables/${encodeURIComponent(t.name)}/columns/${encodeURIComponent(c.name)}`, { name });
+    if (res.error) return res.error.message;
+    toast.success(`Renamed ${c.name} to ${name}`);
+    sorts.value = sorts.value.filter((s) => s.column !== c.name);
+    filters.value = filters.value.filter((f) => f.column !== c.name);
+    router.reload({ only: ['tables', 'table'] });
+    return null;
+}
+
+async function dropColumn(c: Column) {
+    const t = table.value!;
+    const ok = await confirm({
+        title: `Drop column ${c.name}?`,
+        description: `Its data in every row of ${t.name} is deleted. Anything reading this column (functions, clients, webhooks) will see it disappear.`,
+        confirmText: 'Drop column',
+        destructive: true,
+        typeToConfirm: c.name,
+    });
+    if (!ok) return;
+    const res = await api.del<Table>(`/tables/${encodeURIComponent(t.name)}/columns/${encodeURIComponent(c.name)}`);
+    if (res.error) {
+        toast.error('Could not drop the column', { description: res.error.message });
+        return;
+    }
+    toast.success(`Dropped column ${c.name}`);
+    sorts.value = sorts.value.filter((s) => s.column !== c.name);
+    filters.value = filters.value.filter((f) => f.column !== c.name);
+    router.reload({ only: ['tables', 'table'] });
+}
+
+async function submitTableRename(name: string): Promise<string | null> {
+    const t = table.value!;
+    const res = await api.patch<Table>(`/tables/${encodeURIComponent(t.name)}`, { name });
+    if (res.error) return res.error.message;
+    toast.success(`Renamed ${t.name} to ${name}`);
+    router.visit(`/project/${ref_.value}/editor/${encodeURIComponent(name)}`, { replace: true });
+    return null;
+}
+
+async function dropTable() {
+    const t = table.value!;
+    const ok = await confirm({
+        title: `Drop ${t.type === 'view' ? 'view' : 'table'} ${t.name}?`,
+        description: `This deletes ${t.name} and all ${formatNumber(t.row_count)} of its rows. It cannot be undone.`,
+        confirmText: `Drop ${t.type === 'view' ? 'view' : 'table'}`,
+        destructive: true,
+        typeToConfirm: t.name,
+    });
+    if (!ok) return;
+    const res = await api.del(`/tables/${encodeURIComponent(t.name)}`);
+    if (res.error) {
+        toast.error('Could not drop the table', { description: res.error.message });
+        return;
+    }
+    toast.success(`Dropped ${t.name}`);
+    router.visit(`/project/${ref_.value}/editor`, { replace: true });
+}
+
+function showRow(row: RowData) {
+    openRow.value = row;
+    rowOpen.value = true;
+}
+
+function newRow() {
+    openRow.value = null;
+    rowOpen.value = true;
+}
+</script>
+
+<template>
+    <ProjectLayout title="Table editor" sidebar-title="Table editor" flush>
+        <template #sidebar>
+            <TableList :tables="tables" :active="table?.name" :project-ref="ref_" @create="createOpen = true" />
+        </template>
+
+        <!-- No tables at all -->
+        <div v-if="!tables.length" class="flex flex-1 items-center justify-center p-6">
+            <EmptyState
+                :icon="Table2"
+                title="Create your first table"
+                class="w-full max-w-lg"
+            >
+                <Button @click="createOpen = true"><Plus /> New table</Button>
+                <Button variant="outline" as-child>
+                    <Link :href="`/project/${ref_}/sql`"><Code2 /> Use the SQL editor</Link>
+                </Button>
+                <template #description>
+                    Tables get a REST API, realtime events and MCP tools the moment they exist.
+                    <span class="mt-2 flex items-center justify-center gap-1.5 text-xs">
+                        <Bot class="size-3.5" /> Or ask your agent:
+                        <Link :href="`/project/${ref_}/mcp`" class="text-brand-text hover:underline">connect it over MCP</Link>
+                    </span>
+                </template>
+            </EmptyState>
+        </div>
+
+        <!-- Tables exist but none selected -->
+        <div v-else-if="!table" class="flex flex-1 items-center justify-center p-6">
+            <div class="flex w-full max-w-lg flex-col gap-4">
+                <EmptyState :icon="Rows3" title="Select a table" description="Pick a table from the sidebar to browse and edit its rows." compact>
+                    <Button size="sm" @click="createOpen = true"><Plus /> New table</Button>
+                </EmptyState>
+                <div class="grid gap-1.5 sm:grid-cols-2">
+                    <Link
+                        v-for="t in tables.slice(0, 8)"
+                        :key="t.name"
+                        :href="`/project/${ref_}/editor/${encodeURIComponent(t.name)}`"
+                        class="flex items-center gap-2 rounded-md border bg-card px-3 py-2 hover:border-border-strong hover:bg-accent/40"
+                    >
+                        <component :is="t.type === 'view' ? Eye : Table2" class="size-4 text-muted-foreground" />
+                        <span class="truncate font-mono text-xs">{{ t.name }}</span>
+                        <span class="ml-auto text-[11px] text-muted-foreground tabular-nums">{{ pluralize(t.row_count, 'row') }}</span>
+                    </Link>
+                </div>
+            </div>
+        </div>
+
+        <template v-else>
+            <!-- Toolbar -->
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-background px-3 py-2">
+                <div class="mr-1 flex min-w-0 items-center gap-2">
+                    <component :is="isView ? Eye : Table2" class="size-4 shrink-0 text-muted-foreground" />
+                    <h1 class="truncate font-mono text-sm font-medium">{{ table.name }}</h1>
+                    <span v-if="isView" class="rounded border px-1 text-[10px] text-muted-foreground">view · read-only</span>
+                    <DropdownMenu>
+                        <DropdownMenuTrigger as-child>
+                            <Button variant="ghost" size="icon-xs" aria-label="Table options"><MoreHorizontal /></Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start" class="w-52">
+                            <DropdownMenuItem @select="copy(table.name, 'Table name copied')"><Copy /> Copy name</DropdownMenuItem>
+                            <DropdownMenuItem @select="definitionOpen = true"><Code2 /> View definition</DropdownMenuItem>
+                            <DropdownMenuItem as-child>
+                                <Link :href="`/project/${ref_}/docs/${encodeURIComponent(table.name)}`"><BookOpen /> API docs</Link>
+                            </DropdownMenuItem>
+                            <template v-if="schemaEditable">
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem @select="renameTableOpen = true"><TextCursorInput /> Rename table</DropdownMenuItem>
+                                <DropdownMenuItem @select="addColumn"><Plus /> Add column</DropdownMenuItem>
+                            </template>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem class="text-destructive focus:text-destructive" @select="dropTable">
+                                <Trash2 /> Drop {{ isView ? 'view' : 'table' }}
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </div>
+                <div class="h-5 w-px bg-border" />
+                <FilterPopover v-model="filters" :columns="table.columns" />
+                <SortPopover v-model="sorts" :columns="table.columns" />
+                <template v-if="editable">
+                    <div class="h-5 w-px bg-border" />
+                    <Button size="sm" @click="newRow"><Plus /> Insert row</Button>
+                    <Button v-if="schemaEditable" variant="outline" size="sm" @click="addColumn"><Plus /> Column</Button>
+                </template>
+                <div class="ml-auto flex items-center gap-1.5">
+                    <Button v-if="selectedRows.length" variant="destructive" size="sm" @click="deleteRows(selectedRows)">
+                        <Trash2 /> Delete {{ pluralize(selectedRows.length, 'row') }}
+                    </Button>
+                    <Tooltip>
+                        <TooltipTrigger as-child>
+                            <Button variant="ghost" size="icon-sm" aria-label="Refresh rows" :disabled="loading" @click="load">
+                                <RefreshCw :class="loading && 'animate-spin'" />
+                            </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Refresh</TooltipContent>
+                    </Tooltip>
+                </div>
+            </div>
+            <p v-if="!editable && !isView" class="shrink-0 border-b bg-warning/10 px-3 py-1.5 text-xs text-warning">
+                This table has no primary key, so rows can't be edited here. Use the SQL editor, or recreate it with a primary key.
+            </p>
+
+            <div v-if="loadError" class="flex flex-1 items-center justify-center p-6">
+                <EmptyState :icon="Rows3" title="Couldn't load rows" :description="loadError">
+                    <Button variant="outline" size="sm" @click="load"><RefreshCw /> Try again</Button>
+                </EmptyState>
+            </div>
+
+            <RowsGrid
+                v-else
+                v-model:selected="selected"
+                :columns="table.columns"
+                :rows="rows"
+                :row-key="rowKey"
+                :loading="loading"
+                :editable="editable"
+                :schema-editable="schemaEditable"
+                :sort="sorts"
+                :offset="pageIndex * pageSize"
+                @save="saveCell"
+                @open-row="showRow"
+                @sort-by="sortBy"
+                @edit-column="editColumn"
+                @rename-column="renameColumn"
+                @drop-column="dropColumn"
+                @add-column="addColumn"
+            >
+                <template #empty>
+                    <div class="sticky left-0 flex w-full max-w-[100vw] justify-center p-10 md:max-w-[calc(100vw-4rem)] lg:max-w-[calc(100vw-19rem)]">
+                        <EmptyState
+                            v-if="filters.length"
+                            :icon="Rows3"
+                            title="No rows match your filters"
+                            description="Try loosening a condition, or clear the filters."
+                            compact
+                        >
+                            <Button variant="outline" size="sm" @click="filters = []">Clear filters</Button>
+                        </EmptyState>
+                        <EmptyState
+                            v-else
+                            :icon="Rows3"
+                            :title="`${table.name} is empty`"
+                            description="Insert a row here, POST to the REST API, or let an agent seed it over MCP."
+                            compact
+                        >
+                            <Button v-if="editable" size="sm" @click="newRow"><Plus /> Insert row</Button>
+                        </EmptyState>
+                    </div>
+                </template>
+            </RowsGrid>
+
+            <!-- Pagination -->
+            <footer class="flex shrink-0 flex-wrap items-center gap-3 border-t bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+                <span class="tabular-nums" aria-live="polite">
+                    <template v-if="loading && !rows.length">Loading…</template>
+                    <template v-else-if="total !== null">
+                        {{ rows.length ? `Rows ${formatNumber(from)}–${formatNumber(to)} of ${formatNumber(total)}` : `0 of ${formatNumber(total)} rows` }}
+                    </template>
+                    <template v-else>{{ pluralize(rows.length, 'row') }}</template>
+                </span>
+                <span v-if="selectedRows.length" class="text-foreground">· {{ selectedRows.length }} selected</span>
+                <div class="ml-auto flex items-center gap-2">
+                    <span class="hidden sm:inline">Rows per page</span>
+                    <Select :model-value="String(pageSize)" @update:model-value="pageSize = Number($event)">
+                        <SelectTrigger size="sm" class="h-6 w-[72px] text-xs" aria-label="Rows per page"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                            <SelectItem v-for="n in [25, 50, 100, 500]" :key="n" :value="String(n)">{{ n }}</SelectItem>
+                        </SelectContent>
+                    </Select>
+                    <span class="tabular-nums">Page {{ pageIndex + 1 }}{{ pageCount ? ` of ${pageCount}` : '' }}</span>
+                    <Button variant="outline" size="icon-xs" aria-label="Previous page" :disabled="pageIndex === 0 || loading" @click="pageIndex--">
+                        <ChevronLeft />
+                    </Button>
+                    <Button
+                        variant="outline"
+                        size="icon-xs"
+                        aria-label="Next page"
+                        :disabled="loading || (pageCount !== null ? pageIndex + 1 >= pageCount : rows.length < pageSize)"
+                        @click="pageIndex++"
+                    >
+                        <ChevronRight />
+                    </Button>
+                </div>
+            </footer>
+
+            <RowSheet
+                v-model:open="rowOpen"
+                :table="table"
+                :row="openRow"
+                :readonly="!editable"
+                @insert="insertRow"
+                @update="updateRow"
+                @delete="(r) => deleteRows([r])"
+            />
+            <ColumnSheet v-model:open="columnOpen" :table="table" :tables="tables" :column="editingColumn" />
+            <RenameDialog
+                v-model:open="renameTableOpen"
+                :title="`Rename ${table.name}`"
+                description="REST URLs, realtime subscriptions, hooks and webhooks that use the old name will stop matching."
+                label="New table name"
+                :current="table.name"
+                :submit="submitTableRename"
+            />
+            <RenameDialog
+                v-if="renamingColumn"
+                v-model:open="renameColumnOpen"
+                :title="`Rename column ${renamingColumn.name}`"
+                description="Clients and functions that read the old column name will need updating."
+                label="New column name"
+                :current="renamingColumn.name"
+                :submit="submitColumnRename"
+            />
+            <Dialog v-model:open="definitionOpen">
+                <DialogContent class="sm:max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>Definition of {{ table.name }}</DialogTitle>
+                        <DialogDescription>The SQL stored in the schema. Edit structure with the column tools or the SQL editor.</DialogDescription>
+                    </DialogHeader>
+                    <CodeBlock :code="table.sql || '-- no SQL recorded'" language="sql" :title="`${table.name}.sql`" class="max-h-[60vh] overflow-auto" />
+                </DialogContent>
+            </Dialog>
+        </template>
+
+        <CreateTableDialog v-model:open="createOpen" :tables="tables" />
+    </ProjectLayout>
+</template>

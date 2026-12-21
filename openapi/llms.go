@@ -1,0 +1,199 @@
+package openapi
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"app/functions"
+	"app/models"
+	"app/realtime"
+	"app/tursodb"
+)
+
+// LLMs returns llms.txt: a compact Markdown guide to the project for agents.
+func LLMs(ctx context.Context, project *models.Project) (string, error) {
+	tables, fns, err := load(ctx, project)
+	if err != nil {
+		return "", err
+	}
+	base := BaseURL(ctx)
+	ref := project.Ref
+	var b strings.Builder
+	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+
+	w("# %s", project.Name)
+	w("")
+	w("> Tidepool project `%s`: a Turso (SQLite-compatible) database with a REST API, end-user auth, file storage, realtime and Go functions. There is no row-level security: keys grant coarse scopes and business rules live in functions (hooks).", ref)
+	w("")
+	w("- Base URL: %s", base)
+	w("- REST: %s/rest/v1/%s/{table}", base, ref)
+	w("- Auth: %s/auth/v1/%s", base, ref)
+	w("- Storage: %s/storage/v1/%s", base, ref)
+	w("- Functions: %s/functions/v1/%s/{slug}", base, ref)
+	w("- Realtime (WebSocket): %s/realtime/v1/%s?apikey=KEY", WebSocketURL(base), ref)
+	w("- OpenAPI: %s/api/v1/projects/%s/openapi.json", base, ref)
+	w("- MCP: %s/mcp/%s (project or account token) and %s/mcp (account token, all projects)", base, ref, base)
+	w("")
+
+	w("## Keys")
+	w("")
+	w("Send `Authorization: Bearer <key>` (or an `apikey` header). The anon key (`tp_anon_...`) is publishable and can read data and use realtime. Service keys (`tp_sk_...`) hold all scopes and must stay on servers. An end user's JWT (from `/auth/v1/%s/token`) can read, write and use realtime; hooks decide what they may do. Scopes: data:read, data:write, schema:write, sql, functions:write, webhooks:write, realtime, auth:admin.", ref)
+	w("")
+
+	w("## Tables")
+	w("")
+	if len(tables) == 0 {
+		w("No tables yet. Create one with MCP `create_table` or `POST %s/api/v1/projects/%s/tables`.", base, ref)
+		w("")
+	}
+	for _, t := range tables {
+		kind := ""
+		if t.Type == "view" {
+			kind = " (view, read-only)"
+		}
+		w("### %s%s", t.Name, kind)
+		w("")
+		w("| column | type | notes |")
+		w("| --- | --- | --- |")
+		for _, c := range t.Columns {
+			w("| %s | %s | %s |", c.Name, kindLabel(c), notes(c))
+		}
+		w("")
+		w("```sh")
+		w("curl '%s/rest/v1/%s/%s?select=*&limit=10' -H \"apikey: $TIDEPOOL_KEY\"", base, ref, t.Name)
+		if t.Type == "table" {
+			w("curl -X POST '%s/rest/v1/%s/%s' -H \"apikey: $TIDEPOOL_KEY\" -H 'Content-Type: application/json' -d '%s'", base, ref, t.Name, example(t))
+		}
+		w("```")
+		w("")
+	}
+
+	w("## REST")
+	w("")
+	w("- `GET /rest/v1/%s/{table}?select=a,b&order=col.desc&limit=20&offset=0` with filters `col=op.value` (ops: eq, neq, gt, gte, lt, lte, like, ilike, is, in; `not.` negates; `in.(a,b)`; `is.null`). `count=exact` (or `Prefer: count=exact`) adds `X-Total-Count`.", ref)
+	w("- `POST` an object or an array: returns the inserted rows (201). `PATCH` with filters and an object: returns updated rows. `DELETE` with filters: returns deleted rows.")
+	w("- `GET /rest/v1/%s/{table}/nearest?column=embedding&vector=[...]&k=10&metric=cosine`: vector search, rows get `_distance`.", ref)
+	w("- Errors: `{\"error\": {\"code\", \"message\"}}`. A hook that rejects a write returns its own status and message.")
+	w("")
+
+	w("## Auth")
+	w("")
+	w("`POST /auth/v1/%s/signup {email, password, data?}` and `POST /auth/v1/%s/token {email, password}` return `{access_token, token_type, expires_in, user}`; `GET /auth/v1/%s/user` with the JWT returns the user.", ref, ref, ref)
+	w("")
+
+	w("## Storage")
+	w("")
+	w("`PUT /storage/v1/%s/object/{bucket}/{path}` uploads (raw body or multipart `file`), `GET` downloads, `DELETE` removes. `GET /storage/v1/%s/render/{bucket}/{path}?width=&height=&format=webp&quality=&fit=cover` transforms images.", ref, ref)
+	w("")
+
+	w("## Realtime")
+	w("")
+	w("Connect to `%s/realtime/v1/%s?apikey=KEY` (needs the realtime scope) and send JSON messages:", WebSocketURL(base), ref)
+	w("")
+	w("- `{\"type\":\"subscribe\",\"id\":\"s1\",\"table\":\"posts\",\"events\":[\"INSERT\",\"UPDATE\",\"DELETE\"],\"filter\":\"author_id=eq.42\"}` (table `\"*\"` for all; filter ops eq, neq, gt, gte, lt, lte, in) → `{\"type\":\"ack\",\"id\":\"s1\"}`, then `{\"type\":\"change\",\"id\":\"s1\",\"change\":{\"project\",\"table\",\"type\",\"record\",\"old_record\",\"source\",\"commit_timestamp\"}}`")
+	w("- `{\"type\":\"unsubscribe\",\"id\":\"s1\"}`, `{\"type\":\"ping\"}` → `{\"type\":\"pong\"}`")
+	w("- `{\"type\":\"join\",\"channel\":\"room1\",\"presence\":{\"name\":\"Ada\"}}` → every member gets `{\"type\":\"presence\",\"channel\":\"room1\",\"members\":[{\"id\",\"presence\"}]}`; `{\"type\":\"leave\",\"channel\":\"room1\"}`")
+	w("- `{\"type\":\"broadcast\",\"channel\":\"room1\",\"event\":\"cursor\",\"payload\":{}}` reaches the channel's other members.")
+	w("- Errors: `{\"type\":\"error\",\"id\",\"message\"}`. Limits: %d subscriptions and %d channels per connection.", realtime.MaxSubscriptions, realtime.MaxChannels)
+	w("")
+
+	w("## Functions")
+	w("")
+	if len(fns) == 0 {
+		w("No functions yet. Create one with MCP `create_function` or `POST %s/api/v1/projects/%s/functions {slug, source}`.", base, ref)
+	}
+	for _, fn := range fns {
+		var traits []string
+		if fn.HTTP {
+			access := "needs a key"
+			if fn.Public {
+				access = "public"
+			}
+			traits = append(traits, fmt.Sprintf("HTTP %s/functions/v1/%s/%s (%s)", base, ref, fn.Slug, access))
+		}
+		for _, h := range fn.Hooks.V {
+			traits = append(traits, h.Event+" on "+h.Table)
+		}
+		if !fn.Enabled {
+			traits = append(traits, "disabled")
+		}
+		desc := ""
+		if fn.Description != "" {
+			desc = ": " + fn.Description
+		}
+		w("- `%s`%s (%s)", fn.Slug, desc, strings.Join(traits, "; "))
+	}
+	w("")
+	w("Webhooks POST `{type, table, record, old_record, project, commit_timestamp}` with `X-Tidepool-Signature: sha256=<hex HMAC-SHA256 of the body with the webhook secret>`, `X-Tidepool-Event` and `X-Tidepool-Delivery`, retrying up to 3 times.")
+	w("")
+
+	b.WriteString(strings.Replace(functions.Reference, "# Tidepool functions SDK", "## Function SDK reference", 1))
+	return b.String(), nil
+}
+
+// WebSocketURL turns an http(s) base URL into its ws(s) form.
+func WebSocketURL(base string) string {
+	if rest, ok := strings.CutPrefix(base, "https://"); ok {
+		return "wss://" + rest
+	}
+	return "ws://" + strings.TrimPrefix(base, "http://")
+}
+
+func kindLabel(c tursodb.Column) string {
+	if c.Kind == tursodb.KindVector {
+		return fmt.Sprintf("vector(%d)", c.Dimensions)
+	}
+	return string(c.Kind)
+}
+
+func notes(c tursodb.Column) string {
+	var n []string
+	if c.PrimaryKey {
+		n = append(n, "primary key")
+	}
+	if c.NotNull && !c.PrimaryKey {
+		n = append(n, "required")
+	}
+	if c.Unique {
+		n = append(n, "unique")
+	}
+	if c.Default != nil {
+		n = append(n, "default "+*c.Default)
+	}
+	if c.References != nil {
+		n = append(n, "→ "+c.References.Table+"."+c.References.Column)
+	}
+	return strings.Join(n, ", ")
+}
+
+func example(t tursodb.Table) string {
+	var parts []string
+	for _, c := range t.Columns {
+		if c.PrimaryKey || c.Default != nil {
+			continue
+		}
+		var v string
+		switch c.Kind {
+		case tursodb.KindInteger, tursodb.KindReal, tursodb.KindNumeric:
+			v = "1"
+		case tursodb.KindBoolean:
+			v = "true"
+		case tursodb.KindJSON:
+			v = "{}"
+		case tursodb.KindVector:
+			v = "[" + strings.TrimSuffix(strings.Repeat("0.1,", max(c.Dimensions, 1)), ",") + "]"
+			if c.Dimensions > 8 {
+				v = "[0.1, ...]"
+			}
+		case tursodb.KindDatetime:
+			v = `"2026-01-01T00:00:00Z"`
+		case tursodb.KindDate:
+			v = `"2026-01-01"`
+		default:
+			v = `"` + c.Name + `"`
+		}
+		parts = append(parts, fmt.Sprintf(`"%s": %s`, c.Name, v))
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}

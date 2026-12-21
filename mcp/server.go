@@ -1,0 +1,302 @@
+// Package mcp is Tidepool's Model Context Protocol server: JSON-RPC 2.0 over
+// Streamable HTTP (plain JSON responses), with tools for everything the
+// dashboard can do. /mcp/{ref} works on one project; /mcp takes an account
+// token and adds project management, with a project argument on every tool.
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+
+	"go.laravel.com/web"
+
+	"app/access"
+	"app/projects"
+)
+
+const serverVersion = "0.1.0"
+
+var protocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+type request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type response struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+const (
+	codeParse          = -32700
+	codeInvalidRequest = -32600
+	codeNoMethod       = -32601
+	codeInvalidParams  = -32602
+)
+
+// Serve answers MCP requests. The route runs access.Project{} for
+// /mcp/{ref} and access.Account{} for /mcp.
+func Serve(r *web.Request) *web.Response {
+	if r.Method != http.MethodPost {
+		return access.Deny(http.StatusMethodNotAllowed, "this MCP server answers POST requests with JSON (no SSE stream)").WithHeader("Allow", "POST")
+	}
+
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return reply(response{Error: &rpcError{Code: codeParse, Message: "could not read the request body"}})
+	}
+	var req request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return reply(response{Error: &rpcError{Code: codeParse, Message: "invalid JSON-RPC message: " + err.Error()}})
+	}
+	if req.JSONRPC != "2.0" || req.Method == "" {
+		return reply(response{ID: req.ID, Error: &rpcError{Code: codeInvalidRequest, Message: `a request needs "jsonrpc": "2.0" and a method`}})
+	}
+	if len(req.ID) == 0 || string(req.ID) == "null" {
+		return web.NoContent().WithStatus(http.StatusAccepted)
+	}
+
+	s := session{ctx: r, principal: access.From(r)}
+	result, rpcErr := s.dispatch(req)
+	return reply(response{ID: req.ID, Result: result, Error: rpcErr})
+}
+
+func reply(res response) *web.Response {
+	res.JSONRPC = "2.0"
+	if res.ID == nil {
+		res.ID = json.RawMessage("null")
+	}
+	body, err := json.Marshal(res)
+	if err != nil {
+		body, _ = json.Marshal(response{JSONRPC: "2.0", ID: res.ID, Error: &rpcError{Code: -32603, Message: err.Error()}})
+	}
+	return web.Text(string(body)).WithHeader("Content-Type", "application/json")
+}
+
+// session is one request's view: a project (for /mcp/{ref}) or an account.
+type session struct {
+	ctx       context.Context
+	principal *access.Principal
+}
+
+func (s session) account() bool { return s.principal.Project == nil }
+
+func (s session) dispatch(req request) (any, *rpcError) {
+	switch req.Method {
+	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		version := protocolVersions[0]
+		if slices.Contains(protocolVersions, p.ProtocolVersion) {
+			version = p.ProtocolVersion
+		}
+		return map[string]any{
+			"protocolVersion": version,
+			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}, "resources": map[string]any{"listChanged": false}},
+			"serverInfo":      map[string]any{"name": "tidepool", "title": "Tidepool", "version": serverVersion},
+			"instructions":    s.instructions(),
+		}, nil
+	case "ping":
+		return map[string]any{}, nil
+	case "tools/list":
+		return map[string]any{"tools": s.list()}, nil
+	case "resources/list":
+		return map[string]any{"resources": s.resources()}, nil
+	case "resources/templates/list":
+		return map[string]any{"resourceTemplates": []any{}}, nil
+	case "resources/read":
+		var p struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "invalid resources/read params: " + err.Error()}
+		}
+		contents, err := s.read(p.URI)
+		if err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: err.Error()}
+		}
+		return map[string]any{"contents": []any{contents}}, nil
+	case "tools/call":
+		var p struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "invalid tools/call params: " + err.Error()}
+		}
+		t, ok := s.find(p.Name)
+		if !ok {
+			return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("unknown tool %q: call tools/list to see the tools", p.Name)}
+		}
+		return s.call(t, p.Arguments), nil
+	}
+	return nil, &rpcError{Code: codeNoMethod, Message: "method not found: " + req.Method}
+}
+
+func (s session) instructions() string {
+	text := `Tidepool is a backend-as-a-service on Turso (SQLite with vectors). Each project has its own database with an auto-generated REST API, end-user auth (email/password, JWTs), file storage with image transforms, realtime over WebSocket, webhooks, and Go functions.
+
+There is no row-level security. Keys grant coarse scopes (an anon key can read, a service key can do anything) and business rules live in code: Go functions attached as before_* hooks on a table (validate, reject with tidepool.Reject, or change the row) or after_* hooks (side effects), or served over HTTP at /functions/v1/{ref}/{slug}.
+
+Typical workflow:
+1. get_project and list_tables to see what exists.
+2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions).
+3. get_sdk_reference, then create_function with source and hooks (e.g. [{"table":"comments","event":"before_insert"}]).
+4. invoke_function to test it (an HTTP request or a fake write), get_function_logs to debug, update_function to fix.
+5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else.
+6. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.
+
+Tools return JSON. A failed call returns isError with a message that says what to fix.`
+	if s.account() {
+		text += " This endpoint is account-wide: call list_projects (or create_project) and pass the project's ref as the project argument of every project tool."
+	}
+	return text
+}
+
+func (s session) resources() []map[string]any {
+	out := []map[string]any{{"uri": "tidepool://sdk", "name": "sdk", "title": "Functions SDK reference", "description": "How to write Go functions and hooks.", "mimeType": "text/markdown"}}
+	if !s.account() {
+		out = append(out,
+			map[string]any{"uri": "tidepool://schema", "name": "schema", "title": "Database schema", "description": "Every table with its columns and indexes.", "mimeType": "application/json"},
+			map[string]any{"uri": "tidepool://llms.txt", "name": "llms.txt", "title": "Project guide", "description": "URLs, keys, tables with example calls, realtime and functions.", "mimeType": "text/markdown"},
+			map[string]any{"uri": "tidepool://openapi.json", "name": "openapi.json", "title": "OpenAPI document", "description": "The project's REST, auth, storage and function endpoints.", "mimeType": "application/json"},
+		)
+	}
+	return out
+}
+
+func (s session) read(uri string) (map[string]any, error) {
+	sources := map[string]string{"tidepool://sdk": "get_sdk_reference", "tidepool://schema": "list_tables", "tidepool://llms.txt": "get_llms_txt", "tidepool://openapi.json": "get_openapi"}
+	name, ok := sources[uri]
+	if !ok || (s.account() && uri != "tidepool://sdk") {
+		return nil, fmt.Errorf("unknown resource %q: see resources/list", uri)
+	}
+	t, _ := s.find(name)
+	res := s.call(t, nil)
+	text := res["content"].([]map[string]any)[0]["text"].(string)
+	if res["isError"] == true {
+		return nil, errors.New(text)
+	}
+	mime := "application/json"
+	if strings.HasSuffix(uri, "sdk") || strings.HasSuffix(uri, ".txt") {
+		mime = "text/markdown"
+	}
+	return map[string]any{"uri": uri, "mimeType": mime, "text": text}, nil
+}
+
+func (s session) list() []map[string]any {
+	var out []map[string]any
+	for _, t := range tools {
+		if t.account && !s.account() {
+			continue
+		}
+		props := map[string]any{}
+		required := append([]string{}, t.required...)
+		for k, v := range t.params {
+			props[k] = v
+		}
+		if s.account() && !t.account {
+			props["project"] = map[string]any{"type": "string", "description": "The project ref (see list_projects)."}
+			required = append([]string{"project"}, required...)
+		}
+		schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		out = append(out, map[string]any{"name": t.name, "description": t.description, "inputSchema": schema})
+	}
+	return out
+}
+
+func (s session) find(name string) (tool, bool) {
+	for _, t := range tools {
+		if t.name == name && (!t.account || s.account()) {
+			return t, true
+		}
+	}
+	return tool{}, false
+}
+
+func (s session) call(t tool, args map[string]any) map[string]any {
+	if args == nil {
+		args = map[string]any{}
+	}
+	c := &call{ctx: s.ctx, principal: s.principal, args: args}
+
+	if !t.account {
+		if s.account() {
+			ref, err := c.str("project")
+			if err != nil {
+				return failure(err)
+			}
+			project, err := projects.Find(s.ctx, s.principal.User, ref)
+			if err != nil {
+				return failure(fmt.Errorf("project %q not found among your projects (see list_projects)", ref))
+			}
+			c.principal = &access.Principal{User: s.principal.User, Token: s.principal.Token, Project: &project}
+		}
+		c.project = c.principal.Project
+	}
+	if err := allowed(c.principal, t.scope); err != nil {
+		return failure(err)
+	}
+
+	value, err := t.run(c)
+	if err != nil {
+		return failure(err)
+	}
+	return success(value)
+}
+
+func allowed(p *access.Principal, scope string) error {
+	switch scope {
+	case "":
+		return nil
+	case scopeManage:
+		if !projects.CanManage(p) {
+			return errors.New("managing keys needs an account token or the dashboard; project tokens cannot")
+		}
+		return nil
+	}
+	if !p.Can(scope) {
+		return fmt.Errorf("this token lacks the %s scope", scope)
+	}
+	return nil
+}
+
+// scopeManage marks tools for keys, which only account tokens may manage.
+const scopeManage = "manage"
+
+func success(v any) map[string]any {
+	text, ok := v.(string)
+	if !ok {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return failure(err)
+		}
+		text = string(b)
+	}
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}
+}
+
+func failure(err error) map[string]any {
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
+}

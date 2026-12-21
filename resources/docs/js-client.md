@@ -1,0 +1,305 @@
+# JS client
+
+`@tidepool/js` is a small TypeScript client for one project, with no runtime dependencies. It runs in browsers, Node 18+, Deno, Bun and edge runtimes, and its API follows supabase-js.
+
+## Installing the client
+
+```bash
+npm install @tidepool/js
+```
+
+Every install also serves the client as one ES module, with types beside it at `/sdk/tidepool.d.ts`:
+
+```ts
+import { createClient } from 'https://your-tidepool.example.com/sdk/tidepool.js'
+```
+
+## Creating a client
+
+Pass the install URL, the project ref and a key: the anon key in browsers, a service key on servers.
+
+```ts
+import { createClient } from '@tidepool/js'
+
+const tp = createClient('https://your-tidepool.example.com', '<ref>', 'tp_anon_...')
+```
+
+The fourth argument takes options:
+
+```ts
+const tp = createClient(url, ref, key, {
+  headers: { 'X-App-Version': '1.4.0' },
+  fetch: customFetch,
+  auth: { persistSession: true, storageKey: 'tidepool.auth.<ref>', storage: localStorage },
+  realtime: { WebSocket: WS, heartbeatIntervalMs: 25000, maxReconnectDelayMs: 30000 },
+})
+```
+
+Requests send `Authorization: Bearer` with the signed-in user's token, or the key when nobody is signed in. Swap the key later with `tp.setKey(key)`.
+
+## Handling errors
+
+Every method resolves to `{ data, error, count, status }` and never throws for HTTP or network errors. Check `error` first; TypeScript then narrows `data`.
+
+```ts
+const { data, error } = await tp.from('todos').select()
+
+if (error) {
+  console.error(error.code, error.message, error.status)
+  return
+}
+```
+
+`error.code` is a string such as `not_found`, `forbidden`, `rejected` (a hook said no) or `network_error` (status `0`).
+
+## Selecting rows
+
+`select()` takes a comma-separated column list, or nothing for all columns. Queries are sent when you `await` them.
+
+```ts
+const { data } = await tp.from('todos').select('id,title,done')
+```
+
+## Filtering
+
+Chain filters; they combine with AND.
+
+```ts
+await tp.from('people').select().gte('age', 18).lt('age', 65)
+await tp.from('posts').select().eq('status', 'published').ilike('title', '%turso%')
+await tp.from('posts').select().in('id', [1, 2, 3])
+await tp.from('posts').select().is('deleted_at', null)
+await tp.from('posts').select().not('status', 'eq', 'draft')
+```
+
+The filters are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `is`, `in` and `not(column, op, value)`. Use `%` as the wildcard in `like` and `ilike`.
+
+## Ordering and paging
+
+Call `order()` once per sort key. `limit()` defaults to 100 and is capped at 1000.
+
+```ts
+await tp.from('todos').select()
+  .order('done')
+  .order('created_at', { ascending: false })
+  .range(0, 24)
+```
+
+`range(from, to)` is inclusive. `limit(n)` and `offset(n)` work too.
+
+## Counting rows
+
+Pass `{ count: 'exact' }` to get the number of matching rows in `count`. Add `head: true` when you only need the number.
+
+```ts
+const { data, count } = await tp.from('todos').select('*', { count: 'exact' }).range(0, 24)
+
+const { count: open } = await tp.from('todos').select('*', { count: 'exact', head: true }).eq('done', false)
+```
+
+## Fetching one row
+
+`single()` resolves to one object and fails when zero or several rows match. `maybeSingle()` resolves to `null` when nothing matches.
+
+```ts
+const { data: todo } = await tp.from('todos').select().eq('id', 42).single()
+
+const { data: maybe } = await tp.from('todos').select().eq('slug', 'launch').maybeSingle()
+```
+
+## Inserting rows
+
+`insert()` takes an object or an array and resolves to the stored rows, with ids and defaults filled in.
+
+```ts
+const { data } = await tp.from('todos').insert({ title: 'Ship it' })
+
+await tp.from('todos').insert([{ title: 'Write docs' }, { title: 'Tag release' }])
+```
+
+JSON columns take objects, boolean columns take `true` or `false`, and vector columns take arrays of numbers.
+
+## Updating rows
+
+`update()` changes every row that matches the filters and resolves to the updated rows.
+
+```ts
+await tp.from('todos').update({ done: true }).eq('id', 1)
+```
+
+## Deleting rows
+
+`delete()` removes every row that matches the filters and resolves to the deleted rows.
+
+```ts
+await tp.from('todos').delete().in('id', [1, 2])
+```
+
+## Vector search
+
+`nearest()` finds the rows closest to a vector in an `F32_BLOB(n)` column. Each row comes back with a `_distance`.
+
+```ts
+const { data } = await tp
+  .from('documents')
+  .nearest('embedding', queryVector, { k: 5, metric: 'cosine' })
+  .select('id,title')
+  .eq('lang', 'en')
+```
+
+`metric` is `cosine` (default), `l2` or `dot`, and `k` defaults to 10.
+
+## Running SQL
+
+`sql()` runs one or more statements and resolves to one result per statement. It needs the `sql` scope, so only use it with a service key on a server.
+
+```ts
+const { data: results } = await tp.sql('select count(*) as n from todos')
+results?.[0]?.rows // [[12]]
+
+await tp.sql('update todos set done = ? where id = ?', [true, 1])
+```
+
+Parameters work with a single statement. On failure, `error.statement_index` points at the failing statement.
+
+## Signing users up and in
+
+`signUp()` creates a user and signs them in. `signInWithPassword()` signs in an existing user.
+
+```ts
+await tp.auth.signUp({
+  email: 'ada@example.com',
+  password: 'correct horse',
+  options: { data: { name: 'Ada' } },
+})
+
+await tp.auth.signInWithPassword({ email: 'ada@example.com', password: 'correct horse' })
+```
+
+From then on every request, including the realtime socket, uses the user's token. In browsers the session is kept in `localStorage`.
+
+## Reading the session
+
+`getUser()` asks the server; `getSession()` reads the local session without a request.
+
+```ts
+const { data: { user } } = await tp.auth.getUser()
+const { data: { session } } = await tp.auth.getSession()
+
+await tp.auth.signOut()
+```
+
+Tokens last an hour and there are no refresh tokens: sign in again when the session expires.
+
+## Listening to auth changes
+
+The callback fires right away with `INITIAL_SESSION`, then on `SIGNED_IN`, `SIGNED_OUT`, `USER_UPDATED` and `TOKEN_EXPIRED`.
+
+```ts
+const { data: { subscription } } = tp.auth.onAuthStateChange((event, session) => {
+  if (event === 'SIGNED_OUT') showLogin()
+})
+
+subscription.unsubscribe()
+```
+
+## Uploading files
+
+`upload()` takes a File, Blob, ArrayBuffer, typed array or string, and replaces any file at the same path.
+
+```ts
+const { data, error } = await tp.storage.from('avatars').upload(`users/${userId}.png`, file)
+```
+
+## Downloading and removing files
+
+```ts
+const avatars = tp.storage.from('avatars')
+
+const { data: blob } = await avatars.download('users/42.png')
+const { data: thumb } = await avatars.download('users/42.png', { transform: { width: 128, format: 'webp' } })
+
+await avatars.remove(['users/42.png'])
+```
+
+`list(prefix)` and the bucket methods (`listBuckets`, `createBucket`, `updateBucket`, `deleteBucket`) use the management API and need a service key.
+
+## Public and resized URLs
+
+`getPublicUrl()` builds a URL without a request. Add `transform` to point it at the image renderer.
+
+```ts
+const { data } = tp.storage.from('avatars').getPublicUrl('users/42.png', {
+  transform: { width: 256, height: 256, fit: 'cover', format: 'webp', quality: 80 },
+})
+
+data.publicUrl
+```
+
+Only public buckets are readable without a key. See [Storage & image transforms](/docs/storage).
+
+## Invoking functions
+
+`invoke()` calls a Go function. Objects are sent as JSON, and JSON responses are parsed.
+
+```ts
+const { data, error } = await tp.functions.invoke('subscribe', { body: { email: 'ada@example.com' } })
+
+await tp.functions.invoke('orders/42', { method: 'GET', query: { expand: 'items' } })
+```
+
+A `tidepool.Reject(403, "…")` in the function arrives as `error` with status 403.
+
+## Listening to row changes
+
+A channel bundles subscriptions under a name. `event` is `INSERT`, `UPDATE`, `DELETE`, `SCHEMA`, `'*'` or a list.
+
+```ts
+const channel = tp
+  .channel('todos-feed')
+  .on('change', { table: 'todos', event: 'INSERT' }, (change) => addTodo(change.record))
+  .on('change', { table: 'todos', event: ['UPDATE', 'DELETE'], filter: 'list_id=eq.7' }, refresh)
+  .subscribe((status) => console.log(status))
+```
+
+The status callback receives `SUBSCRIBED`, `CHANNEL_ERROR`, `CLOSED` or `TIMED_OUT`.
+
+## Broadcast and presence
+
+`send()` delivers a message to everyone else on the channel. `track()` shares your state, and every member gets the full list.
+
+```ts
+const room = tp
+  .channel('room:42')
+  .on('broadcast', { event: 'cursor' }, ({ payload }) => drawCursor(payload))
+  .on('presence', (members) => renderAvatars(members.map((m) => m.presence)))
+  .subscribe()
+
+room.send({ event: 'cursor', payload: { x: 10, y: 20 } })
+room.track({ name: 'Ada' })
+```
+
+## Cleaning up channels
+
+```ts
+tp.removeChannel(channel)
+tp.removeAllChannels()
+```
+
+The client keeps one socket for all channels, pings every 25 seconds, and reconnects with backoff (up to 30 s) after a drop. Watch it with `tp.realtime.onConnectionChange((state) => …)`.
+
+## TypeScript
+
+Pass a row type to `from()` and `on()` to type the results.
+
+```ts
+interface Todo {
+  id: number
+  title: string
+  done: boolean
+}
+
+const { data } = await tp.from<Todo>('todos').select().eq('done', false) // Todo[] | null
+
+tp.channel('t').on<Todo>('change', { table: 'todos' }, (c) => c.record?.title)
+```

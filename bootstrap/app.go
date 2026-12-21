@@ -7,8 +7,10 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 	"go.laravel.com/web"
 
+	"app/admin"
 	"app/commands"
 	"app/database/migrations"
 	"app/database/schema"
@@ -16,6 +18,7 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
+	"app/quotas"
 	"app/resources"
 	"app/routes"
 	"app/services"
@@ -31,6 +34,11 @@ func Options() laravel.Options {
 			Health:   "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Replace(middleware.HandleCORS{
+				Paths:          []string{"api/*", "rest/*", "auth/*", "storage/*", "functions/*", "mcp", "mcp/*"},
+				ExposedHeaders: []string{"X-Total-Count", "Content-Range", "ETag"},
+			})
+
 			m.Web.Append(auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{
@@ -49,14 +57,28 @@ func Options() laravel.Options {
 		Schedule:  commands.Schedule,
 		Listeners: listeners.All,
 		Jobs:      jobs.All,
+		Ticks:     ticks,
 
 		Services: laravel.BuildServices(services.New),
 	}
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	var user any
+	if u := models.CurrentUser(r); u != nil {
+		usage, err := quotas.For(r, u)
+		if err != nil {
+			return nil, err
+		}
+		user = map[string]any{"id": u.ID, "name": u.Name, "email": u.Email, "is_admin": admin.Is(r, u), "usage": usage}
+	}
+
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
+		"name":      config.From(r).App.Name,
+		"auth.user": user,
+		"flash": map[string]any{
+			"status": r.Session().Get("status"),
+			"token":  r.Session().Get("token"),
+		},
 	}, nil
 }

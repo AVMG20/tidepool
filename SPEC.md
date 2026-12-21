@@ -142,3 +142,60 @@ ch.send({ event: 'cursor', payload: { x: 1 } }); ch.track({ user: 'me' }); tp.re
 ```
 
 Every call resolves to `{ data, error }` (and never throws for API errors). Query builders are thenable. The dashboard itself uses this client to call the REST, storage and realtime APIs (dogfooding). Docs: a public docs site at `/docs/{page?}` (`Docs/Show` page, props `{page}`; platform registers the route; the frontend writes the content: getting started, JS client reference, REST, auth, storage and images, realtime, functions and hooks, webhooks, MCP and agents, tokens and scopes), with a framework-tabs code sample on the landing page like supabase.com.
+
+## Platform actions for MCP
+
+The platform's operations are plain Go functions that take a `context.Context` (pass the request, or a context that carries the app scope). Map their errors to HTTP with `apierr.Response(err)` (`app/apierr`), which also covers `tursodb` errors; `apierr.New(status, code, message)` builds a custom envelope.
+
+Projects and keys (`app/projects`):
+- `projects.Create(ctx, user *models.User, name string) (models.Project, anonKey, serviceKey string, err error)`: row + Turso DB + anon key + service key.
+- `projects.Delete(ctx, project *models.Project) error`: row (keys, buckets, functions... cascade), Turso DB files and stored files.
+- `projects.Rename(ctx, project *models.Project, name string) error`
+- `projects.List(ctx, user) ([]models.Project, error)`, `projects.Find(ctx, user, ref) (models.Project, error)` (wraps `tursodb.ErrNotFound`), `projects.Summaries(ctx, user) ([]projects.Summary, error)` (`{ref, name, created_at, tables, size_bytes}`)
+- `projects.DB(ctx, project) (*tursodb.DB, error)`: the project's database. Tables, columns, indexes, rows and SQL are then `db.Tables/Table/CreateTable/RenameTable/DropTable/AddColumn/RenameColumn/AlterColumn/DropColumn/CreateIndex/DropIndex/Select/Insert/Update/Delete/Run` (use `principal.Actor("mcp")` and source `"mcp"`).
+- `projects.ProjectStats(ctx, project) (projects.Stats, error)`: `{tables, rows, size_bytes, functions, webhooks, buckets, users}`.
+- `projects.CreateToken(ctx, project, projects.NewToken{Name, Role, Scopes, ExpiresAt}) (models.Token, secret string, error)`, `projects.Tokens(ctx, project)`, `projects.DeleteToken(ctx, project, id int64)`; account tokens: `projects.CreateAccountToken(ctx, user, projects.NewToken{...})`, `projects.AccountTokens(ctx, user)`, `projects.DeleteAccountToken(ctx, user, id)`.
+- `projects.CanManage(p *access.Principal) bool`: session user, account token or dashboard JWT (who may manage keys and the project itself).
+
+REST query parsing (`app/restapi`): `restapi.Parse(url.Values, skip ...string) (tursodb.Query, error)`, `restapi.Filters(url.Values, skip...) ([]tursodb.Filter, error)`, `restapi.ParseFilter(column, "not.in.(1,2)") (tursodb.Filter, error)` (also handy for realtime's `filter: "col=eq.value"`), `restapi.Select("a,b")`, `restapi.Order("a.desc,b")`, `restapi.Coerce(table *tursodb.Table, filters)` (turns numeric strings into numbers for numeric columns).
+
+End users (`app/endusers`, stored in the project DB's `_tp_users`): `endusers.Create(ctx, db, endusers.NewUser{Email, Password, Data}) (endusers.User, error)` (`ErrExists`), `endusers.Authenticate(ctx, db, email, password) (endusers.User, error)` (`ErrCredentials`), `endusers.Find(ctx, db, id)`, `endusers.List(ctx, db, limit, offset)`, `endusers.Delete(ctx, db, id)`, `endusers.Count(ctx, db)`, `endusers.Issue(project, user) (endusers.Session, error)` (`{access_token, token_type, expires_in, user}`).
+
+Storage (`services.From(ctx).Objects`, an `*objects.Store`): `Buckets(ctx, project)`, `Bucket(ctx, project, name)`, `CreateBucket(ctx, project, objects.BucketInput{Name, Public, FileSizeLimit, AllowedMimeTypes})`, `UpdateBucket(ctx, project, name, input)`, `DeleteBucket(ctx, project, name)`, `Put(ctx, project, bucket models.Bucket, path string, body io.Reader, contentType string) (objects.Object, error)`, `Stat(ref, bucket, path)`, `File(ref, bucket, path) (diskPath string, objects.Object, error)`, `Remove(ref, bucket, path)`, `List(ref, bucket, prefix) ([]objects.Object, error)`, `Render(ctx, ref, bucket, path, objects.Transform{Width, Height, Format, Quality, Fit}) (objects.Rendered, error)`. `objects.CanRead(principal, bucket)` / `objects.CanWrite(principal)` apply the public-bucket rule.
+
+Quotas (`app/quotas`): call `quotas.CheckStorage(ctx, project) error` before any write that adds data (MCP inserts/updates, function DB writes if you like); it returns `quotas.ErrStorage` once the owner's databases + files reach their cap, which `apierr.Response` turns into 507 `quota_exceeded`. `projects.Create` already enforces the project cap (`quotas.ErrProjects` → 403 `quota_exceeded`). `quotas.For(ctx, user) (quotas.Usage, error)` returns `{bytes, quota_bytes, projects, max_projects}`; `quotas.Forget(ctx, userID)` drops the cached usage after a big write.
+
+Admins (`app/admin`): `admin.Is(ctx, user)`, `admin.Only{}` middleware.
+
+Response shapes of the platform API: `GET /v1/projects/{ref}` → `{project, stats}`; `POST /v1/projects` → 201 `{project, anon_key, service_key}`; `POST /tokens` → 201 `{token, secret}`; `POST /signup` → 201 session, `POST /token` → 200 session; uploads → 200 `Object` `{bucket, name, size, content_type, etag, updated_at}`; deletes → 204. `PATCH`/`DELETE /v1/projects/{ref}` accept a session, an account token or the dashboard JWT (not project tokens); deleting needs `projects:delete`.
+
+## Admin
+
+Admins are the users whose email is listed in `TIDEPOOL_ADMIN_EMAILS` (comma-separated). Shared props now carry `auth.user` as `{id, name, email, is_admin, usage: {bytes, quota_bytes, projects, max_projects}}`, and `Projects/Index` also gets `usage` (same shape).
+
+**Registration** has three modes, kept in the `settings` table under `registration`: `open`, `invite` (default) and `closed`. Admins can always register. `GET /register?invite=<token>` renders `Auth/Register` with `{registration: "open"|"invite"|"closed", invite: {token, email} | null}` (`invite` is null when the link is missing or no longer valid; `email` is set when the invite is locked to an address). `POST /register` takes `{name, email, password, password_confirmation, invite?}`; when the mode or invite doesn't allow it, the error is on `email`.
+
+**Quotas**: each user has a storage cap over their projects' Turso files plus stored objects (default `TIDEPOOL_DEFAULT_QUOTA_BYTES`, 5 GB) and a project cap (default `TIDEPOOL_DEFAULT_MAX_PROJECTS`, 100); admins can override both per user (`users.quota_bytes`, `users.max_projects`). Past the storage cap, uploads and REST inserts/updates answer 507 `{"error": {"code": "quota_exceeded", ...}}`; past the project cap, creating a project fails (422 on the `name` field for the web form, 403 `quota_exceeded` for the API). Usage is measured at most every 30 seconds.
+
+**Admin page** `GET /admin` (admins only, otherwise 403) renders `Admin/Index` with:
+- `settings`: `{registration}`
+- `users`: `[{id, name, email, is_admin, projects, usage_bytes, quota_bytes, max_projects, created_at}]` (effective limits, defaults filled in)
+- `invites`: `[{id, token, url, email, uses, max_uses, expires_at, created_at}]` (`url` is the full `/register?invite=` link)
+
+JSON endpoints in the web group (session + CSRF header, admins only; validation errors are Laravel's 422 `{message, errors}`):
+- `PUT /admin/settings {registration}` → `{registration}`
+- `POST /admin/invites {email?, max_uses?, expires_in_days?}` → 201 invite (same shape as above)
+- `DELETE /admin/invites/{id}` → 204
+- `PATCH /admin/users/{id} {quota_bytes?, max_projects?}` (send `null` to go back to the default) → the user row (same shape as `users[]`)
+- `DELETE /admin/users/{id}` → 204 (removes the user and all their projects; admins can't delete themselves, 422)
+
+## Logic API shapes (for the frontend)
+
+- `Function`: `{id, project_id, slug, description, source, http, public, hooks: [{table, event}], enabled, version, build_error, created_at, updated_at}`. `POST /functions {slug, source?, description?, http?, public?, enabled?, hooks?}` → 201 (no source uses a template; a source that doesn't build is saved with `build_error`), 409 if the slug is taken. `PATCH /functions/{slug}` takes the same fields (`slug` renames); `version` increments when the source changes.
+- `POST /functions/{slug}/invoke`: HTTP test `{method?, path?, query?, headers?, body?}` → `{status, headers, body (JSON value or text), logs: string[], error?, duration_ms}`; hook test `{event, table?, new?, old?}` → `{accepted, status, error?, new, logs, duration_ms}` (its SQL is rolled back).
+- `GET /functions/{slug}/logs?limit=` → `FunctionLog[]` newest first: `{id, function_id, trigger (http|test|before_insert|...), level (log|info|error), message, status, duration_ms, created_at}`. An invocation writes its `ctx.Log` lines (`level: log`) and then a summary row.
+- `GET /secrets` → `[{id, name, created_at, updated_at}]`; `PUT /secrets/{name} {value}` → the secret (never its value).
+- `Webhook`: `{id, project_id, name, url, table, events, headers, enabled, created_at, updated_at}`; `POST /webhooks {url, name?, table? ("*"), events? (all), headers?, enabled?}` → 201 with an extra `secret` (shown once). `WebhookDelivery`: `{id, webhook_id, event (INSERT|UPDATE|DELETE|TEST), payload (JSON text), status_code, response, error, attempt, duration_ms, created_at}`. `POST /webhooks/{id}/test` → the delivery.
+- Realtime presence: `{"type":"presence","channel","members":[{"id": "<connection id>", "presence": {...}}]}` goes to every member on join/leave. `ack` echoes the message `id` (and `channel`). Events may include `"SCHEMA"` or `"*"`.
+- After hooks and webhook deliveries run from server ticks (`functions:after-hooks`, `webhooks:deliver`, every 250ms); only `serve` runs them.
+- MCP: `/mcp/{ref}` (project token, account token or dashboard JWT) and `/mcp` (account token; adds `list_projects`, `create_project`, `delete_project`, and a required `project` argument on every other tool). Also `resources/list|read` for `tidepool://sdk`, `tidepool://schema`, `tidepool://llms.txt`, `tidepool://openapi.json`.

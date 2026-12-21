@@ -1,0 +1,118 @@
+# MCP & agents
+
+Every dashboard feature is also an [MCP](https://modelcontextprotocol.io) tool, so an agent can design a schema, load data, write Go functions and read their logs on its own. Tidepool speaks MCP over Streamable HTTP.
+
+## Choosing a server
+
+| URL | Token | Reaches |
+| --- | --- | --- |
+| `/mcp/<ref>` | a project token (`tp_sk_…`) | one project |
+| `/mcp` | an account token (`tp_pat_…`) | all your projects; can create and delete projects |
+
+On the account server every project tool takes a `project` argument with the ref.
+
+## Creating a token
+
+Create a project token on the project's **API keys** page, or an account token under **Account tokens**. Give each agent its own token with the scopes it needs. See [Tokens & scopes](/docs/tokens).
+
+## Claude Code
+
+```bash
+claude mcp add --transport http tidepool https://your-tidepool.example.com/mcp/<ref> \
+  --header "Authorization: Bearer tp_sk_..."
+```
+
+For the account server, use `/mcp` and a `tp_pat_…` token. Run `/mcp` in Claude Code to check the connection.
+
+## Cursor
+
+Add to `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "tidepool": {
+      "url": "https://your-tidepool.example.com/mcp/<ref>",
+      "headers": { "Authorization": "Bearer tp_sk_..." }
+    }
+  }
+}
+```
+
+## VS Code
+
+Add to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "tidepool": {
+      "type": "http",
+      "url": "https://your-tidepool.example.com/mcp/<ref>",
+      "headers": { "Authorization": "Bearer tp_sk_..." }
+    }
+  }
+}
+```
+
+## Other clients
+
+Clients that only launch local processes can use the `mcp-remote` bridge:
+
+```json
+{
+  "mcpServers": {
+    "tidepool": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://your-tidepool.example.com/mcp/<ref>", "--header", "Authorization:Bearer tp_sk_..."]
+    }
+  }
+}
+```
+
+## Calling a tool by hand
+
+The server takes JSON-RPC 2.0 `POST` requests, which is handy for debugging.
+
+```bash
+curl https://your-tidepool.example.com/mcp/<ref> \
+  -H "Authorization: Bearer tp_sk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_tables", "arguments": {}}}'
+```
+
+Use `"method": "tools/list"` to see every tool with its schema.
+
+## Tools
+
+| Area | Tools |
+| --- | --- |
+| Projects | `list_projects`, `create_project`, `delete_project`, `get_project`, `rename_project` |
+| Schema | `list_tables`, `describe_table`, `create_table`, `rename_table`, `drop_table`, `add_column`, `alter_column`, `rename_column`, `drop_column`, `create_index`, `drop_index` |
+| Rows | `select_rows`, `insert_rows`, `update_rows`, `delete_rows`, `vector_search`, `execute_sql` |
+| Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `invoke_function`, `get_function_logs`, `get_sdk_reference` |
+| Secrets | `list_secrets`, `set_secret`, `delete_secret` |
+| Webhooks | `list_webhooks`, `create_webhook`, `update_webhook`, `delete_webhook`, `list_webhook_deliveries`, `test_webhook` |
+| Storage | `list_buckets`, `create_bucket`, `update_bucket`, `delete_bucket`, `list_objects`, `upload_object`, `read_object`, `delete_object`, `get_object_url` |
+| Users & keys | `list_users`, `create_user`, `delete_user`, `list_tokens`, `create_token`, `delete_token` |
+| Docs | `get_openapi`, `get_llms_txt`, `get_realtime_info` |
+
+`list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`.
+
+## Giving the agent context
+
+Point the agent at `llms.txt`, a compact guide to the project: URLs, auth, every table with example calls, the realtime protocol, the function SDK and the MCP URL.
+
+```bash
+curl https://your-tidepool.example.com/api/v1/projects/<ref>/llms.txt \
+  -H "Authorization: Bearer tp_sk_..."
+```
+
+Over MCP, the agent can call `get_llms_txt` and `get_sdk_reference` itself.
+
+## Tips for agent workflows
+
+- Ask the agent to put invariants in `before_*` hooks and test them with `invoke_function`.
+- After a schema change, have it `describe_table`, insert a sample row and read it back.
+- Watch along on the dashboard's **Realtime** page.
+- Scope tokens down: an agent that only answers questions needs `data:read`, not `schema:write`.

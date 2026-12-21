@@ -1,0 +1,280 @@
+/** Shapes shared between the Go backend (tursodb, models) and the pages. */
+
+export type Kind =
+    | 'text'
+    | 'integer'
+    | 'real'
+    | 'numeric'
+    | 'boolean'
+    | 'json'
+    | 'datetime'
+    | 'date'
+    | 'uuid'
+    | 'blob'
+    | 'vector';
+
+export const KINDS: Kind[] = [
+    'text',
+    'integer',
+    'real',
+    'numeric',
+    'boolean',
+    'json',
+    'datetime',
+    'date',
+    'uuid',
+    'blob',
+    'vector',
+];
+
+export interface Reference {
+    table: string;
+    column: string;
+    on_delete?: string;
+}
+
+export interface Column {
+    name: string;
+    type: string;
+    kind: Kind;
+    dimensions?: number;
+    not_null: boolean;
+    default: string | null;
+    primary_key: boolean;
+    unique: boolean;
+    references: Reference | null;
+}
+
+export interface Index {
+    name: string;
+    unique: boolean;
+    columns: string[];
+    /** c = CREATE INDEX, u = UNIQUE constraint, pk = primary key */
+    origin: 'c' | 'u' | 'pk' | string;
+}
+
+export interface Table {
+    name: string;
+    type: 'table' | 'view' | string;
+    columns: Column[];
+    indexes: Index[] | null;
+    row_count: number;
+    sql: string;
+}
+
+export interface ColumnDef {
+    name: string;
+    type: Kind;
+    dimensions?: number;
+    not_null?: boolean;
+    default?: string | null;
+    primary_key?: boolean;
+    unique?: boolean;
+    references?: Reference | null;
+}
+
+export interface TableDef {
+    name: string;
+    columns: ColumnDef[];
+    timestamps: boolean;
+}
+
+export interface SqlResult {
+    statement: string;
+    columns: string[] | null;
+    rows: unknown[][] | null;
+    rows_affected: number;
+    last_insert_id: number;
+    duration_ms: number;
+}
+
+export interface Change {
+    project: string;
+    table: string;
+    type: 'INSERT' | 'UPDATE' | 'DELETE' | 'SCHEMA';
+    record: Record<string, unknown> | null;
+    old_record: Record<string, unknown> | null;
+    count: number;
+    source: string;
+    commit_timestamp: string;
+}
+
+export interface User {
+    id: number;
+    name: string;
+    email: string;
+}
+
+export interface ProjectSummary {
+    ref: string;
+    name: string;
+}
+
+export interface Project {
+    ref: string;
+    name: string;
+    created_at: string;
+    api_url: string;
+    anon_key: string;
+}
+
+export interface ProjectStats {
+    tables: number;
+    rows: number;
+    size_bytes: number;
+    functions: number;
+    webhooks: number;
+    buckets: number;
+    users: number;
+}
+
+export interface Token {
+    id: number;
+    user_id: number;
+    project_id: number | null;
+    kind: 'account' | 'project';
+    role: 'anon' | 'service' | string;
+    name: string;
+    prefix: string;
+    plaintext?: string | null;
+    scopes: string[] | null;
+    last_used_at: string | null;
+    expires_at: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface SavedQuery {
+    id: number;
+    project_id: number;
+    name: string;
+    sql: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export type HookEvent =
+    | 'before_insert'
+    | 'before_update'
+    | 'before_delete'
+    | 'after_insert'
+    | 'after_update'
+    | 'after_delete';
+
+export const HOOK_EVENTS: HookEvent[] = [
+    'before_insert',
+    'before_update',
+    'before_delete',
+    'after_insert',
+    'after_update',
+    'after_delete',
+];
+
+export interface FunctionHook {
+    table: string;
+    event: HookEvent | string;
+}
+
+export interface TidepoolFunction {
+    id: number;
+    project_id: number;
+    slug: string;
+    description: string;
+    source: string;
+    http: boolean;
+    public: boolean;
+    hooks: FunctionHook[] | null;
+    enabled: boolean;
+    version: number;
+    build_error: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface FunctionLog {
+    id: number;
+    project_id: number;
+    function_id: number;
+    trigger: string;
+    level: string;
+    message: string;
+    status: number;
+    duration_ms: number;
+    created_at: string;
+}
+
+export interface Secret {
+    name: string;
+    created_at: string;
+}
+
+export interface Webhook {
+    id: number;
+    project_id: number;
+    name: string;
+    url: string;
+    table: string;
+    events: string[] | null;
+    headers: Record<string, string> | null;
+    enabled: boolean;
+    created_at: string;
+    updated_at: string;
+    /** Only returned once, when the webhook is created. */
+    secret?: string;
+}
+
+export interface WebhookDelivery {
+    id: number;
+    webhook_id: number;
+    project_id: number;
+    event: string;
+    payload: string;
+    status_code: number | null;
+    response: string | null;
+    error: string | null;
+    attempt: number;
+    duration_ms?: number;
+    created_at: string;
+}
+
+export interface Bucket {
+    name: string;
+    public: boolean;
+    created_at?: string;
+    objects?: number;
+    size_bytes?: number;
+}
+
+export interface StorageObject {
+    name: string;
+    path?: string;
+    size?: number;
+    content_type?: string;
+    updated_at?: string;
+    created_at?: string;
+}
+
+export interface EndUser {
+    id: string | number;
+    email: string;
+    data?: Record<string, unknown> | null;
+    created_at?: string;
+    last_sign_in_at?: string | null;
+}
+
+/** Props every page receives from the Inertia share function. */
+export interface SharedProps {
+    name: string;
+    auth: { user: User | null };
+    flash?: { status?: string; token?: string } | null;
+    status?: string | null;
+    errors?: Record<string, string>;
+    [key: string]: unknown;
+}
+
+/** Props every /project/{ref} page receives from dashboard.Render. */
+export interface ProjectProps extends SharedProps {
+    project: Project;
+    projects: ProjectSummary[];
+    token: string;
+}

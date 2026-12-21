@@ -15,6 +15,8 @@ type User struct {
 	EmailVerifiedAt *time.Time `json:"email_verified_at"`
 	Password        string     `json:"-"`
 	RememberToken   *string    `json:"-"`
+	QuotaBytes      *int64     `json:"quota_bytes"`
+	MaxProjects     *int64     `json:"max_projects"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -37,6 +39,11 @@ func (u User) AuthRememberToken() string {
 	return *u.RememberToken
 }
 
+// CurrentUser returns the signed-in dashboard user, or nil for guests and on
+// routes without session authentication (the API and the public surfaces).
 func CurrentUser(ctx context.Context) *User {
+	if auth.ID(ctx) == "" {
+		return nil
+	}
 	return auth.User[User](ctx)
 }
