@@ -43,6 +43,7 @@ Project level (`/v1/projects/{ref}`, `access.Project{}` plus scopes):
 - `POST /tables/{table}/indexes {name?, columns, unique}` · `DELETE /indexes/{name}`
 - `POST /sql {query, params?}` → `{results: Result[]}` or 400 `{error: {code, message, statement_index}, results}` (needs `sql`)
 - `GET|POST /queries`, `PATCH|DELETE /queries/{id}`: saved SQL snippets
+- `GET /database/download`, `GET|POST /backups`, `DELETE /backups/{id}`, `GET /backups/{id}/download`, `POST /backups/{id}/restore` (needs `sql`): see "Backups"
 - `GET|POST /tokens`, `DELETE /tokens/{id}`: project tokens `{name, role, scopes, expires_at?}` → returns the secret once
 - `GET|POST /users`, `DELETE /users/{id}`: end users (`auth:admin`)
 - `GET|POST /buckets`, `PATCH|DELETE /buckets/{name}`, `GET /buckets/{name}/objects?prefix=`, `DELETE /buckets/{name}/objects/{path...}`
@@ -110,7 +111,7 @@ Project pages also get `project` (`{ref, name, created_at, api_url, anon_key}`),
 | `GET /project/{ref}/storage/{bucket?}` | `Project/Storage` | `buckets`, `bucket` | platform |
 | `GET /project/{ref}/api-keys` | `Project/ApiKeys` | `tokens: Token[]`, `scopes: string[]` | platform |
 | `GET /project/{ref}/docs/{section?}` | `Project/Docs` | `tables: Table[]`, `section`, `openapi_url`, `llms_url`, `mcp_url` | platform |
-| `GET /project/{ref}/settings` | `Project/Settings` | | platform |
+| `GET /project/{ref}/settings` | `Project/Settings` | `backups: Backup[]`, `auto_backups: {enabled, retention}`, `max_manual` | platform |
 | `GET /project/{ref}/functions` | `Project/Functions/Index` | `functions`, `secrets: [{name, created_at}]` | logic |
 | `GET /project/{ref}/functions/{slug}` | `Project/Functions/Edit` | `function`, `logs`, `tables: string[]`, `sdk: string` (SDK reference as Markdown) | logic |
 | `GET /project/{ref}/webhooks` | `Project/Webhooks` | `webhooks`, `deliveries`, `tables: string[]` | logic |
@@ -179,12 +180,14 @@ Admins are the users whose email is listed in `TIDEPOOL_ADMIN_EMAILS` (comma-sep
 **Quotas**: each user has a storage cap over their projects' Turso files plus stored objects (default `TIDEPOOL_DEFAULT_QUOTA_BYTES`, 5 GB) and a project cap (default `TIDEPOOL_DEFAULT_MAX_PROJECTS`, 100); admins can override both per user (`users.quota_bytes`, `users.max_projects`). Past the storage cap, uploads and REST inserts/updates answer 507 `{"error": {"code": "quota_exceeded", ...}}`; past the project cap, creating a project fails (422 on the `name` field for the web form, 403 `quota_exceeded` for the API). Usage is measured at most every 30 seconds.
 
 **Admin page** `GET /admin` (admins only, otherwise 403) renders `Admin/Index` with:
-- `settings`: `{registration}`
+- `settings`: `{registration, backups: {enabled, retention}}`
+- `backups`: `{count, bytes}` (every backup on disk)
 - `users`: `[{id, name, email, is_admin, projects, usage_bytes, quota_bytes, max_projects, created_at}]` (effective limits, defaults filled in)
 - `invites`: `[{id, token, url, email, uses, max_uses, expires_at, created_at}]` (`url` is the full `/register?invite=` link)
 
 JSON endpoints in the web group (session + CSRF header, admins only; validation errors are Laravel's 422 `{message, errors}`):
 - `PUT /admin/settings {registration}` → `{registration}`
+- `PUT /admin/backups {enabled, retention}` (retention 1-90 days) → `{enabled, retention}`
 - `POST /admin/invites {email?, max_uses?, expires_in_days?}` → 201 invite (same shape as above)
 - `DELETE /admin/invites/{id}` → 204
 - `PATCH /admin/users/{id} {quota_bytes?, max_projects?}` (send `null` to go back to the default) → the user row (same shape as `users[]`)
@@ -207,7 +210,8 @@ Field-level rules for clients, Tidepool's alternative to RLS for columns. Client
 
 - `hidden`: never shown to clients. It is stripped from REST rows (select, nearest, and the rows returned by insert/update/delete), MCP rows for an anon project token, and realtime `record`/`old_record` for client connections; a client realtime filter on it never matches. Selecting, filtering or ordering on it as a client is a 400, as if the column didn't exist. It is left out of the OpenAPI document; llms.txt marks it. Webhooks and after hooks receive full rows.
 - `read_only`: clients can't set it. A client insert or update that contains it answers 400 `{"error": {"code": "read_only_column", "message": "column X is read-only; it is set by hooks or the service role"}}`. The check runs before the before hooks, so a hook can fill it (slugs, author ids, computed scores).
-- Stored in the project database's internal `_tp_column_meta(table_name, column_name, hidden, read_only)` table, kept in step with table and column renames and drops (changes made with raw SQL `ALTER TABLE` are not tracked).
+- Stored in the project database's internal `_tp_column_meta(table_name, column_name, hidden, read_only)` table, kept in step with table and column renames and drops, including raw SQL (`db.Run`: `ALTER TABLE ... RENAME [COLUMN]` is parsed and applied on the statement's connection; once the SQL has run, meta of tables and columns that no longer exist is removed, so a create-copy-drop-rename rebuild keeps the flags of surviving columns). Raw SQL inside a hook's transaction (`ctx.DB.Exec` in a before/after hook) is not tracked.
+- A table rename (API, MCP or raw SQL) also renames the table in function hooks (`{table, event}`) and webhook table filters (`Manager.OnTableRename`, wired to `projects.RenameTableReferences`).
 - `tursodb.Column` and `tursodb.ColumnDef` carry `hidden` and `read_only`; `CreateTable`, `AddColumn` and `AlterColumn` apply them, `db.SetColumnAccess(ctx, table, column, hidden, readOnly *bool)` changes them without a rebuild. `Query.Actor` says who reads (its zero value is trusted); `Insert`, `Update` and `Delete` use their actor.
 - API: `PATCH /api/v1/projects/{ref}/tables/{table}/columns/{column}` with only `{hidden?, read_only?}` sets the flags without a rebuild. MCP: `set_column_access`, and `hidden`/`read_only` in `create_table`, `add_column` and `alter_column`.
 
@@ -244,3 +248,15 @@ A function attaches to table writes with `hooks: [{table, event}]` (table `"*"` 
 - The behaviour is kept in `_tp_column_meta.auto` (`created`, `updated` or empty), so renames keep it, and shows as `Column.auto`: `"created"`, `"updated"` or `null`. `ColumnDef`, `add_column` and `alter_column` take it as `default: "created()"` or `"updated()"`; a column's `Def()` round-trips it.
 - A column that becomes automatic is also made `read_only`, so clients can't set it (400 `read_only_column`); turning `read_only` off afterwards sticks. The OpenAPI document marks them `readOnly` and leaves them out of insert schemas; llms.txt notes them.
 - Adding a column whose default is an expression (`now()`, `created()`, `updated()`, `(...)`) to an existing table rebuilds the table, since SQLite can only add constant defaults in place; existing rows get the time of the change.
+
+## Backups
+
+Owner's call: downloads and backups exist, but automatic backups are **off by default** (a single-user install is usually backed up by its host).
+
+- **Snapshots** (`db.Snapshot(ctx, path)`): `VACUUM INTO` copies one consistent MVCC read snapshot (including commits still in the `-log`) while writers carry on; the copy is then switched to WAL, checkpointed, and its header marked as a rollback-journal database (bytes 18/19 = 1), so it is a plain SQLite file that `sqlite3` opens. `tursodb.CheckSQL` still refuses `VACUUM INTO` in user SQL.
+- **Download**: `GET /api/v1/projects/{ref}/database/download` (and `/project/{ref}/database/download` for the session) streams a fresh snapshot as `<ref>-<YYYYMMDD-HHMMSS>.db`. Needs `sql` (session, account token, dashboard JWT, or a project token with `sql`).
+- **Storage**: `TIDEPOOL_STORAGE_DIR/backups/<ref>/<id>.db`, `id` = `<YYYYMMDD-HHMMSS.mmm>-<kind>`. `Backup` = `{id, kind: auto|manual|pre_restore, created_at, size_bytes}`. Kept: `auto` per the retention setting, `manual` the last 10, `pre_restore` the last 3. `projects.Delete` removes them.
+- **Automatic**: the `settings` row `backups` (JSON `{enabled, retention}`, default `{false, 7}`), changed on the Admin page. The `backups:auto` server tick (every 10 minutes) backs up each project whose newest `auto` backup is about a day old.
+- **Restore** (`POST /backups/{id}/restore` → `{restored, safety_backup}`): takes a `pre_restore` backup, then `Manager.Restore` closes the project's pool (waiting for running statements; `Open` waits meanwhile), swaps the file in, reopens it in MVCC mode and publishes a `SCHEMA` change. The dashboard asks the user to type the project name.
+- **Quota**: backups don't count toward the user's storage quota: automatic ones are the admin's choice and every kind is capped, so the admin sizes the disk for them.
+- MCP (`sql` scope): `list_backups` (`{backups: [... with download_url], automatic, manual_limit}`), `create_backup`, `restore_backup` (destructive), `delete_backup`. Saved queries: `list_saved_queries`, `create_saved_query {name, sql}`, `update_saved_query {id, name?, sql?}`, `delete_saved_query {id}`.

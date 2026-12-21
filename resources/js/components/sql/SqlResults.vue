@@ -74,6 +74,10 @@ function exportAs(kind: 'csv' | 'json') {
                     <kbd class="rounded border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px]">{{ modKey }} ↵</kbd>
                     to run the selection, or the whole script when nothing is selected. Each statement gets its own tab.
                 </p>
+                <p class="text-xs text-subtle-foreground">
+                    Raw SQL skips hooks, validation rules and <code class="font-mono">updated()</code> timestamps.
+                    <a href="/docs/hooks" target="_blank" class="text-brand-text hover:underline">Hooks docs</a>
+                </p>
             </div>
         </div>
 
@@ -188,15 +192,21 @@ function exportAs(kind: 'csv' | 'json') {
                     <span>{{ formatDuration(current.duration_ms) }}</span>
                 </template>
                 <span class="hidden sm:inline">total {{ formatDuration(run.totalMs) }}</span>
-                <DropdownMenu v-if="hasRows">
-                    <DropdownMenuTrigger as-child>
-                        <Button variant="ghost" size="xs" class="ml-auto font-sans"><Download /> Export</Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                        <DropdownMenuItem @select="exportAs('csv')"><FileSpreadsheet /> Download CSV</DropdownMenuItem>
-                        <DropdownMenuItem @select="exportAs('json')"><Braces /> Download JSON</DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                <div class="ml-auto flex min-w-0 items-center gap-3">
+                    <span class="hidden truncate font-sans text-subtle-foreground lg:inline">
+                        Raw SQL skips hooks, validation rules and updated() timestamps ·
+                        <a href="/docs/hooks" target="_blank" class="text-brand-text hover:underline">Hooks docs</a>
+                    </span>
+                    <DropdownMenu v-if="hasRows">
+                        <DropdownMenuTrigger as-child>
+                            <Button variant="ghost" size="xs" class="font-sans"><Download /> Export</Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                            <DropdownMenuItem @select="exportAs('csv')"><FileSpreadsheet /> Download CSV</DropdownMenuItem>
+                            <DropdownMenuItem @select="exportAs('json')"><Braces /> Download JSON</DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </div>
             </footer>
         </template>
     </section>

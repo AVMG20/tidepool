@@ -2,10 +2,12 @@ package services
 
 import (
 	"context"
+	"path/filepath"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 
+	"app/backups"
 	"app/egress"
 	"app/functions"
 	"app/objects"
@@ -22,6 +24,9 @@ type Services struct {
 	// Objects keeps buckets' files and their cached image renders.
 	Objects *objects.Store
 
+	// Backups keeps snapshots of project databases.
+	Backups *backups.Store
+
 	// Admins are the emails in TIDEPOOL_ADMIN_EMAILS, who administer the
 	// install. Quota holds the default per-user limits and cached usage.
 	Admins []string
@@ -37,12 +42,14 @@ type Services struct {
 func New(env *config.Env, app *laravel.App) Services {
 	turso := tursodb.NewManager(env.String("TIDEPOOL_DATA_DIR", "storage/projects"))
 	allowPrivate := env.Bool("TIDEPOOL_ALLOW_PRIVATE_NETWORK", false)
+	storage := env.String("TIDEPOOL_STORAGE_DIR", "storage")
 	runtime := functions.NewRuntime(turso, egress.Client(functions.HTTPTimeout, allowPrivate))
 	turso.OnWrite(runtime.Write)
 
 	return Services{
 		Turso:     turso,
-		Objects:   objects.NewStore(env.String("TIDEPOOL_STORAGE_DIR", "storage"), int64(env.Int("TIDEPOOL_IMAGE_CACHE_BYTES", 1<<30))),
+		Objects:   objects.NewStore(storage, int64(env.Int("TIDEPOOL_IMAGE_CACHE_BYTES", 1<<30))),
+		Backups:   backups.NewStore(filepath.Join(storage, "backups"), turso),
 		Admins:    env.List("TIDEPOOL_ADMIN_EMAILS"),
 		Quota:     NewQuota(int64(env.Int("TIDEPOOL_DEFAULT_QUOTA_BYTES", 5<<30)), env.Int("TIDEPOOL_DEFAULT_MAX_PROJECTS", 100)),
 		Functions: runtime,

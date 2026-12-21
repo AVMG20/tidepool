@@ -30,10 +30,16 @@ type Manager struct {
 	mu    sync.Mutex
 	dbs   map[string]*DB
 	hooks []Hook
+
+	renameHooks []TableRenameHook
+
+	// restoring holds the refs whose files Restore is replacing; Open
+	// waits for the channel to close.
+	restoring map[string]chan struct{}
 }
 
 func NewManager(dir string) *Manager {
-	return &Manager{dir: dir, Bus: NewBus(), dbs: map[string]*DB{}}
+	return &Manager{dir: dir, Bus: NewBus(), dbs: map[string]*DB{}, restoring: map[string]chan struct{}{}}
 }
 
 // OnWrite registers a hook that runs inside the transaction of every row
@@ -72,6 +78,19 @@ func (m *Manager) Open(ctx context.Context, ref string) (*DB, error) {
 	}
 
 	m.mu.Lock()
+	for {
+		done, busy := m.restoring[ref]
+		if !busy {
+			break
+		}
+		m.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		m.mu.Lock()
+	}
 	defer m.mu.Unlock()
 	if db, ok := m.dbs[ref]; ok {
 		return db, nil

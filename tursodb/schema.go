@@ -467,6 +467,7 @@ func (d *DB) RenameTable(ctx context.Context, from, to string) error {
 	if err := d.renameMeta(ctx, from, "", to, ""); err != nil {
 		return err
 	}
+	d.manager.tableRenamed(ctx, d.Ref, from, to)
 	d.schemaChanged(to)
 	return nil
 }

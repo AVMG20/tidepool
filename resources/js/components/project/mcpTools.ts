@@ -40,7 +40,20 @@ export const mcpToolGroups: { title: string; tools: McpTool[] }[] = [
             { name: 'update_rows', description: 'Update the rows matching filters.', scope: 'data:write' },
             { name: 'delete_rows', description: 'Delete the rows matching filters.', scope: 'data:write' },
             { name: 'vector_search', description: 'Nearest neighbours on an F32_BLOB column (cosine, l2, dot).', scope: 'data:read' },
-            { name: 'run_sql', description: 'Run one or more SQL statements and return every result.', scope: 'sql' },
+            { name: 'execute_sql', description: 'Run one or more SQL statements; raw SQL skips hooks and validation rules.', scope: 'sql' },
+        ],
+    },
+    {
+        title: 'Saved queries and backups',
+        tools: [
+            { name: 'list_saved_queries', description: 'The SQL editor’s saved queries with their SQL.', scope: 'sql' },
+            { name: 'create_saved_query', description: 'Save a named SQL query for the SQL editor.', scope: 'sql' },
+            { name: 'update_saved_query', description: 'Rename a saved query or replace its SQL.', scope: 'sql' },
+            { name: 'delete_saved_query', description: 'Delete a saved query.', scope: 'sql' },
+            { name: 'list_backups', description: 'Database backups with their kind, size and download URL.', scope: 'sql' },
+            { name: 'create_backup', description: 'Back up the database now, e.g. before a risky migration.', scope: 'sql' },
+            { name: 'restore_backup', description: 'Replace the database with a backup (backs up the current one first).', scope: 'sql' },
+            { name: 'delete_backup', description: 'Delete a stored backup.', scope: 'sql' },
         ],
     },
     {

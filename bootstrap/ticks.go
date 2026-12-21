@@ -6,6 +6,7 @@ import (
 
 	laravel "go.laravel.com"
 
+	"app/projects"
 	"app/services"
 )
 
@@ -29,6 +30,13 @@ var ticks = []laravel.Tick{
 		Run: func(ctx context.Context) error {
 			return services.From(ctx).Webhooks.Run(ctx)
 		},
+	},
+	{
+		// Daily project backups, when an admin turned them on.
+		Name:  "backups:auto",
+		Every: projects.AutoBackupTick,
+		When:  serverOnly,
+		Run:   projects.RunAutoBackups,
 	},
 }
 

@@ -252,7 +252,7 @@ func annotations(t tool) map[string]any {
 	}
 	out := map[string]any{"readOnlyHint": readOnly, "openWorldHint": t.name == "test_webhook" || t.name == "invoke_function"}
 	if !readOnly {
-		destructive := strings.HasPrefix(t.name, "drop_") || strings.HasPrefix(t.name, "delete_") || t.name == "execute_sql" || t.name == "alter_column" || t.name == "rotate_webhook_secret"
+		destructive := strings.HasPrefix(t.name, "drop_") || strings.HasPrefix(t.name, "delete_") || t.name == "execute_sql" || t.name == "alter_column" || t.name == "rotate_webhook_secret" || t.name == "restore_backup"
 		out["destructiveHint"] = destructive
 	}
 	return out

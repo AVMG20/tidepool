@@ -12,20 +12,25 @@ import (
 	"app/access"
 	"app/admin"
 	"app/handlers/accounttokens"
+	"app/handlers/adminbackups"
 	"app/handlers/adminpages"
 	"app/handlers/adminsettings"
 	"app/handlers/adminusers"
 	"app/handlers/apiprojects"
 	"app/handlers/authtokens"
 	"app/handlers/authuser"
+	"app/handlers/backupdownloads"
+	"app/handlers/backuprestores"
 	"app/handlers/bucketobjects"
 	"app/handlers/buckets"
 	"app/handlers/columns"
 	"app/handlers/dashboard"
+	"app/handlers/databasedownloads"
 	"app/handlers/docpages"
 	"app/handlers/indexes"
 	"app/handlers/invites"
 	"app/handlers/nearest"
+	"app/handlers/projectbackups"
 	"app/handlers/projectlist"
 	"app/handlers/projecttokens"
 	"app/handlers/projectusers"
@@ -64,6 +69,7 @@ func platformWeb(route *routing.Router, cfg *config.Config) {
 		route.Prefix("/admin").Middleware(admin.Only{}).Group(func(route *routing.Router) {
 			route.Get("/", adminpages.Index)
 			route.Put("/settings", adminsettings.Update)
+			route.Put("/backups", adminbackups.Update)
 			route.Post("/invites", invites.Store)
 			route.Delete("/invites/{id}", invites.Destroy)
 			route.Patch("/users/{id}", adminusers.Update)
@@ -84,6 +90,8 @@ func platformWeb(route *routing.Router, cfg *config.Config) {
 			route.Get("/api-keys", dashboard.ApiKeys)
 			route.Get("/docs/{section?}", dashboard.Docs)
 			route.Get("/settings", dashboard.Settings)
+			route.Get("/database/download", databasedownloads.Show)
+			route.Get("/backups/{id}/download", backupdownloads.Show)
 		})
 	})
 }
@@ -126,6 +134,12 @@ func platformAPI(route *routing.Router, cfg *config.Config) {
 	sql.Post("/queries", savedqueries.Store)
 	sql.Patch("/queries/{id}", savedqueries.Update)
 	sql.Delete("/queries/{id}", savedqueries.Destroy)
+	sql.Get("/database/download", databasedownloads.Show)
+	sql.Get("/backups", projectbackups.Index)
+	sql.Post("/backups", projectbackups.Store)
+	sql.Delete("/backups/{id}", projectbackups.Destroy)
+	sql.Get("/backups/{id}/download", backupdownloads.Show)
+	sql.Post("/backups/{id}/restore", backuprestores.Store)
 
 	users := project.Middleware(access.Scope(models.ScopeAuthAdmin))
 	users.Get("/users", projectusers.Index)

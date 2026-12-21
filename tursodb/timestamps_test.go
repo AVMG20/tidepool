@@ -42,7 +42,11 @@ func TestTimestampsAreSetAndRefreshed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows[0]["created_at"] != first["created_at"] || rows[0]["updated_at"].(string) <= first["updated_at"].(string) {
+	// Compared as times: Turso drops trailing zeros of the milliseconds
+	// ("…59.18Z"), so the strings don't always sort.
+	before, _ := time.Parse(time.RFC3339Nano, first["updated_at"].(string))
+	after, _ := time.Parse(time.RFC3339Nano, rows[0]["updated_at"].(string))
+	if rows[0]["created_at"] != first["created_at"] || !after.After(before) {
 		t.Fatalf("an update should bump updated_at only: before %v, after %v", first, rows[0])
 	}
 

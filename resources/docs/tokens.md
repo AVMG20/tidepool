@@ -30,7 +30,7 @@ A new project gets one anon key and one service key. The service key is shown on
 | `data:read` | read rows, vector search, downloads, list buckets |
 | `data:write` | write rows, upload and delete files, manage buckets |
 | `schema:write` | create, alter and drop tables, columns and indexes |
-| `sql` | run raw SQL and manage saved queries |
+| `sql` | run raw SQL, manage saved queries, download, back up and restore the database |
 | `functions:write` | manage, test and read functions; manage secrets |
 | `webhooks:write` | manage webhooks and read deliveries |
 | `realtime` | open the realtime WebSocket |

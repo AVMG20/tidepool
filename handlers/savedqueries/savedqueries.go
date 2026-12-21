@@ -2,26 +2,18 @@
 package savedqueries
 
 import (
-	"fmt"
+	"errors"
 	"net/http"
-	"strings"
 
-	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/access"
 	"app/apierr"
-	"app/models"
-	"app/tursodb"
+	"app/projects"
 )
 
-type snippet struct {
-	Name *string `json:"name"`
-	SQL  *string `json:"sql"`
-}
-
 func Index(r *web.Request) *web.Response {
-	queries, err := model.Query[models.SavedQuery]().WhereEq("project_id", access.From(r).Project.ID).OrderBy("name").Get(r)
+	queries, err := projects.SavedQueries(r, access.From(r).Project)
 	if err != nil {
 		return apierr.Response(err)
 	}
@@ -30,78 +22,50 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
-	in, res := apierr.Decode[snippet](r)
+	in, res := apierr.Decode[projects.QueryInput](r)
 	if res != nil {
 		return res
 	}
-	q := models.SavedQuery{ProjectID: access.From(r).Project.ID}
-	if res := fill(&q, in); res != nil {
-		return res
-	}
-	if q.Name == "" {
-		return access.Deny(http.StatusUnprocessableEntity, "a saved query needs a name")
-	}
-
-	if err := model.Create(r, &q); err != nil {
-		return apierr.Response(err)
+	q, err := projects.SaveQuery(r, access.From(r).Project, in)
+	if err != nil {
+		return failure(err)
 	}
 
 	return web.Created(q)
 }
 
 func Update(r *web.Request) *web.Response {
-	q, res := find(r)
+	id, err := r.PathInt("id")
+	if err != nil {
+		return access.Deny(http.StatusNotFound, "saved query not found")
+	}
+	in, res := apierr.Decode[projects.QueryInput](r)
 	if res != nil {
 		return res
 	}
-	in, res := apierr.Decode[snippet](r)
-	if res != nil {
-		return res
-	}
-	if res := fill(&q, in); res != nil {
-		return res
-	}
-
-	if err := model.Save(r, &q); err != nil {
-		return apierr.Response(err)
+	q, err := projects.UpdateQuery(r, access.From(r).Project, int64(id), in)
+	if err != nil {
+		return failure(err)
 	}
 
 	return web.JSON(q)
 }
 
 func Destroy(r *web.Request) *web.Response {
-	q, res := find(r)
-	if res != nil {
-		return res
+	id, err := r.PathInt("id")
+	if err != nil {
+		return access.Deny(http.StatusNotFound, "saved query not found")
 	}
-	if err := model.Delete(r, &q); err != nil {
-		return apierr.Response(err)
+	if err := projects.DeleteQuery(r, access.From(r).Project, int64(id)); err != nil {
+		return failure(err)
 	}
 
 	return web.NoContent()
 }
 
-func find(r *web.Request) (models.SavedQuery, *web.Response) {
-	id, err := r.PathInt("id")
-	if err != nil {
-		return models.SavedQuery{}, access.Deny(http.StatusNotFound, "saved query not found")
+func failure(err error) *web.Response {
+	if errors.Is(err, projects.ErrQueryName) {
+		return access.Deny(http.StatusUnprocessableEntity, err.Error())
 	}
-	q, err := model.Query[models.SavedQuery]().WhereEq("project_id", access.From(r).Project.ID).WhereEq("id", id).First(r)
-	if err != nil {
-		return q, apierr.Response(fmt.Errorf("%w: saved query %d", tursodb.ErrNotFound, id))
-	}
-	return q, nil
-}
-
-func fill(q *models.SavedQuery, in snippet) *web.Response {
-	if in.Name != nil {
-		q.Name = strings.TrimSpace(*in.Name)
-		if q.Name == "" || len(q.Name) > 255 {
-			return access.Deny(http.StatusUnprocessableEntity, "a saved query needs a name of at most 255 characters")
-		}
-	}
-	if in.SQL != nil {
-		q.SQL = *in.SQL
-	}
-	return nil
+	return apierr.Response(err)
 }

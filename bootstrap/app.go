@@ -20,6 +20,7 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
+	"app/projects"
 	"app/quotas"
 	"app/resources"
 	"app/routes"
@@ -65,11 +66,13 @@ func Options() laravel.Options {
 		Jobs:      jobs.All,
 		Ticks:     ticks,
 
-		// quotas builds on services, so the functions runtime gets its quota
-		// check here rather than in services.New.
+		// quotas and projects build on services, so the functions runtime
+		// gets its quota check, and table renames their follow-up, here
+		// rather than in services.New.
 		Services: laravel.BuildServices(func(env *config.Env, app *laravel.App) services.Services {
 			s := services.New(env, app)
 			s.Functions.CheckStorage = quotas.CheckStorage
+			s.Turso.OnTableRename(projects.RenameTableReferences)
 			return s
 		}),
 	}

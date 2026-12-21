@@ -6,15 +6,22 @@ import { toast } from 'vue-sonner';
 import Field from '@/components/Field.vue';
 import KeyValue from '@/components/KeyValue.vue';
 import PageHeader from '@/components/PageHeader.vue';
+import BackupsSection from '@/components/project/BackupsSection.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { apiRequest } from '@/composables/useApi';
 import { confirm } from '@/composables/useConfirm';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { formatDate } from '@/lib/format';
-import type { Project } from '@/types';
+import type { Backup, BackupSettings, Project } from '@/types';
 
-const props = defineProps<{ project: Project; token: string }>();
+const props = defineProps<{
+    project: Project;
+    token: string;
+    backups: Backup[];
+    auto_backups: BackupSettings;
+    max_manual: number;
+}>();
 
 const url = computed(() => `/api/v1/projects/${encodeURIComponent(props.project.ref)}`);
 const name = ref(props.project.name);
@@ -69,7 +76,7 @@ async function destroy() {
 
 <template>
     <ProjectLayout title="Settings">
-        <PageHeader title="Project settings" description="General information about this project and irreversible actions." />
+        <PageHeader title="Project settings" description="General information, backups and irreversible actions." />
 
         <section aria-labelledby="general-heading" class="flex flex-col gap-3">
             <h2 id="general-heading" class="text-sm font-medium">General</h2>
@@ -95,13 +102,15 @@ async function destroy() {
             />
         </section>
 
+        <BackupsSection :project="project" :backups="backups" :auto="auto_backups" :max-manual="max_manual" />
+
         <section aria-labelledby="danger-heading" class="flex flex-col gap-3">
             <h2 id="danger-heading" class="text-sm font-medium text-destructive">Danger zone</h2>
             <div class="flex flex-col gap-4 rounded-lg border border-destructive/40 bg-destructive/5 p-4 sm:flex-row sm:items-center">
                 <div class="flex-1">
                     <p class="text-sm font-medium">Delete this project</p>
                     <p class="text-xs text-muted-foreground">
-                        Removes the Turso database file, storage objects and all keys. There is no undo and no backup.
+                        Removes the Turso database file, its backups, storage objects and all keys. There is no undo.
                     </p>
                 </div>
                 <Button variant="destructive" :disabled="deleting" @click="destroy">
