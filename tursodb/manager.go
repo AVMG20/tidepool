@@ -1,0 +1,156 @@
+// Package tursodb is Tidepool's data plane: every project owns one Turso
+// database file, opened in MVCC mode so writers run concurrently.
+package tursodb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+
+	_ "turso.tech/database/tursogo"
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrInvalid      = errors.New("invalid")
+	refPattern      = regexp.MustCompile(`^[a-z0-9]{6,32}$`)
+	errBadReference = fmt.Errorf("%w: project ref must be 6-32 lowercase letters or digits", ErrInvalid)
+)
+
+// Manager opens and caches one *DB per project ref.
+type Manager struct {
+	dir   string
+	Bus   *Bus
+	mu    sync.Mutex
+	dbs   map[string]*DB
+	hooks []Hook
+}
+
+func NewManager(dir string) *Manager {
+	return &Manager{dir: dir, Bus: NewBus(), dbs: map[string]*DB{}}
+}
+
+// OnWrite registers a hook that runs inside the transaction of every row
+// write made through Insert, Update and Delete. Register hooks at startup.
+func (m *Manager) OnWrite(h Hook) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hooks = append(m.hooks, h)
+}
+
+func (m *Manager) Dir() string { return m.dir }
+
+func (m *Manager) Path(ref string) string {
+	return filepath.Join(m.dir, ref+".db")
+}
+
+// Create makes a new, empty project database.
+func (m *Manager) Create(ctx context.Context, ref string) (*DB, error) {
+	if !refPattern.MatchString(ref) {
+		return nil, errBadReference
+	}
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(m.Path(ref)); err == nil {
+		return nil, fmt.Errorf("%w: database %s already exists", ErrInvalid, ref)
+	}
+
+	return m.Open(ctx, ref)
+}
+
+// Open returns the cached database for ref, opening it on first use.
+func (m *Manager) Open(ctx context.Context, ref string) (*DB, error) {
+	if !refPattern.MatchString(ref) {
+		return nil, errBadReference
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if db, ok := m.dbs[ref]; ok {
+		return db, nil
+	}
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		return nil, err
+	}
+
+	pool, err := sql.Open("turso", m.Path(ref))
+	if err != nil {
+		return nil, err
+	}
+	pool.SetMaxOpenConns(16)
+	pool.SetMaxIdleConns(4)
+
+	var mode string
+	if err := pool.QueryRowContext(ctx, "PRAGMA journal_mode = 'mvcc'").Scan(&mode); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("enable mvcc: %w", err)
+	}
+
+	db := &DB{Ref: ref, SQL: pool, manager: m}
+	m.dbs[ref] = db
+
+	return db, nil
+}
+
+// Delete closes and removes the project's database files.
+func (m *Manager) Delete(ref string) error {
+	if !refPattern.MatchString(ref) {
+		return errBadReference
+	}
+
+	m.mu.Lock()
+	if db, ok := m.dbs[ref]; ok {
+		db.SQL.Close()
+		delete(m.dbs, ref)
+	}
+	m.mu.Unlock()
+
+	matches, _ := filepath.Glob(m.Path(ref) + "*")
+	for _, f := range matches {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (m *Manager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for ref, db := range m.dbs {
+		db.SQL.Close()
+		delete(m.dbs, ref)
+	}
+}
+
+func (m *Manager) writeHooks() []Hook {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Hook(nil), m.hooks...)
+}
+
+// DB is one project's database.
+type DB struct {
+	Ref     string
+	SQL     *sql.DB
+	manager *Manager
+}
+
+// Size returns the database's size on disk in bytes, including its logs.
+func (d *DB) Size() int64 {
+	var total int64
+	matches, _ := filepath.Glob(d.manager.Path(d.Ref) + "*")
+	for _, f := range matches {
+		if info, err := os.Stat(f); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
