@@ -55,6 +55,8 @@ export interface Column {
     auto?: 'created' | 'updated' | null;
     /** Kept in sync by Tidepool Auth (the users table's id, email and sign-in times): nobody can set, rename, retype or drop it. */
     system?: boolean;
+    /** Of a system table: its value is masked, and can't be filtered or sorted on. */
+    secret?: boolean;
 }
 
 export interface Index {
@@ -72,6 +74,10 @@ export interface Table {
     indexes: Index[] | null;
     row_count: number;
     sql: string;
+    /** One of Tidepool's own tables (_tp_sessions, ...): read-only. */
+    system?: boolean;
+    /** What a system table holds. */
+    about?: string;
 }
 
 export interface ColumnDef {

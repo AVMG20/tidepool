@@ -187,28 +187,6 @@ func SignOutEverywhere(ctx context.Context, db *tursodb.DB, userID, keep string)
 	return res.RowsAffected()
 }
 
-// CountSessions returns how many active sessions each user has.
-func CountSessions(ctx context.Context, db *tursodb.DB) (map[string]int, error) {
-	if err := ensureTable(ctx, db); err != nil {
-		return nil, err
-	}
-	rows, err := db.SQL.QueryContext(ctx, `SELECT user_id, COUNT(*) FROM _tp_sessions WHERE expires_at >= ? GROUP BY user_id`, stamp(time.Now()))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]int{}
-	for rows.Next() {
-		var id string
-		var n int
-		if err := rows.Scan(&id, &n); err != nil {
-			return nil, err
-		}
-		out[id] = n
-	}
-	return out, rows.Err()
-}
-
 func issue(project *models.Project, u User, sessionID, refresh string) (Session, error) {
 	token, err := access.SignJWT(project, map[string]any{"sub": u.ID, "email": u.Email, "role": "authenticated", "session_id": sessionID}, TokenTTL)
 	if err != nil {

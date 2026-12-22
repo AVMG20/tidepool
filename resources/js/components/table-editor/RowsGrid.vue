@@ -46,6 +46,8 @@ const props = defineProps<{
     rowKey: (row: RowData, index: number) => string;
     loading: boolean;
     editable: boolean;
+    /** Whether rows can be selected. */
+    selectable: boolean;
     schemaEditable: boolean;
     sort: SortRule[];
     offset: number;
@@ -281,7 +283,7 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                         <div class="flex items-center gap-2">
                             <Checkbox
                                 :model-value="allSelected ? true : someSelected ? 'indeterminate' : false"
-                                :disabled="!rows.length || !editable"
+                                :disabled="!rows.length || !selectable"
                                 aria-label="Select all rows on this page"
                                 @update:model-value="toggleAll"
                             />
@@ -364,6 +366,7 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                     <span v-if="col.system" class="block text-warning"
                                         >System column, kept in sync by Tidepool Auth</span
                                     >
+                                    <span v-if="col.secret" class="block text-warning">Secret, never shown here</span>
                                     <span v-if="col.hidden || col.read_only || col.owner" class="block">
                                         {{
                                             [col.owner && 'owner', col.hidden && 'hidden from clients', col.read_only && 'read-only for clients']
@@ -372,9 +375,11 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                                         }}
                                     </span>
                                 </div>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem @select="emit('sortBy', col.name, true)"><ArrowUp /> Sort ascending</DropdownMenuItem>
-                                <DropdownMenuItem @select="emit('sortBy', col.name, false)"><ArrowDown /> Sort descending</DropdownMenuItem>
+                                <template v-if="!col.secret">
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem @select="emit('sortBy', col.name, true)"><ArrowUp /> Sort ascending</DropdownMenuItem>
+                                    <DropdownMenuItem @select="emit('sortBy', col.name, false)"><ArrowDown /> Sort descending</DropdownMenuItem>
+                                </template>
                                 <template v-if="schemaEditable">
                                     <DropdownMenuSeparator />
                                     <template v-if="!col.system">
@@ -435,7 +440,7 @@ const skeletonRows = Array.from({ length: 12 }, (_, i) => i);
                         <div class="flex items-center gap-1.5">
                             <Checkbox
                                 :model-value="selected.has(rowKey(row, r))"
-                                :disabled="!editable"
+                                :disabled="!selectable"
                                 :aria-label="`Select row ${offset + r + 1}`"
                                 @update:model-value="toggle(rowKey(row, r), $event)"
                             />

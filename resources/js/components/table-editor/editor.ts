@@ -44,17 +44,41 @@ export const KIND_INFO: Record<Kind, string> = {
 };
 
 export function primaryKey(table: Table): string[] {
-    return table.columns.filter((c) => c.primary_key).map((c) => c.name);
+    return table.columns.filter((c) => c.primary_key && !c.secret).map((c) => c.name);
 }
 
 /** Whether rows of this table can be edited in the grid. */
 export function isEditable(table: Table): boolean {
-    return table.type !== 'view' && primaryKey(table).length > 0;
+    return table.type !== 'view' && !table.system && primaryKey(table).length > 0;
 }
 
 /** Whether the table mirrors end users (the users table): its rows come and go with them. */
 export function isUsersTable(table: Table): boolean {
     return table.columns.some((c) => c.system);
+}
+
+/** The end user a row belongs to, in the tables that hold users or their sessions and accounts. */
+export function userOf(table: Table, row: RowData): UserRef | null {
+    const id = isUsersTable(table) || table.name === '_tp_users' ? row.id : table.system ? row.user_id : null;
+    return typeof id === 'string' ? { id, label: typeof row.email === 'string' && row.email ? row.email : id } : null;
+}
+
+export interface UserRef {
+    id: string;
+    label: string;
+}
+
+/** Reads the filters of a link to a table, written like the REST API's: ?user_id=eq.123 */
+export function filtersFrom(url: string, table: Table | null): FilterRule[] {
+    const rules: FilterRule[] = [];
+    for (const [column, condition] of new URLSearchParams(url.split('?')[1] ?? '')) {
+        const dot = condition.indexOf('.');
+        const op = FILTER_OPS.find((o) => o.value === condition.slice(0, dot))?.value;
+        if (op && table?.columns.some((c) => c.name === column && !c.secret)) {
+            rules.push({ id: nextId(), column, op, value: condition.slice(dot + 1) });
+        }
+    }
+    return rules;
 }
 
 /** Profile columns the Table Editor offers to add to the users table in one go. */

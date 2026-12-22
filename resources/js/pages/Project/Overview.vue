@@ -19,6 +19,7 @@ import EmptyState from '@/components/EmptyState.vue';
 import BusinessLogicCard from '@/components/hooks/BusinessLogicCard.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import StatCard from '@/components/StatCard.vue';
+import { isUsersTable } from '@/components/table-editor/editor';
 import HealthCard from '@/components/project/HealthCard.vue';
 import ServiceKeyDialog from '@/components/project/ServiceKeyDialog.vue';
 import { Badge } from '@/components/ui/badge';
@@ -33,6 +34,7 @@ const props = defineProps<{ project: Project; stats: ProjectStats; tables: Table
 
 const base = computed(() => `/project/${props.project.ref}`);
 const info = computed(() => ({ url: props.project.api_url, ref: props.project.ref, anonKey: props.project.anon_key }));
+const usersTable = computed(() => (props.tables.some(isUsersTable) ? 'users' : '_tp_users'));
 const firstTable = computed(() => props.tables.find((t) => t.type === 'table')?.name ?? null);
 
 const steps = computed(() => [
@@ -84,7 +86,7 @@ const steps = computed(() => [
             <StatCard label="Tables" :value="formatNumber(stats.tables)" :icon="Table2" :href="`${base}/database`" />
             <StatCard label="Rows" :value="formatNumber(stats.rows)" :icon="Rows3" :href="`${base}/editor`" />
             <StatCard label="Database size" :value="formatBytes(stats.size_bytes)" :icon="HardDrive" />
-            <StatCard label="Users" :value="formatNumber(stats.users)" :icon="Users" :href="`${base}/auth`" />
+            <StatCard label="Users" :value="formatNumber(stats.users)" :icon="Users" :href="`${base}/editor/${usersTable}`" />
             <StatCard label="Functions" :value="formatNumber(stats.functions)" :icon="Code2" :href="`${base}/functions`" />
             <StatCard label="Webhooks" :value="formatNumber(stats.webhooks)" :icon="Webhook" :href="`${base}/webhooks`" />
             <StatCard label="Buckets" :value="formatNumber(stats.buckets)" :icon="FolderOpen" :href="`${base}/storage`" />

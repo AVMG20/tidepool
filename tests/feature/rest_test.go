@@ -42,7 +42,7 @@ func TestRESTCreatesReadsUpdatesAndDeletesRows(t *testing.T) {
 	rest.GetJSON(base + "?bogus=eq.1").AssertBadRequest()
 	rest.GetJSON(base + "?title=zz.1").AssertBadRequest()
 	rest.GetJSON("/rest/v1/" + f.project.Ref + "/missing").AssertNotFound()
-	rest.GetJSON("/rest/v1/" + f.project.Ref + "/_tp_users").AssertNotFound()
+	client.WithToken(f.anon).GetJSON("/rest/v1/" + f.project.Ref + "/_tp_users").AssertNotFound()
 
 	rest.PatchJSON(base+"?title=eq.Celebrate", map[string]any{"done": true}).AssertOK().
 		AssertJSONCount("", 1).AssertJSONPath("0.done", true)

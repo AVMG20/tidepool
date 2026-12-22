@@ -22,7 +22,8 @@ import (
 )
 
 // Index reads rows: ?select=a,b&order=a.desc&limit=10&offset=0&col=op.value.
-// With count=exact (or Prefer: count=exact) it sends X-Total-Count.
+// Keys with the auth:admin scope can read the system tables (_tp_sessions, ...)
+// too. With count=exact (or Prefer: count=exact) it sends X-Total-Count.
 func Index(r *web.Request) *web.Response {
 	q, err := restapi.Parse(r.URL.Query())
 	if err != nil {
@@ -31,12 +32,14 @@ func Index(r *web.Request) *web.Response {
 	q.Count = q.Count || PrefersCount(r)
 	q.Actor = access.From(r).Actor("rest")
 
-	db, table, err := open(r)
+	q.System = access.From(r).Can(models.ScopeAuthAdmin)
+
+	db, err := projects.DB(r, access.From(r).Project)
 	if err != nil {
 		return apierr.Response(err)
 	}
 
-	rows, total, err := db.Select(r, table.Name, q)
+	rows, total, err := db.Select(r, r.PathValue("table"), q)
 	if err != nil {
 		return apierr.Response(err)
 	}

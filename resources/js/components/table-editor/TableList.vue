@@ -1,19 +1,34 @@
 <script setup lang="ts">
-import { Eye, Plus, Search, Table2, UsersRound } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { Eye, Lock, Plus, Search, Table2, UsersRound } from '@lucide/vue';
+import { computed, ref, watch } from 'vue';
 import { Button } from '@/components/ui/button';
 import { formatNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Table } from '@/types';
 import { isUsersTable } from './editor';
 
-const props = defineProps<{ tables: Table[]; active?: string | null; projectRef: string; linkQuery?: string }>();
+const props = defineProps<{
+    tables: Table[];
+    systemTables: Table[];
+    active?: string | null;
+    projectRef: string;
+    linkQuery?: string;
+}>();
 defineEmits<{ create: [] }>();
 
+type Tab = 'tables' | 'system';
+const tabOfActive = (): Tab => (props.systemTables.some((t) => t.name === props.active) ? 'system' : 'tables');
+const tab = ref<Tab>(tabOfActive());
+watch(
+    () => props.active,
+    () => (tab.value = tabOfActive()),
+);
+
 const query = ref('');
+const shown = computed(() => (tab.value === 'system' ? props.systemTables : props.tables));
 const filtered = computed(() => {
     const q = query.value.trim().toLowerCase();
-    return q ? props.tables.filter((t) => t.name.toLowerCase().includes(q)) : props.tables;
+    return q ? shown.value.filter((t) => t.name.toLowerCase().includes(q)) : shown.value;
 });
 </script>
 
@@ -32,12 +47,32 @@ const filtered = computed(() => {
                 />
             </div>
         </div>
-        <div class="label-xs px-4 pt-3 pb-1">Tables ({{ tables.length }})</div>
-        <nav aria-label="Tables" class="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pb-3">
+        <div role="tablist" aria-label="Kind of tables" class="mx-3 my-2 flex h-7 shrink-0 rounded-md border bg-muted p-0.5">
+            <button
+                v-for="t in (['tables', 'system'] as const)"
+                :key="t"
+                type="button"
+                role="tab"
+                :aria-selected="tab === t"
+                :class="
+                    cn(
+                        'flex flex-1 items-center justify-center gap-1.5 rounded text-xs text-muted-foreground transition-colors hover:text-foreground',
+                        tab === t && 'bg-accent text-foreground shadow-xs',
+                    )
+                "
+                @click="tab = t"
+            >
+                {{ t === 'tables' ? 'Tables' : 'System' }}
+                <span class="text-[10px] text-subtle-foreground tabular-nums">{{
+                    t === 'tables' ? tables.length : systemTables.length
+                }}</span>
+            </button>
+        </div>
+        <nav :aria-label="tab === 'system' ? 'System tables' : 'Tables'" class="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pb-3">
             <Link
                 v-for="t in filtered"
                 :key="t.name"
-                :href="`/project/${projectRef}/editor/${encodeURIComponent(t.name)}${linkQuery ?? ''}`"
+                :href="`/project/${projectRef}/editor/${encodeURIComponent(t.name)}${t.system ? '' : (linkQuery ?? '')}`"
                 preserve-scroll
                 :aria-current="t.name === active ? 'page' : undefined"
                 :class="
@@ -48,7 +83,7 @@ const filtered = computed(() => {
                 "
             >
                 <component
-                    :is="t.type === 'view' ? Eye : isUsersTable(t) ? UsersRound : Table2"
+                    :is="t.system ? Lock : t.type === 'view' ? Eye : isUsersTable(t) ? UsersRound : Table2"
                     class="size-3.5 shrink-0 text-subtle-foreground"
                 />
                 <span class="min-w-0 flex-1 truncate">{{ t.name }}</span>
@@ -56,7 +91,7 @@ const filtered = computed(() => {
                 <span class="font-mono text-[10px] text-subtle-foreground tabular-nums">{{ formatNumber(t.row_count) }}</span>
             </Link>
             <p v-if="!filtered.length" class="px-2 py-4 text-xs text-muted-foreground">
-                {{ tables.length ? `No tables match “${query}”.` : 'No tables yet.' }}
+                {{ shown.length ? `No tables match “${query}”.` : 'No tables yet.' }}
             </p>
         </nav>
     </div>

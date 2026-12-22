@@ -70,12 +70,25 @@ var filtersParam = object{
 var schemaTools = []tool{
 	{
 		name:        "list_tables",
-		description: "List the project's tables and views with their columns, indexes and row counts.",
+		description: "List the project's tables and views with their columns, indexes and row counts. With system, list Tidepool's own tables instead (sessions, connected OAuth accounts, column settings, ...): read them with select_rows; secrets are masked and nobody can write them. That takes the auth:admin scope.",
+		params:      object{"system": boolean("List the system tables instead.")},
 		scope:       models.ScopeDataRead,
 		run: func(c *call) (any, error) {
 			db, err := c.db()
 			if err != nil {
 				return nil, err
+			}
+			var in struct {
+				System bool `json:"system"`
+			}
+			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			if in.System {
+				if !c.principal.Can(models.ScopeAuthAdmin) {
+					return nil, errors.New("listing system tables takes a token with the auth:admin scope")
+				}
+				return db.SystemTables(c.ctx)
 			}
 			tables, err := db.Tables(c.ctx)
 			if tables == nil && err == nil {
@@ -99,6 +112,9 @@ var schemaTools = []tool{
 			db, table, err := c.table()
 			if err != nil {
 				return nil, err
+			}
+			if tursodb.IsSystemTable(table) && c.principal.Can(models.ScopeAuthAdmin) {
+				return db.SystemTable(c.ctx, table)
 			}
 			t, err := db.Table(c.ctx, table)
 			if err != nil || !c.principal.Actor("mcp").IsClient() {
@@ -398,7 +414,7 @@ var rowTools = []tool{
 			if err := restapi.Nest(&q); err != nil {
 				return nil, err
 			}
-			q.Nearest, q.Actor = nil, c.actor()
+			q.Nearest, q.Actor, q.System = nil, c.actor(), c.principal.Can(models.ScopeAuthAdmin)
 			rows, total, err := db.Select(c.ctx, table, q)
 			if err != nil {
 				return nil, err

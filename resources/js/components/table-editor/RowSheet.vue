@@ -145,6 +145,7 @@ const restFilter = computed(() =>
                                   : 'Only the fields you change are sent. Before-update hooks may still reject the write.'
                         }}
                     </SheetDescription>
+                    <slot v-if="row" name="links" :row="row" />
                 </SheetHeader>
 
                 <Tabs v-model="tab" class="flex min-h-0 flex-1 flex-col gap-0">
@@ -216,7 +217,8 @@ const restFilter = computed(() =>
                     </TabsContent>
                 </Tabs>
 
-                <SheetFooter class="flex-row items-center border-t">
+                <SheetFooter class="flex-row flex-wrap items-center border-t">
+                    <slot v-if="row" name="actions" :row="row" />
                     <Button
                         v-if="!isInsert && !readonly && !usersTable"
                         type="button"

@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"go.laravel.com/date"
@@ -45,11 +46,20 @@ func TableEditor(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	db, err := projects.DB(r, access.From(r).Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	system, err := db.SystemTables(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	var table *tursodb.Table
 	if name := r.PathValue("table"); name != "" {
-		for i := range tables {
-			if tables[i].Name == name {
-				table = &tables[i]
+		for _, t := range slices.Concat(tables, system) {
+			if t.Name == name {
+				table = &t
 			}
 		}
 		if table == nil {
@@ -57,7 +67,7 @@ func TableEditor(r *web.Request) *web.Response {
 		}
 	}
 
-	return Render(r, "Project/TableEditor", inertia.Props{"tables": tables, "table": table})
+	return Render(r, "Project/TableEditor", inertia.Props{"tables": tables, "system_tables": system, "table": table})
 }
 
 func SqlEditor(r *web.Request) *web.Response {
@@ -83,20 +93,21 @@ func Database(r *web.Request) *web.Response {
 }
 
 func Auth(r *web.Request) *web.Response {
-	db, err := projects.DB(r, access.From(r).Project)
-	if err != nil {
-		return web.Fail(err)
-	}
-	users, err := endusers.List(r, db, 1000, 0)
-	if err != nil {
-		return web.Fail(err)
-	}
-	sessions, err := endusers.CountSessions(r, db)
-	if err != nil {
-		return web.Fail(err)
-	}
-
 	p := access.From(r)
+	db, err := projects.DB(r, p.Project)
+	if err != nil {
+		return web.Fail(err)
+	}
+	users, err := endusers.Count(r, db)
+	if err != nil {
+		return web.Fail(err)
+	}
+	// A project with a users table of its own has no profiles; its accounts
+	// are only in the system table.
+	accounts := "_tp_users"
+	if t, err := db.Schema(r, tursodb.UsersTable); err == nil && t.HasSystemColumns() {
+		accounts = t.Name
+	}
 	providers, err := oauth.Providers(r, p.Project)
 	if err != nil {
 		return web.Fail(err)
@@ -111,7 +122,7 @@ func Auth(r *web.Request) *web.Response {
 	}
 
 	return Render(r, "Project/Auth", inertia.Props{
-		"users": users, "sessions": sessions,
+		"users": users, "users_table": accounts,
 		"providers": providers, "providers_elsewhere": elsewhere, "callback_url": oauth.CallbackURL(r), "redirects": redirects,
 	})
 }

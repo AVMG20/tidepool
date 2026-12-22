@@ -24,12 +24,13 @@ type Column struct {
 	PrimaryKey bool       `json:"primary_key"`
 	Unique     bool       `json:"unique"`
 	References *Reference `json:"references"`
-	Hidden     bool       `json:"hidden"`    // never shown to clients
-	ReadOnly   bool       `json:"read_only"` // clients can't set it; hooks and the service role can
-	Owner      bool       `json:"owner"`     // the end user a row belongs to: set on client inserts, scopes client reads and writes
-	Rules      []string   `json:"rules"`     // validation rules for every data-plane write, see Rules
-	Auto       Auto       `json:"auto"`      // created or updated: set by Tidepool, see Auto
-	System     bool       `json:"system"`    // kept in sync by Tidepool Auth: locked, see HasSystemColumns
+	Hidden     bool       `json:"hidden"`           // never shown to clients
+	ReadOnly   bool       `json:"read_only"`        // clients can't set it; hooks and the service role can
+	Owner      bool       `json:"owner"`            // the end user a row belongs to: set on client inserts, scopes client reads and writes
+	Rules      []string   `json:"rules"`            // validation rules for every data-plane write, see Rules
+	Auto       Auto       `json:"auto"`             // created or updated: set by Tidepool, see Auto
+	System     bool       `json:"system"`           // kept in sync by Tidepool Auth: locked, see HasSystemColumns
+	Secret     bool       `json:"secret,omitempty"` // of a system table: reads as SecretMask
 }
 
 type Reference struct {
@@ -56,6 +57,8 @@ type Table struct {
 	Indexes  []Index  `json:"indexes"`
 	RowCount int64    `json:"row_count"`
 	SQL      string   `json:"sql"`
+	System   bool     `json:"system,omitempty"` // one of Tidepool's own tables, see SystemTables
+	About    string   `json:"about,omitempty"`  // what a system table holds
 }
 
 func (t *Table) Column(name string) *Column {
@@ -145,9 +148,14 @@ func (d *DB) Table(ctx context.Context, name string) (*Table, error) {
 
 // Schema is Table without the row count, which reads the whole table.
 func (d *DB) Schema(ctx context.Context, name string) (*Table, error) {
+	return d.schema(ctx, name, false)
+}
+
+// schema is Schema, which also finds the system tables if system is set.
+func (d *DB) schema(ctx context.Context, name string, system bool) (*Table, error) {
 	t := Table{Name: name}
 	err := d.SQL.QueryRowContext(ctx, "SELECT name, type, COALESCE(sql, '') FROM sqlite_schema WHERE type IN ('table', 'view') AND name = ?", name).Scan(&t.Name, &t.Type, &t.SQL)
-	if err == sql.ErrNoRows || (err == nil && IsInternal(t.Name)) {
+	if err == sql.ErrNoRows || (err == nil && IsInternal(t.Name) && !(system && IsSystemTable(t.Name))) {
 		names, _ := d.TableNames(ctx)
 		return nil, fmt.Errorf("%w: table %q does not exist%s", ErrNotFound, name, suggest(name, names, "tables"))
 	}
@@ -156,6 +164,9 @@ func (d *DB) Schema(ctx context.Context, name string) (*Table, error) {
 	}
 	if err := d.describe(ctx, &t); err != nil {
 		return nil, err
+	}
+	if IsInternal(t.Name) {
+		describeSystem(&t)
 	}
 	return &t, nil
 }

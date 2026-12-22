@@ -8,6 +8,8 @@ import {
     Code2,
     Copy,
     Eye,
+    Lock,
+    LogOut,
     MoreHorizontal,
     Plus,
     RefreshCw,
@@ -16,6 +18,7 @@ import {
     TextCursorInput,
     Sparkles,
     Trash2,
+    UserPlus,
     UsersRound,
     Zap,
 } from '@lucide/vue';
@@ -26,6 +29,7 @@ import CodeBlock from '@/components/CodeBlock.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import HooksPanel from '@/components/hooks/HooksPanel.vue';
 import { useHooks } from '@/components/hooks/useHooks';
+import AddUserDialog from '@/components/table-editor/AddUserDialog.vue';
 import ColumnSheet from '@/components/table-editor/ColumnSheet.vue';
 import CreateTableDialog from '@/components/table-editor/CreateTableDialog.vue';
 import FilterPopover from '@/components/table-editor/FilterPopover.vue';
@@ -36,13 +40,17 @@ import SortPopover from '@/components/table-editor/SortPopover.vue';
 import TableList from '@/components/table-editor/TableList.vue';
 import {
     COMMON_USER_FIELDS,
+    filtersFrom,
     isEditable,
     isUsersTable,
     primaryKey,
     type FilterRule,
     type RowData,
     type SortRule,
+    type UserRef,
+    userOf,
 } from '@/components/table-editor/editor';
+import { useUserActions } from '@/components/table-editor/useUserActions';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -63,7 +71,7 @@ import { formatNumber, pluralize } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Column, ProjectProps, Table } from '@/types';
 
-const props = defineProps<{ tables: Table[]; table: Table | null }>();
+const props = defineProps<{ tables: Table[]; system_tables: Table[]; table: Table | null }>();
 
 const page = usePage<ProjectProps>();
 const ref_ = computed(() => page.props.project.ref);
@@ -78,7 +86,7 @@ const loading = ref(false);
 const loadError = ref<string | null>(null);
 const pageIndex = ref(0);
 const pageSize = ref(100);
-const filters = ref<FilterRule[]>([]);
+const filters = ref<FilterRule[]>(filtersFrom(page.url, props.table));
 const sorts = ref<SortRule[]>([]);
 const selected = ref(new Set<string>());
 
@@ -95,11 +103,18 @@ const definitionOpen = ref(false);
 const table = computed(() => props.table);
 const pk = computed(() => (table.value ? primaryKey(table.value) : []));
 const editable = computed(() => !!table.value && isEditable(table.value));
-const schemaEditable = computed(() => !!table.value && table.value.type !== 'view');
+const schemaEditable = computed(() => !!table.value && table.value.type !== 'view' && !isSystem.value);
+// Tidepool's own tables: read-only, with their secrets masked.
+const isSystem = computed(() => !!table.value?.system);
+const queryable = computed(() => table.value?.columns.filter((c) => !c.secret) ?? []);
 const isView = computed(() => table.value?.type === 'view');
-// The users table's rows come and go with end users, so it has no insert,
-// delete, rename or drop; its columns are edited like any other table's.
+// The users table's rows come and go with end users: adding or deleting one
+// adds or deletes the user. Its columns are edited like any other table's.
 const usersTable = computed(() => !!table.value && isUsersTable(table.value));
+const listsUsers = computed(() => usersTable.value || table.value?.name === '_tp_users');
+const listsSessions = computed(() => table.value?.name === '_tp_sessions');
+const addUserOpen = ref(false);
+const users = useUserActions();
 const missingUserFields = computed(() =>
     COMMON_USER_FIELDS.filter((f) => !table.value?.columns.some((c) => c.name === f.name)),
 );
@@ -113,7 +128,8 @@ function viewFrom(url: string): View {
     const query = url.split('?')[1] ?? '';
     return new URLSearchParams(query).get('view') === 'hooks' ? 'hooks' : 'data';
 }
-const view = ref<View>(viewFrom(page.url));
+const wantedView = ref<View>(viewFrom(page.url));
+const view = computed<View>(() => (isSystem.value ? 'data' : wantedView.value));
 const hooks = useHooks();
 const hookCount = computed(() => (table.value ? hooks.countFor(table.value.name) : 0));
 onMounted(() => {
@@ -130,7 +146,7 @@ onMounted(() => {
 });
 
 function setView(next: View) {
-    view.value = next;
+    wantedView.value = next;
     const url = new URL(window.location.href);
     if (next === 'hooks') url.searchParams.set('view', 'hooks');
     else url.searchParams.delete('view');
@@ -208,13 +224,15 @@ async function load() {
 
 watch(
     () => table.value?.name,
-    () => {
+    (_, before) => {
+        if (before === undefined) return load();
+        const linked = filtersFrom(page.url, table.value);
         rows.value = [];
         total.value = null;
         selected.value = new Set();
-        const reset = pageIndex.value !== 0 || filters.value.length > 0 || sorts.value.length > 0;
+        const reset = pageIndex.value !== 0 || filters.value.length + linked.length > 0 || sorts.value.length > 0;
         pageIndex.value = 0;
-        if (filters.value.length) filters.value = [];
+        if (filters.value.length + linked.length) filters.value = linked;
         if (sorts.value.length) sorts.value = [];
         if (!reset) load();
     },
@@ -328,6 +346,31 @@ async function deleteRows(target: RowData[]) {
     rowOpen.value = false;
     await load();
     router.reload({ only: ['tables'] });
+}
+
+const usersOf = (list: RowData[]): UserRef[] => {
+    const found = new Map<string, UserRef>();
+    for (const row of list) {
+        const user = table.value && userOf(table.value, row);
+        if (user) found.set(user.id, user);
+    }
+    return [...found.values()];
+};
+
+async function changeUsers(action: 'signOut' | 'remove', target: RowData[]) {
+    if (!(await users[action](usersOf(target)))) return;
+    rowOpen.value = false;
+    usersChanged();
+}
+
+function usersChanged() {
+    load();
+    router.reload({ only: ['tables', 'system_tables'] });
+}
+
+/** The rows of a system table that belong to the user in row. */
+function userRows(systemTable: string, row: RowData) {
+    return `/project/${ref_.value}/editor/${systemTable}?user_id=eq.${encodeURIComponent(String(row.id))}`;
 }
 
 const selectedRows = computed(() => rows.value.filter((r, i) => selected.value.has(rowKey(r, i))));
@@ -474,6 +517,7 @@ function newRow() {
         <template #sidebar>
             <TableList
                 :tables="tables"
+                :system-tables="system_tables"
                 :active="table?.name"
                 :project-ref="ref_"
                 :link-query="view === 'hooks' ? '?view=hooks' : ''"
@@ -482,7 +526,7 @@ function newRow() {
         </template>
 
         <!-- No tables at all -->
-        <div v-if="!tables.length" class="flex flex-1 items-center justify-center p-6">
+        <div v-if="!tables.length && !table" class="flex flex-1 items-center justify-center p-6">
             <EmptyState
                 :icon="Table2"
                 title="Create your first table"
@@ -528,11 +572,12 @@ function newRow() {
             <div class="flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b bg-background px-3 py-1.5">
                 <div class="mr-1 flex min-w-0 items-center gap-2">
                     <component
-                        :is="isView ? Eye : usersTable ? UsersRound : Table2"
+                        :is="isView ? Eye : isSystem ? Lock : usersTable ? UsersRound : Table2"
                         class="size-4 shrink-0 text-muted-foreground"
                     />
                     <h1 class="truncate font-mono text-sm font-medium">{{ table.name }}</h1>
                     <span v-if="isView" class="rounded border px-1 text-[10px] text-muted-foreground">view · read-only</span>
+                    <span v-if="isSystem" class="rounded border px-1 text-[10px] whitespace-nowrap text-muted-foreground">system · read-only</span>
                     <DropdownMenu>
                         <DropdownMenuTrigger as-child>
                             <Button variant="ghost" size="icon-xs" aria-label="Table options"><MoreHorizontal /></Button>
@@ -540,7 +585,7 @@ function newRow() {
                         <DropdownMenuContent align="start" class="w-52">
                             <DropdownMenuItem @select="copy(table.name, 'Table name copied')"><Copy /> Copy name</DropdownMenuItem>
                             <DropdownMenuItem @select="definitionOpen = true"><Code2 /> View definition</DropdownMenuItem>
-                            <DropdownMenuItem as-child>
+                            <DropdownMenuItem v-if="!isSystem" as-child>
                                 <Link :href="`/project/${ref_}/docs/table-${encodeURIComponent(table.name)}`"><BookOpen /> API reference</Link>
                             </DropdownMenuItem>
                             <template v-if="schemaEditable">
@@ -550,7 +595,7 @@ function newRow() {
                                 </DropdownMenuItem>
                                 <DropdownMenuItem @select="addColumn"><Plus /> Add column</DropdownMenuItem>
                             </template>
-                            <template v-if="!usersTable">
+                            <template v-if="!usersTable && !isSystem">
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem class="text-destructive focus:text-destructive" @select="dropTable">
                                     <Trash2 /> Drop {{ isView ? 'view' : 'table' }}
@@ -559,7 +604,7 @@ function newRow() {
                         </DropdownMenuContent>
                     </DropdownMenu>
                 </div>
-                <div role="tablist" aria-label="Table view" class="flex h-7 items-center rounded-md border bg-muted p-0.5">
+                <div v-if="!isSystem" role="tablist" aria-label="Table view" class="flex h-7 items-center rounded-md border bg-muted p-0.5">
                     <button
                         v-for="v in (['data', 'hooks'] as const)"
                         :key="v"
@@ -586,14 +631,15 @@ function newRow() {
                 </div>
                 <template v-if="view === 'data'">
                 <div class="h-5 w-px bg-border" />
-                <FilterPopover v-model="filters" :columns="table.columns" />
-                <SortPopover v-model="sorts" :columns="table.columns" />
-                <template v-if="editable">
+                <FilterPopover v-model="filters" :columns="queryable" />
+                <SortPopover v-model="sorts" :columns="queryable" />
+                <template v-if="editable || listsUsers">
                     <div class="h-5 w-px bg-border" />
-                    <Button v-if="!usersTable" size="sm" @click="newRow"><Plus /> Insert row</Button>
+                    <Button v-if="listsUsers" size="sm" @click="addUserOpen = true"><UserPlus /> Add user</Button>
+                    <Button v-else size="sm" @click="newRow"><Plus /> Insert row</Button>
                     <Button
                         v-if="schemaEditable"
-                        :variant="usersTable ? 'default' : 'outline'"
+                        variant="outline"
                         size="sm"
                         @click="addColumn"
                     >
@@ -611,8 +657,16 @@ function newRow() {
                 </template>
                 </template>
                 <div v-if="view === 'data'" class="ml-auto flex items-center gap-1.5">
+                    <template v-if="selectedRows.length && (listsUsers || listsSessions)">
+                        <Button variant="outline" size="sm" @click="changeUsers('signOut', selectedRows)">
+                            <LogOut /> Sign out {{ pluralize(usersOf(selectedRows).length, 'user') }}
+                        </Button>
+                        <Button v-if="listsUsers" variant="destructive" size="sm" @click="changeUsers('remove', selectedRows)">
+                            <Trash2 /> Delete {{ pluralize(selectedRows.length, 'user') }}
+                        </Button>
+                    </template>
                     <Button
-                        v-if="selectedRows.length && !usersTable"
+                        v-else-if="selectedRows.length"
                         variant="destructive"
                         size="sm"
                         @click="deleteRows(selectedRows)"
@@ -641,10 +695,13 @@ function newRow() {
                 <span class="font-medium text-foreground">One row per end user.</span>
                 Add columns for profile fields: sign-up data, <code class="font-mono">getUser</code> and
                 <code class="font-mono">updateUser</code> use them. Columns with a lock are kept in sync by Auth. End
-                users read and update only their own row; rows are added on sign-up and deleted with the user on the
-                <Link :href="`/project/${ref_}/auth`" class="text-brand-text hover:underline">Auth page</Link>.
+                users read and update only their own row. Set up how they sign in under
+                <Link :href="`/project/${ref_}/auth`" class="text-brand-text hover:underline">Authentication</Link>.
             </p>
-            <p v-if="!editable && !isView" class="shrink-0 border-b bg-warning/10 px-3 py-1.5 text-xs text-warning">
+            <p v-else-if="isSystem" class="shrink-0 border-b bg-info/10 px-3 py-1.5 text-xs text-muted-foreground">
+                {{ table.about }} Tidepool manages this table; secrets are masked.
+            </p>
+            <p v-else-if="!editable && !isView" class="shrink-0 border-b bg-warning/10 px-3 py-1.5 text-xs text-warning">
                 This table has no primary key, so rows can't be edited here. Use the SQL editor, or recreate it with a primary key.
             </p>
 
@@ -662,6 +719,7 @@ function newRow() {
                 :row-key="rowKey"
                 :loading="loading"
                 :editable="editable"
+                :selectable="editable || listsUsers || listsSessions"
                 :schema-editable="schemaEditable"
                 :sort="sorts"
                 :offset="pageIndex * pageSize"
@@ -686,16 +744,21 @@ function newRow() {
                             <Button variant="outline" size="sm" @click="filters = []">Clear filters</Button>
                         </EmptyState>
                         <EmptyState
-                            v-else-if="usersTable"
+                            v-else-if="listsUsers"
                             :icon="UsersRound"
                             title="No users yet"
-                            description="A row appears here when someone signs up, or when you add a user on the Auth page."
+                            description="A row appears here when someone signs up, or when you add a user."
                             compact
                         >
-                            <Button variant="outline" size="sm" as-child>
-                                <Link :href="`/project/${ref_}/auth`">Open Auth</Link>
-                            </Button>
+                            <Button size="sm" @click="addUserOpen = true"><UserPlus /> Add user</Button>
                         </EmptyState>
+                        <EmptyState
+                            v-else-if="isSystem"
+                            :icon="Lock"
+                            title="Nothing here yet"
+                            description="Tidepool adds rows as your project needs them."
+                            compact
+                        />
                         <EmptyState
                             v-else
                             :icon="Rows3"
@@ -752,7 +815,22 @@ function newRow() {
                 @insert="insertRow"
                 @update="updateRow"
                 @delete="(r) => deleteRows([r])"
-            />
+            >
+                <template v-if="listsUsers" #links="{ row }">
+                    <div class="flex gap-3 text-xs">
+                        <Link :href="userRows('_tp_sessions', row)" class="text-brand-text hover:underline">Sessions</Link>
+                        <Link :href="userRows('_tp_identities', row)" class="text-brand-text hover:underline">Connected accounts</Link>
+                    </div>
+                </template>
+                <template v-if="listsUsers || listsSessions" #actions="{ row }">
+                    <Button v-if="listsUsers" type="button" variant="destructive" size="sm" @click="changeUsers('remove', [row])">
+                        <Trash2 /> Delete user
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" @click="changeUsers('signOut', [row])">
+                        <LogOut /> Sign out everywhere
+                    </Button>
+                </template>
+            </RowSheet>
             <ColumnSheet v-model:open="columnOpen" :table="table" :tables="tables" :column="editingColumn" />
             <RenameDialog
                 v-model:open="renameTableOpen"
@@ -782,6 +860,7 @@ function newRow() {
             </Dialog>
         </template>
 
+        <AddUserDialog v-model:open="addUserOpen" @added="usersChanged" />
         <CreateTableDialog v-model:open="createOpen" :tables="tables" />
     </ProjectLayout>
 </template>

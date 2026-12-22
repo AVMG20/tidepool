@@ -1,6 +1,6 @@
 # Auth
 
-Each project has its own end users, who sign in with email and password or [with GitHub, Google, Discord or any OAuth provider](/docs/oauth). Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Credentials and sessions are stored in the project database (in the hidden `_tp_users` and `_tp_sessions` tables), separate from Tidepool accounts. Everything else about a user lives in a normal table you can see and change: [`users`](#users-and-profiles).
+Each project has its own end users, who sign in with email and password or [with GitHub, Google, Discord or any OAuth provider](/docs/oauth). Signing in starts a session: a JWT that is valid for an hour, plus a refresh token that gets the next one. Users stay signed in as long as they come back at least once every 30 days. Credentials and sessions are stored in the project database, in [system tables](#system-tables) you can look into, separate from Tidepool accounts. Everything else about a user lives in a normal table you can see and change: [`users`](#users-and-profiles).
 
 ## Signing up
 
@@ -64,7 +64,7 @@ Sign-in, sign-up, refresh, sign-out and password changes share a limit of 30 req
 
 ## Signing in with OAuth
 
-Users can also sign in with GitHub, Google, Discord, or any OAuth 2.0 / OpenID Connect provider. Add the provider in the **Social sign-in** card on the project's **Auth** page and list your app's redirect URLs.
+Users can also sign in with GitHub, Google, Discord, or any OAuth 2.0 / OpenID Connect provider. Add the provider in the **Social sign-in** card on the project's **Authentication** page and list your app's redirect URLs.
 
 ```ts
 await tp.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: 'https://app.example.com/auth/callback' } })
@@ -111,7 +111,7 @@ What the columns do:
 - **`getUser()`** and `session.user` include the row's columns (except hidden ones).
 - **`updateUser({ data })`** updates the row with the same checks as a REST update: unknown and read-only columns return `400`, rules and hooks apply.
 - **REST and realtime** treat `users` like any table with an owner column: a signed-in user reads and updates only their own row, and the anon key sees none. The service role reads every row and may set read-only columns (such as `role`).
-- **Rows come and go with users.** Inserting or deleting `users` rows through REST, the Table Editor or MCP is refused (`403`): create users with sign-up or the management API, and [delete the user](#managing-users) to delete the row.
+- **Rows come and go with users.** Inserting or deleting `users` rows through REST or the MCP row tools is refused (`403`): create users with sign-up, the table editor's **Add user** or the management API, and [delete the user](#managing-users) to delete the row.
 
 ```ts
 await tp.auth.updateUser({ data: { name: 'Ada Lovelace', username: 'ada' } })
@@ -255,7 +255,7 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 
 ## Managing users
 
-The dashboard's **Authentication** page lists, creates and deletes users. The management API does the same with the `auth:admin` scope.
+Open the `users` table in the table editor to see, add and delete users, sign them out everywhere, and follow a user to their sessions and connected accounts. The management API does the same with the `auth:admin` scope.
 
 ```bash
 curl https://your-tidepool.example.com/api/v1/projects/<ref>/users \
@@ -274,4 +274,25 @@ curl -X DELETE https://your-tidepool.example.com/api/v1/projects/<ref>/users/<us
   -H "Authorization: Bearer tp_sk_..."
 ```
 
-Creating a user takes the same `data` as sign-up; the service role may also set read-only columns. Deleting a user deletes their `users` row and connected providers and ends their sessions, and so does **Sign out everywhere** on the Authentication page (or the `sign_out_user` MCP tool). Access tokens already issued keep working until they expire, at most an hour later, unless your hooks check that the user still exists.
+Creating a user takes the same `data` as sign-up; the service role may also set read-only columns. Deleting a user deletes their `users` row and connected providers and ends their sessions, and so does **Sign out everywhere** in the table editor (or the `sign_out_user` MCP tool). Access tokens already issued keep working until they expire, at most an hour later, unless your hooks check that the user still exists.
+
+## System tables
+
+What Tidepool keeps about your project's auth is in the project database too. The **System** tab of the table editor shows it:
+
+| Table | One row per |
+| --- | --- |
+| `_tp_users` | account: email, sign-in times, whether it has a password |
+| `_tp_sessions` | signed-in device: user, user agent, last use, expiry |
+| `_tp_identities` | connected OAuth account |
+| `_tp_auth_codes` | OAuth sign-in in progress |
+| `_tp_column_meta` | column with settings such as hidden, read-only, owner or rules |
+
+They are read-only, and password and token hashes show as `••••••••`. Keys with the `auth:admin` scope read them like any table; anon keys and signed-in users never can.
+
+```bash
+curl "https://your-tidepool.example.com/rest/v1/<ref>/_tp_sessions?user_id=eq.<user-id>&order=last_used_at.desc" \
+  -H "Authorization: Bearer tp_sk_..."
+```
+
+`GET /api/v1/projects/<ref>/tables?system=true` lists them with their columns. Over MCP, use `list_tables` with `system: true`, then `select_rows`.

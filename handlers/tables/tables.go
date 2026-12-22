@@ -2,18 +2,33 @@
 package tables
 
 import (
+	"net/http"
+
 	"go.laravel.com/web"
 
 	"app/access"
 	"app/apierr"
+	"app/models"
 	"app/projects"
 	"app/tursodb"
 )
 
+// Index lists the tables, or with ?system=true Tidepool's own ones, which
+// takes the auth:admin scope.
 func Index(r *web.Request) *web.Response {
 	db, err := projects.DB(r, access.From(r).Project)
 	if err != nil {
 		return apierr.Response(err)
+	}
+	if r.URL.Query().Get("system") == "true" {
+		if !access.From(r).Can(models.ScopeAuthAdmin) {
+			return access.Deny(http.StatusForbidden, "listing system tables takes the auth:admin scope")
+		}
+		tables, err := db.SystemTables(r)
+		if err != nil {
+			return apierr.Response(err)
+		}
+		return web.JSON(tables)
 	}
 	tables, err := db.Tables(r)
 	if err != nil {
@@ -53,6 +68,13 @@ func Show(r *web.Request) *web.Response {
 	db, err := projects.DB(r, access.From(r).Project)
 	if err != nil {
 		return apierr.Response(err)
+	}
+	if name := r.PathValue("table"); tursodb.IsSystemTable(name) && access.From(r).Can(models.ScopeAuthAdmin) {
+		table, err := db.SystemTable(r, name)
+		if err != nil {
+			return apierr.Response(err)
+		}
+		return web.JSON(table)
 	}
 	table, err := db.Table(r, r.PathValue("table"))
 	if err != nil {

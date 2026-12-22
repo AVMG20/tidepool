@@ -4,6 +4,7 @@ import {
     Bot,
     Code2,
     Database,
+    Fingerprint,
     FolderOpen,
     Home,
     KeyRound,
@@ -12,7 +13,6 @@ import {
     Settings,
     Table2,
     Terminal,
-    Users,
     Webhook,
 } from '@lucide/vue';
 import type { Component } from 'vue';
@@ -35,7 +35,7 @@ export const projectNav: NavItem[][] = [
         { key: 'database', label: 'Database', icon: Database, path: '/database', description: 'Schema, relations and indexes' },
     ],
     [
-        { key: 'auth', label: 'Authentication', icon: Users, path: '/auth', description: 'End users' },
+        { key: 'auth', label: 'Authentication', icon: Fingerprint, path: '/auth', description: 'How users sign in' },
         { key: 'storage', label: 'Storage', icon: FolderOpen, path: '/storage', description: 'Buckets, files and images' },
         { key: 'functions', label: 'Functions', icon: Code2, path: '/functions', description: 'Go functions and hooks' },
         { key: 'realtime', label: 'Realtime', icon: Radio, path: '/realtime', description: 'Live change inspector' },

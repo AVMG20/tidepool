@@ -13,7 +13,7 @@ The user ends up with the same session (access token and refresh token) as an em
 
 ## Adding a provider
 
-On the project's **Auth** page, choose **Add provider** in the **Social sign-in** card. The dialog shows the **callback URL** to register with the provider; it is the same for every project:
+On the project's **Authentication** page, choose **Add provider** in the **Social sign-in** card. The dialog shows the **callback URL** to register with the provider; it is the same for every project:
 
 ```text
 https://your-tidepool.example.com/auth/v1/oauth/callback

@@ -83,6 +83,10 @@ type Query struct {
 	Count   bool     `json:"count"`
 	Nearest *Nearest `json:"nearest"`
 
+	// System lets the query read the system tables too (see SystemTables).
+	// Set it for the project's admins only; clients never get them.
+	System bool `json:"-"`
+
 	// Actor is who reads; clients (anon and authenticated) don't see hidden
 	// columns and only read the rows in their read scope (see ReadScope).
 	// The zero value is a trusted server-side reader.
@@ -93,7 +97,10 @@ const MaxLimit = 1000
 
 // Select reads rows. total is -1 unless q.Count is set.
 func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]any, int64, error) {
-	t, err := d.Schema(ctx, table)
+	t, err := d.schema(ctx, table, q.System && !q.Actor.IsClient())
+	if err == nil {
+		err = checkSystemQuery(t, q)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -141,6 +148,7 @@ func (d *DB) Select(ctx context.Context, table string, q Query) ([]map[string]an
 	if err := d.embed(ctx, p, rows); err != nil {
 		return nil, 0, err
 	}
+	maskSecrets(t, rows)
 
 	total := int64(-1)
 	if q.Count {

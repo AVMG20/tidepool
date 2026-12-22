@@ -61,7 +61,7 @@ func TestAdminsManageEndUsers(t *testing.T) {
 	api.GetJSON(base).AssertOK().AssertJSONCount("", 1).AssertJSONPath("0.id", id)
 	client.WithToken(f.anon).GetJSON(base).AssertForbidden()
 
-	client.ActingAs(&f.user).Get("/project/"+f.project.Ref+"/auth").AssertOK().AssertInertia("Project/Auth").AssertPropCount("users", 1)
+	client.ActingAs(&f.user).Get("/project/"+f.project.Ref+"/auth").AssertOK().AssertInertia("Project/Auth").AssertProp("users", 1).AssertProp("users_table", "users")
 	api.GetJSON("/api/v1/projects/"+f.project.Ref).AssertOK().AssertJSONPath("stats.users", 1)
 
 	api.DeleteJSON(base + "/" + id).AssertNoContent()
@@ -208,7 +208,7 @@ func TestAdminsSignUsersOutEverywhere(t *testing.T) {
 
 	id := api.PostJSON(base, map[string]any{"email": "ada@example.com", "password": "hunter22"}).AssertCreated().JSON[map[string]any]()["id"].(string)
 	a, b := signIn(t, app, f, "ada@example.com"), signIn(t, app, f, "ada@example.com")
-	client.ActingAs(&f.user).Get("/project/"+f.project.Ref+"/auth").AssertOK().AssertProp("sessions."+id, 2)
+	api.GetJSON("/rest/v1/"+f.project.Ref+"/_tp_sessions?user_id=eq."+id).AssertOK().AssertJSONCount("", 2)
 	api.DeleteJSON(base+"/"+id+"/sessions").AssertOK().AssertJSONPath("revoked", 2)
 	refresh(a["refresh_token"]).AssertBadRequest()
 	refresh(b["refresh_token"]).AssertBadRequest()

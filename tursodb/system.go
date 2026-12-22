@@ -60,8 +60,8 @@ func systemRows(t *Table, actor Actor, op string) error {
 	verb := map[string]string{"insert": "added when end users sign up", "delete": "deleted with their end user"}[op]
 	return &RejectedError{
 		Status: http.StatusForbidden,
-		Message: fmt.Sprintf("rows of %s are %s: sign users up with POST /auth/v1/{ref}/signup (or create them on the Auth page) "+
-			"and delete them with DELETE /api/v1/projects/{ref}/users/{id} (or on the Auth page)", t.Name, verb),
+		Message: fmt.Sprintf("rows of %s are %s: sign users up with POST /auth/v1/{ref}/signup (or add them from the table editor) "+
+			"and delete them with DELETE /api/v1/projects/{ref}/users/{id} (or from the table editor)", t.Name, verb),
 	}
 }
 
