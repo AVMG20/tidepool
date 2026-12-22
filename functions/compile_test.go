@@ -26,7 +26,7 @@ func TestHooksCanAssignExpressionsToWriteValues(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		w := &tidepool.Write{New: map[string]any{"q": 2.0}}
-		if _, err, _ := p.call(context.Background(), entryHook, tidepool.NewContext(tidepool.Options{}), nil, w, nil); err != nil {
+		if _, err, _ := p.call(context.Background(), entryHook, slot{ctx: tidepool.NewContext(tidepool.Options{}), write: w}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if w.New["v"] != tc.want || w.New["after"] != true {

@@ -48,7 +48,7 @@ Project level (`/v1/projects/{ref}`, `access.Project{}` plus scopes):
 - `GET|POST /users`, `DELETE /users/{id}`: end users (`auth:admin`); deleting a user ends their sessions
 - `DELETE /users/{id}/sessions`: sign the user out everywhere → `{revoked: n}` (`auth:admin`)
 - `GET|POST /buckets`, `PATCH|DELETE /buckets/{name}`, `GET /buckets/{name}/objects?prefix=`, `DELETE /buckets/{name}/objects/{path...}`
-- logic workstream: `GET|POST /functions`, `GET|PATCH|DELETE /functions/{slug}`, `POST /functions/{slug}/invoke` (test run), `GET /functions/{slug}/logs`, `GET /secrets`, `PUT /secrets/{name} {value}`, `DELETE /secrets/{name}`, `GET|POST /webhooks`, `PATCH|DELETE /webhooks/{id}`, `GET /webhooks/{id}/deliveries`, `POST /webhooks/{id}/test`, `GET /openapi.json`, `GET /openapi.yaml`, `GET /llms.txt`
+- logic workstream: `GET|POST /functions`, `GET|PATCH|DELETE /functions/{slug}`, `POST /functions/{slug}/invoke` (test run), `POST /functions/{slug}/tests`, `POST /tests`, `GET /functions/{slug}/logs`, `GET /secrets`, `PUT /secrets/{name} {value}`, `DELETE /secrets/{name}`, `GET|POST /webhooks`, `PATCH|DELETE /webhooks/{id}`, `GET /webhooks/{id}/deliveries`, `POST /webhooks/{id}/test`, `GET /openapi.json`, `GET /openapi.yaml`, `GET /llms.txt`
 
 ## Public project surfaces (Bare routes, `access.Client{}`)
 
@@ -196,7 +196,9 @@ JSON endpoints in the web group (session + CSRF header, admins only; validation 
 
 ## Logic API shapes (for the frontend)
 
-- `Function`: `{id, project_id, slug, description, source, http, public, hooks: [{table, event}], enabled, version, build_error, created_at, updated_at}`. `POST /functions {slug, source?, description?, http?, public?, enabled?, hooks?}` → 201 (no source uses a template; a source that doesn't build is saved with `build_error`), 409 if the slug is taken. `PATCH /functions/{slug}` takes the same fields (`slug` renames); `version` increments when the source changes.
+- `Function`: `{id, project_id, slug, description, source, tests, http, public, hooks: [{table, event}], enabled, version, build_error, created_at, updated_at}`. `POST /functions {slug, source?, description?, http?, public?, enabled?, hooks?}` → 201 (no source uses a template; a source that doesn't build is saved with `build_error`), 409 if the slug is taken. `PATCH /functions/{slug}` takes the same fields (`slug` renames); `version` increments when the source changes.
+- Function tests: `tests` is Go source with `func TestXxx(t *tidepool.T)`. `RunTests` (`functions/testrun.go`) gives every test a copy of `DB.Blank` (schema, no rows) and a `Runtime` of its own, whose `testbed` (`functions/testing.go`) records jobs and fetches. `Create`/`Update` run them first and return `TestsFailedError` (422 `tests_failed` with `report`) unless `skip_tests`. MCP requires tests with new source.
+- `POST /functions/{slug}/tests` (body: unsaved changes, or `{}`) → `TestReport`; `POST /tests` → `TestReport[]`.
 - `POST /functions/{slug}/invoke`: HTTP test `{method?, path?, query?, headers?, body?}` → `{status, headers, body (JSON value or text), logs: string[], error?, duration_ms}`; hook test `{event, table?, new?, old?}` → `{accepted, status, error?, new, logs, duration_ms}` (its SQL is rolled back).
 - `GET /functions/{slug}/logs?limit=` → `FunctionLog[]` newest first: `{id, function_id, trigger (http|test|before_insert|...), level (log|info|error), message, status, duration_ms, created_at}`. An invocation writes its `ctx.Log` lines (`level: log`) and then a summary row.
 - `GET /secrets` → `[{id, name, created_at, updated_at}]`; `PUT /secrets/{name} {value}` → the secret (never its value).

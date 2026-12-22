@@ -52,15 +52,9 @@ type TestReply struct {
 // TestReply for HTTP runs, a HookTest for hook runs and a JobTest for jobs.
 func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.Function, in TestInput, user tidepool.User) (any, error) {
 	if in.User != nil {
-		user = *in.User
-		if user.Role == "" {
-			user.Role = "authenticated"
-			if user.ID == "" {
-				user.Role = models.RoleAnon
-			}
-		}
-		if !slices.Contains([]string{models.RoleAnon, "authenticated", models.RoleService}, user.Role) {
-			return nil, fmt.Errorf("%w: user.role must be anon, authenticated or service", tursodb.ErrInvalid)
+		var err error
+		if user, err = testUser(*in.User); err != nil {
+			return nil, err
 		}
 	}
 	if in.Job != nil || in.Schedule != "" {
@@ -129,4 +123,19 @@ func (rt *Runtime) Test(ctx context.Context, project *models.Project, fn models.
 		out.Body = string(reply.Body)
 	}
 	return out, nil
+}
+
+// testUser fills in the role of a user a test runs as: authenticated with
+// an id, otherwise anon.
+func testUser(user tidepool.User) (tidepool.User, error) {
+	if user.Role == "" {
+		user.Role = "authenticated"
+		if user.ID == "" {
+			user.Role = models.RoleAnon
+		}
+	}
+	if !slices.Contains([]string{models.RoleAnon, "authenticated", models.RoleService}, user.Role) {
+		return user, fmt.Errorf("%w: user.role must be anon, authenticated or service", tursodb.ErrInvalid)
+	}
+	return user, nil
 }

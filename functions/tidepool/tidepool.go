@@ -107,6 +107,7 @@ func (c *Context) Env(name string) string {
 // Log records a line in the function's logs. A run keeps its first
 // maxLogLines lines and maxLogBytes, each line cut at maxLogLine bytes.
 func (c *Context) Log(args ...any) {
+	CheckPrint(args...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.logs) >= maxLogLines || c.logged >= maxLogBytes {
@@ -133,6 +134,7 @@ func cut(s string, n int) string {
 
 // Logf records a formatted line in the function's logs.
 func (c *Context) Logf(format string, args ...any) {
+	CheckPrint(args...)
 	c.Log(fmt.Sprintf(format, args...))
 }
 

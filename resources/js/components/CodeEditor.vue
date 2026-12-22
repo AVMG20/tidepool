@@ -178,7 +178,15 @@ function insert(text: string) {
     v.focus();
 }
 
-defineExpose({ view, selectionOrAll, select, insert, focus: () => view.value?.focus() });
+/** Selects a line (1-based), or the last one when there are fewer. */
+function selectLine(line: number) {
+    const doc = view.value?.state.doc;
+    if (!doc) return;
+    const { from, to } = doc.line(Math.min(Math.max(line, 1), doc.lines));
+    select(from, to);
+}
+
+defineExpose({ view, selectionOrAll, select, selectLine, insert, focus: () => view.value?.focus() });
 </script>
 
 <template>

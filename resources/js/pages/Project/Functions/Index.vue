@@ -5,6 +5,7 @@ import {
     ArrowRight,
     Clock,
     Code2,
+    FlaskConical,
     Globe,
     KeyRound,
     Loader2,
@@ -47,6 +48,7 @@ import {
     type ProjectProps,
     type Secret,
     type Table,
+    type TestReport,
     type TidepoolFunction,
 } from '@/types';
 
@@ -68,6 +70,23 @@ function scheduleTitle(fn: TidepoolFunction, schedule: string) {
     const hint = cronHint(schedule);
     const next = s?.next_run ? `next ${formatUTC(s.next_run)} (${timeUntil(s.next_run)})` : 'paused';
     return [hint.description, next].filter(Boolean).join(' · ');
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+const testing = ref(false);
+/** By slug, after "Run all tests". */
+const reports = ref<Record<string, TestReport>>({});
+
+async function runTests() {
+    testing.value = true;
+    const res = await api.post<TestReport[]>('/tests');
+    testing.value = false;
+    if (res.error) return toast.error('Could not run the tests', { description: res.error.message });
+    reports.value = Object.fromEntries(res.data.map((r) => [r.function, r]));
+    const failing = res.data.filter((r) => !r.ok).length;
+    if (failing) toast.error(`The tests of ${failing} ${failing === 1 ? 'function' : 'functions'} failed`);
+    else toast.success('All tests passed');
 }
 
 // ---- Create ---------------------------------------------------------------
@@ -233,6 +252,9 @@ const starters: { name: string; description: string; preset: { kind: Kind; templ
             title="Functions"
             description="Go code that runs as HTTP endpoints and as hooks on row writes. Saving deploys instantly; there is no build step."
         >
+            <Button v-if="functions.some((fn) => fn.tests)" variant="outline" :disabled="testing" @click="runTests">
+                <Loader2 v-if="testing" class="animate-spin" /><FlaskConical v-else /> Run all tests
+            </Button>
             <Button @click="openCreate()"><Plus /> New function</Button>
         </PageHeader>
 
@@ -298,6 +320,8 @@ const starters: { name: string; description: string; preset: { kind: Kind; templ
                                     <Badge v-else-if="fn.http" variant="outline"><Lock /> key</Badge>
                                     <Badge v-if="!fn.enabled" variant="outline">disabled</Badge>
                                     <Badge v-if="fn.build_error" variant="destructive">build error</Badge>
+                                    <Badge v-if="reports[fn.slug]?.ok" variant="secondary">{{ reports[fn.slug]!.passed }} passed</Badge>
+                                    <Badge v-else-if="reports[fn.slug]" variant="destructive">tests failed</Badge>
                                 </div>
                                 <p class="truncate text-xs text-muted-foreground">{{ fn.description || 'No description' }}</p>
                                 <div v-if="fn.http || fn.hooks?.length || fn.schedules?.length" class="flex flex-wrap items-center gap-1" aria-label="Triggers">

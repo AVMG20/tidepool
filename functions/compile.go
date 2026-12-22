@@ -68,6 +68,12 @@ func sandboxSymbols() interp.Exports {
 			"Reject":        reflect.ValueOf(tidepool.Reject),
 			"Text":          reflect.ValueOf(tidepool.Text),
 			"UUID":          reflect.ValueOf(tidepool.UUID),
+
+			// For a function's tests.
+			"T":          reflect.ValueOf((*T)(nil)),
+			"TestCall":   reflect.ValueOf((*TestCall)(nil)),
+			"TestClient": reflect.ValueOf((*TestClient)(nil)),
+			"TestResult": reflect.ValueOf((*TestResult)(nil)),
 		},
 	}
 	for key, syms := range stdlib.Symbols {
@@ -83,12 +89,14 @@ const (
 	entryHandle = "TidepoolHandle"
 	entryHook   = "TidepoolHook"
 	entryJob    = "TidepoolJob"
+	entryTest   = "Tidepool"
 )
 
 // program is one interpreter with a function's source loaded. It runs one
 // invocation at a time; slot carries that invocation's arguments and results.
 type program struct {
 	key    string
+	source string // as prepared
 	interp *interp.Interpreter
 	slot   *slot
 	clock  *clock
@@ -103,6 +111,7 @@ type slot struct {
 	req   *tidepool.Request
 	write *tidepool.Write
 	job   *tidepool.Job
+	test  *T
 	value any
 	err   error
 	done  bool
@@ -128,11 +137,14 @@ func Check(source string, http, hooks, jobs bool) error {
 	return nil
 }
 
-func compile(source string) (*program, error) {
-	source, imports, err := prepare(source)
+// compile loads source. imports are the packages that code loaded into the
+// program later (its tests) needs besides the source's own.
+func compile(source string, imports ...string) (*program, error) {
+	source, own, err := prepare(source)
 	if err != nil {
 		return nil, err
 	}
+	imports = append(imports, own...)
 
 	s := &slot{}
 	clk := &clock{}
@@ -149,21 +161,16 @@ func compile(source string) (*program, error) {
 		"Job":         reflect.ValueOf(func() *tidepool.Job { return s.job }),
 		"Return":      reflect.ValueOf(func(v any, err error) { s.value, s.err, s.done = v, err, true }),
 		"ReturnError": reflect.ValueOf(func(err error) { s.err, s.done = err, true }),
+		"Test":        reflect.ValueOf(func(fn func(*T)) { s.test.do(fn); s.done = true }),
 	}})
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), HookTimeout)
-	defer cancel()
-	clk.set(ctx)
-	if _, err := i.EvalWithContext(ctx, source); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("loading the function took longer than %s: move slow work out of package-level variables", HookTimeout)
-		}
-		return nil, buildError(err)
+	p := &program{source: source, interp: i, slot: s, clock: clk}
+	if err := p.load(source); err != nil {
+		return nil, err
 	}
 
-	p := &program{interp: i, slot: s, clock: clk}
 	helper := "package main\n\nimport \"tidepoolcall\"\n\n"
 	if v, err := i.Eval("main.Handle"); err == nil {
 		if _, ok := v.Interface().(func(*tidepool.Context, *tidepool.Request) (any, error)); !ok {
@@ -192,6 +199,20 @@ func compile(source string) (*program, error) {
 		}
 	}
 	return p, nil
+}
+
+// load evaluates prepared source, which also runs its package-level code.
+func (p *program) load(source string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), HookTimeout)
+	defer cancel()
+	p.clock.set(ctx)
+	if _, err := p.interp.EvalWithContext(ctx, source); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("loading the function took longer than %s: move slow work out of package-level variables", HookTimeout)
+		}
+		return buildError(err)
+	}
+	return nil
 }
 
 // prepare enforces the sandbox before yaegi sees the code (package main,
@@ -253,13 +274,16 @@ func prepare(source string) (out string, imports []string, err error) {
 	}
 	edits = append(edits, guards...)
 
-	// Apply from the end so earlier offsets stay valid.
+	return applyEdits(source, edits), imports, nil
+}
+
+// applyEdits applies from the end, so earlier offsets stay valid.
+func applyEdits(source string, edits []edit) string {
 	slices.SortStableFunc(edits, func(a, b edit) int { return cmp.Compare(b.at, a.at) })
-	out = source
 	for _, e := range edits {
-		out = out[:e.at] + e.text + out[e.at:]
+		source = source[:e.at] + e.text + source[e.at:]
 	}
-	return out, imports, nil
+	return source
 }
 
 func buildError(err error) error {
@@ -270,10 +294,10 @@ func buildError(err error) error {
 	return err
 }
 
-// call runs entry with the slot filled. ok is false when the interpreter
+// call runs entry with in's arguments. ok is false when the interpreter
 // must not be reused (it timed out or panicked).
-func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, req *tidepool.Request, w *tidepool.Write, job *tidepool.Job) (value any, err error, ok bool) {
-	*p.slot = slot{ctx: c, req: req, write: w, job: job}
+func (p *program) call(ctx context.Context, entry string, in slot) (value any, err error, ok bool) {
+	*p.slot = in
 	p.clock.set(ctx)
 	p.uses++
 
@@ -289,7 +313,7 @@ func (p *program) call(ctx context.Context, entry string, c *tidepool.Context, r
 	if evalErr != nil {
 		var panicked interp.Panic
 		if errors.As(evalErr, &panicked) {
-			return nil, fmt.Errorf("panic: %v", panicked.Value), false
+			return nil, fmt.Errorf("panic: %s", tidepool.PanicText(panicked.Value)), false
 		}
 		return nil, evalErr, false
 	}

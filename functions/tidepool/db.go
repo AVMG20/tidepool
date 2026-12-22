@@ -128,11 +128,11 @@ func (d *DB) Exec(query string, args ...any) (int64, error) {
 
 // Select reads rows from a table.
 func (d *DB) Select(table string, q Query) ([]map[string]any, error) {
-	order, err := parseOrder(q.Order)
+	query, err := DataQuery(q)
 	if err != nil {
 		return nil, err
 	}
-	rows, _, err := d.db.Select(d.ctx, table, tursodb.Query{Columns: q.Columns, Filters: filters(q.Where), Order: order, Limit: q.Limit, Offset: q.Offset})
+	rows, _, err := d.db.Select(d.ctx, table, query)
 	return rows, err
 }
 
@@ -149,12 +149,12 @@ func (d *DB) Update(table string, where Where, values map[string]any) ([]map[str
 	if err := d.checkQuota(); err != nil {
 		return nil, err
 	}
-	return d.db.Update(d.ctx, table, filters(where), values, d.actor)
+	return d.db.Update(d.ctx, table, Filters(where), values, d.actor)
 }
 
 // Delete removes the rows matching where and returns them.
 func (d *DB) Delete(table string, where Where) ([]map[string]any, error) {
-	return d.db.Delete(d.ctx, table, filters(where), d.actor)
+	return d.db.Delete(d.ctx, table, Filters(where), d.actor)
 }
 
 func (d *DB) checkQuota() error {
@@ -164,7 +164,14 @@ func (d *DB) checkQuota() error {
 	return d.quota()
 }
 
-func filters(where Where) []tursodb.Filter {
+// DataQuery converts q for the data plane. It is used by the runtime.
+func DataQuery(q Query) (tursodb.Query, error) {
+	order, err := parseOrder(q.Order)
+	return tursodb.Query{Columns: q.Columns, Filters: Filters(q.Where), Order: order, Limit: q.Limit, Offset: q.Offset}, err
+}
+
+// Filters converts where for the data plane. It is used by the runtime.
+func Filters(where Where) []tursodb.Filter {
 	keys := make([]string, 0, len(where))
 	for k := range where {
 		keys = append(keys, k)

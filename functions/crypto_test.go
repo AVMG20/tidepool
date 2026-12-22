@@ -18,7 +18,7 @@ func seal(t *testing.T, ref, body string) (any, error) {
 	}
 	ctx := context.Background()
 	c := tidepool.NewContext(tidepool.Options{Ctx: ctx, Project: ref, Key: ProjectKey("base64:test-app-key", ref)})
-	value, err, _ := p.call(ctx, entryHandle, c, &tidepool.Request{}, nil, nil)
+	value, err, _ := p.call(ctx, entryHandle, slot{ctx: c, req: &tidepool.Request{}})
 	return value, err
 }
 

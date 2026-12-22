@@ -306,7 +306,44 @@ if err != nil || !res.OK() {
 
 ## Testing a function
 
-`invoke` runs a function without real traffic. SQL a tested hook runs is rolled back.
+A function can carry its own tests: a second Go file with `func TestName(t *tidepool.T)` funcs. Write them on the **Tests** tab of the function editor, or send them as `tests` next to `source`. For the subscribe function above, with the [rules](/docs/rest#validation-rules) `required` and `email` on the column:
+
+```go
+package main
+
+import "tidepool"
+
+func TestSubscribe(t *tidepool.T) {
+	res := t.Post("/", map[string]any{"email": "ada@example.com"})
+	t.Equal(res.Status, 201)
+	t.Equal(len(t.Rows("subscribers", nil)), 1)
+}
+
+func TestBadEmails(t *tidepool.T) {
+	for _, email := range []string{"", "nope"} {
+		t.Run("email "+email, func(t *tidepool.T) {
+			t.Equal(t.Post("/", map[string]any{"email": email}).Status, 422)
+		})
+	}
+}
+```
+
+- **Safe.** Every test gets its own empty copy of the project's database: your tables, rules and hooks, none of your rows. Secrets are unset (`t.Setenv`), `ctx.Fetch` only reaches what you fake (`t.FakeFetch`), and queued jobs are recorded (`t.Jobs()`) instead of run.
+- **As any user.** `t.As(tidepool.User{ID: "u1"})` calls the function and reads and writes tables as that end user, `t.As(tidepool.User{})` as an anon key that may write, so you can test rules and read scopes.
+- **Before every deploy.** Tests run when you save a change to the code, tests or hooks. When one fails, nothing is deployed and the live version stays. Choose **Deploy anyway** (`"skip_tests": true` in the API) to save it regardless. Functions without tests deploy as always.
+
+Run them from the Tests tab (unsaved changes included), with **Run all tests** on the Functions page, or through the API:
+
+```bash
+curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/tests \
+  -H "Authorization: Bearer tp_sk_..."
+```
+
+It answers a report per function, with the line and message of every failed check. Agents use `run_tests`, and must send tests along with new code; see [MCP](/docs/mcp#tests). Everything `t` can do is in the [SDK reference](/docs/functions-sdk#testing).
+
+## Trying a function
+
+`invoke` runs a saved function once on the project's own data, like the **Try** tab in the editor. What a hook writes is rolled back; what `Handle` and `Job` write is kept.
 
 ```bash
 curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/subscribe/invoke \
@@ -315,7 +352,7 @@ curl -X POST https://your-tidepool.example.com/api/v1/projects/<ref>/functions/s
   -d '{"method": "POST", "path": "/", "body": {"email": "ada@example.com"}}'
 ```
 
-An HTTP test returns `{status, headers, body, logs, error, duration_ms}`. To test a hook, send `{"event": "before_insert", "table": "comments", "new": {…}, "old": {…}}` and get back `{accepted, status, error, new, logs, duration_ms}`. To test a `Job`, send `{"job": <payload>}` (or `{"schedule": "*/5 * * * *"}` for a schedule firing) and get back `{ok, error, logs, duration_ms}`; it runs once, right away, without the queue or retries.
+An HTTP run returns `{status, headers, body, logs, error, duration_ms}`. To try a hook, send `{"event": "before_insert", "table": "comments", "new": {…}, "old": {…}}` and get back `{accepted, status, error, new, logs, duration_ms}`. To try a `Job`, send `{"job": <payload>}` (or `{"schedule": "*/5 * * * *"}` for a schedule firing) and get back `{ok, error, logs, duration_ms}`; it runs once, right away, without the queue or retries.
 
 ## Reading logs
 
@@ -390,7 +427,9 @@ There is no `os`, `net`, `os/exec`, `syscall`, `reflect`, `unsafe` or `plugin`, 
 | `GET /api/v1/projects/<ref>/functions` | list |
 | `POST /api/v1/projects/<ref>/functions` | create |
 | `GET`, `PATCH`, `DELETE …/functions/<slug>` | read, change, delete |
-| `POST …/functions/<slug>/invoke` | test run |
+| `POST …/functions/<slug>/tests` | run its tests, on the unsaved changes in the body (`{}` for none) |
+| `POST …/tests` | run the tests of every function |
+| `POST …/functions/<slug>/invoke` | run it once |
 | `GET …/functions/<slug>/logs` | latest logs, newest first |
 | `POST …/functions/<slug>/jobs` | queue a job: `{payload, delay_seconds}` |
 | `GET …/jobs?function=&status=&limit=` | pending, running and failed jobs, newest first |

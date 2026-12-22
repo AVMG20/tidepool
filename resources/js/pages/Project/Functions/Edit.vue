@@ -16,8 +16,9 @@ import CodeEditor from '@/components/CodeEditor.vue';
 import HooksEditor from '@/components/functions/HooksEditor.vue';
 import JobsPanel from '@/components/functions/JobsPanel.vue';
 import LogsPanel from '@/components/functions/LogsPanel.vue';
-import { errorPosition } from '@/components/functions/templates';
+import { errorPosition, starterTests } from '@/components/functions/templates';
 import TestPanel from '@/components/functions/TestPanel.vue';
+import TestsPanel from '@/components/functions/TestsPanel.vue';
 import Markdown from '@/components/Markdown.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -37,7 +38,7 @@ import { useCopy } from '@/composables/useCopy';
 import ProjectLayout from '@/layouts/ProjectLayout.vue';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { FunctionHook, FunctionJob, FunctionLog, ProjectProps, TidepoolFunction } from '@/types';
+import type { FunctionHook, FunctionJob, FunctionLog, ProjectProps, TestReport, TidepoolFunction } from '@/types';
 
 const props = defineProps<{ function: TidepoolFunction; logs: FunctionLog[]; jobs: FunctionJob[]; tables: string[]; sdk: string }>();
 
@@ -52,6 +53,7 @@ const fn = ref<TidepoolFunction>({ ...props.function });
 
 interface Draft {
     source: string;
+    tests: string;
     description: string;
     http: boolean;
     public: boolean;
@@ -63,6 +65,7 @@ interface Draft {
 function draftOf(f: TidepoolFunction): Draft {
     return {
         source: f.source,
+        tests: f.tests,
         description: f.description ?? '',
         http: f.http,
         public: f.public,
@@ -87,31 +90,36 @@ const buildError = computed(() => fn.value.build_error);
 const errorPos = computed(() => errorPosition(buildError.value));
 
 function goToError() {
-    const pos = errorPos.value;
-    if (!pos) return;
-    const lines = draft.value.source.split('\n');
-    const line = Math.min(Math.max(pos.line, 1), lines.length);
-    let from = 0;
-    for (let i = 0; i < line - 1; i++) from += lines[i]!.length + 1;
-    editor.value?.select(from, from + (lines[line - 1]?.length ?? 0));
+    if (errorPos.value) editor.value?.selectLine(errorPos.value.line);
 }
 
-async function save() {
+const testReport = ref<TestReport | null>(null);
+/** The last save was refused because its tests failed. */
+const testsBlocked = ref(false);
+
+async function save(skipTests = false) {
     if (saving.value) return;
     saving.value = true;
     const body = { ...draft.value };
-    const res = await api.patch<TidepoolFunction>(`/functions/${encodeURIComponent(fn.value.slug)}`, body);
+    const res = await api.patch<TidepoolFunction>(`/functions/${encodeURIComponent(fn.value.slug)}`, { ...body, skip_tests: skipTests });
     saving.value = false;
+    if (res.error?.code === 'tests_failed') {
+        testReport.value = (res.error.body as { error: { report: TestReport } }).error.report;
+        testsBlocked.value = true;
+        panel.value = 'tests';
+        toast.error('Not deployed: the tests failed', { position: 'top-center' }); // off the results
+        return;
+    }
     if (res.error) {
         toast.error('Could not save the function', { description: res.error.message });
         return;
     }
     fn.value = res.data;
     saved.value = JSON.stringify(body);
+    testsBlocked.value = false;
+    if (!testReport.value?.ok) testReport.value = null;
     if (res.data.build_error) {
-        toast.error(`Saved v${res.data.version} with a build error`, {
-            description: 'The previous working version keeps serving until the build passes.',
-        });
+        toast.error(`Saved v${res.data.version} with a build error`, { description: 'The function does not run until it builds.' });
         goToError();
     } else {
         toast.success(`Deployed v${res.data.version}`, { description: 'Live now; no restart needed.' });
@@ -156,7 +164,7 @@ onBeforeUnmount(() => {
 
 // ---- Right panel -------------------------------------------------------------
 
-type Panel = 'sdk' | 'hooks' | 'jobs' | 'test' | 'logs';
+type Panel = 'test' | 'tests' | 'hooks' | 'jobs' | 'logs' | 'sdk';
 
 function initialPanel(f: TidepoolFunction): Panel {
     if (f.http) return 'test';
@@ -224,7 +232,7 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                             </DropdownMenuItem>
                         </DropdownMenuContent>
                     </DropdownMenu>
-                    <Button :disabled="saving || !dirty" @click="save">
+                    <Button :disabled="saving || !dirty" @click="save()">
                         <Loader2 v-if="saving" class="animate-spin" /><Rocket v-else />
                         Save and deploy
                         <kbd class="hidden font-mono text-[10px] opacity-70 sm:inline">{{ modKey }}S</kbd>
@@ -247,7 +255,7 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                     <span class="hidden font-mono text-[11px] text-subtle-foreground sm:inline">main.go</span>
                 </div>
                 <div class="min-h-0 flex-1">
-                    <CodeEditor ref="editor" v-model="draft.source" language="go" label="Function source" @save="save" />
+                    <CodeEditor ref="editor" v-model="draft.source" language="go" label="Function source" @save="save()" />
                 </div>
                 <div
                     v-if="buildError"
@@ -258,7 +266,7 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                     <div class="flex min-w-0 flex-1 flex-col gap-1">
                         <p class="text-xs font-medium text-foreground">
                             Build error<template v-if="errorPos"> on line {{ errorPos.line }}</template>
-                            <span class="font-normal text-muted-foreground"> · the last working version keeps running</span>
+                            <span class="font-normal text-muted-foreground"> · the function does not run until it builds</span>
                         </p>
                         <pre class="font-mono text-xs break-words whitespace-pre-wrap text-destructive">{{ buildError }}</pre>
                     </div>
@@ -273,7 +281,8 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                 <Tabs v-model="panel" class="shrink-0 gap-0">
                     <div class="flex h-10 items-center border-b px-2">
                         <TabsList class="w-full">
-                            <TabsTrigger value="test">Test</TabsTrigger>
+                            <TabsTrigger value="test">Try</TabsTrigger>
+                            <TabsTrigger value="tests">Tests</TabsTrigger>
                             <TabsTrigger value="hooks">
                                 Hooks
                                 <span v-if="draft.hooks.length" class="rounded bg-secondary px-1 font-mono text-[10px]">{{ draft.hooks.length }}</span>
@@ -296,6 +305,19 @@ const logsPanel = ref<InstanceType<typeof LogsPanel>>();
                             :is-public="fn.public"
                             :dirty="dirty"
                             @invoked="logsPanel?.refresh()"
+                        />
+                    </div>
+                    <div v-show="panel === 'tests'" class="h-full">
+                        <TestsPanel
+                            v-model="draft.tests"
+                            v-model:report="testReport"
+                            v-model:blocked="testsBlocked"
+                            :slug="fn.slug"
+                            :draft="draft"
+                            :starter="starterTests(draft)"
+                            :saving="saving"
+                            @save="save()"
+                            @deploy-anyway="save(true)"
                         />
                     </div>
                     <div v-show="panel === 'hooks'" class="h-full overflow-y-auto">

@@ -67,13 +67,27 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 ```
 
 ```text
-create_function { slug: "comments-guard", source: "<the Go code>", hooks: [{ table: "comments", event: "before_insert" }] }
-invoke_function { slug: "comments-guard", event: "before_insert", table: "comments", new: { post_id: "…" } }
+create_function { slug: "comments-guard", source: "<the Go code>", tests: "<the tests>", hooks: [{ table: "comments", event: "before_insert" }] }
 ```
 
-Always read the SDK reference before writing a function, and test hooks with `invoke_function` (its writes are rolled back).
+New source needs passing tests. Each runs on an empty copy of the project's database, before anything is deployed:
 
-For timed work, give a function with `func Job(ctx *tidepool.Context, job *tidepool.Job) error` some `schedules` (cron in UTC, e.g. `["*/15 * * * *"]`); each firing queues a job. Test a Job with `invoke_function { slug, job: <payload> }` and check `list_jobs` for failures.
+```go
+package main
+
+import "tidepool"
+
+func TestOnlyPublicPosts(t *tidepool.T) {
+	t.Seed("posts", map[string]any{"public": true}, map[string]any{"public": false})
+	reader := t.As(tidepool.User{ID: "u1"})
+	t.Equal(reader.Insert("comments", map[string]any{"post_id": 1}).Status, 201)
+	t.Equal(reader.Insert("comments", map[string]any{"post_id": 2}).Status, 422)
+}
+```
+
+Always read the SDK reference before writing a function (its Testing section lists what `t` can do). Call `run_tests` after a schema change, and `invoke_function` to try a function on real data (a hook's writes are rolled back).
+
+For timed work, give a function with `func Job(ctx *tidepool.Context, job *tidepool.Job) error` some `schedules` (cron in UTC, e.g. `["*/15 * * * *"]`); each firing queues a job. Test it with `t.Job(payload)` and check `list_jobs` for failures.
 
 - Hooks and the write lifecycle: [{{BASE}}/docs/hooks.md]({{BASE}}/docs/hooks.md)
 - Function SDK (Context, DB, Write, Reject, Fetch, imports): [{{BASE}}/docs/functions-sdk.md]({{BASE}}/docs/functions-sdk.md)

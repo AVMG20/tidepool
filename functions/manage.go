@@ -22,7 +22,8 @@ var (
 	hookPattern   = regexp.MustCompile(`(?m)^func\s+Hook\s*\(`)
 	secretPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
-	// ErrConflict is returned when a slug is already taken.
+	// ErrConflict is returned when a slug is already taken, or a function
+	// changed while it was being updated.
 	ErrConflict = errors.New("conflict")
 )
 
@@ -41,6 +42,10 @@ type Input struct {
 	// Template starts a new function from one of Templates (its source and
 	// triggers) when no source is given.
 	Template *string `json:"template"`
+	// Tests is Go source with func TestXxx(t *tidepool.T); "" removes them.
+	// A function whose tests fail isn't saved, unless SkipTests is set.
+	Tests     *string `json:"tests"`
+	SkipTests bool    `json:"skip_tests"`
 }
 
 // Find returns the function slug of a project.
@@ -91,11 +96,17 @@ func (rt *Runtime) Create(ctx context.Context, project *models.Project, in Input
 		return fn, err
 	}
 	if taken {
-		return fn, fmt.Errorf("%w: a function named %q already exists", ErrConflict, fn.Slug)
+		return fn, slugTaken(fn.Slug)
 	}
 
 	fn.BuildError = buildErrorOf(fn)
+	if err := rt.checkTests(ctx, project, fn, in.SkipTests); err != nil {
+		return fn, err
+	}
 	if err := model.Create(ctx, &fn); err != nil {
+		if db.IsUniqueViolation(err) {
+			return fn, slugTaken(fn.Slug)
+		}
 		return fn, err
 	}
 	rt.Forget(project.Ref)
@@ -104,29 +115,82 @@ func (rt *Runtime) Create(ctx context.Context, project *models.Project, in Input
 
 // Update changes a function, bumping its version when the code changes.
 func (rt *Runtime) Update(ctx context.Context, project *models.Project, fn models.Function, in Input) (models.Function, error) {
-	oldSlug, oldSource := fn.Slug, fn.Source
+	old := fn
 	if err := apply(&fn, in); err != nil {
 		return fn, err
 	}
-	if fn.Slug != oldSlug {
+	if fn.Slug != old.Slug {
 		taken, err := model.Query[models.Function]().WhereEq("project_id", project.ID).WhereEq("slug", fn.Slug).Exists(ctx)
 		if err != nil {
 			return fn, err
 		}
 		if taken {
-			return fn, fmt.Errorf("%w: a function named %q already exists", ErrConflict, fn.Slug)
+			return fn, slugTaken(fn.Slug)
 		}
 	}
-	if fn.Source != oldSource {
+	if fn.Source != old.Source {
 		fn.Version++
 	}
 
 	fn.BuildError = buildErrorOf(fn)
+	unchanged := fn.Source == old.Source && fn.Tests == old.Tests && slices.Equal(fn.Hooks.V, old.Hooks.V)
+	if err := rt.checkTests(ctx, project, fn, in.SkipTests || unchanged); err != nil {
+		return fn, err
+	}
+	// Tests can take a while, and saving writes every column.
+	now, err := model.Query[models.Function]().WhereEq("id", fn.ID).First(ctx)
+	if err != nil {
+		return fn, err
+	}
+	if !now.UpdatedAt.Equal(old.UpdatedAt) || now.Version != old.Version || now.Tests != old.Tests {
+		return fn, fmt.Errorf("%w: %s was changed by someone else in the meantime; load it again and redo the change", ErrConflict, old.Slug)
+	}
 	if err := model.Save(ctx, &fn); err != nil {
+		if db.IsUniqueViolation(err) {
+			return fn, slugTaken(fn.Slug)
+		}
 		return fn, err
 	}
 	rt.Forget(project.Ref)
 	return fn, nil
+}
+
+func slugTaken(slug string) error {
+	return fmt.Errorf("%w: a function named %q already exists", ErrConflict, slug)
+}
+
+// checkTests runs fn's tests, if it has any, before it is saved.
+func (rt *Runtime) checkTests(ctx context.Context, project *models.Project, fn models.Function, skip bool) error {
+	if skip {
+		return nil
+	}
+	reports, err := rt.RunTests(ctx, project, []models.Function{fn}, "")
+	if err != nil {
+		return err
+	}
+	for _, report := range reports {
+		if !report.OK {
+			return &TestsFailedError{Report: report}
+		}
+	}
+	return nil
+}
+
+// TestDraft runs the tests of fn with the changes in applied, without
+// saving anything.
+func (rt *Runtime) TestDraft(ctx context.Context, project *models.Project, fn models.Function, in Input) (TestReport, error) {
+	if err := apply(&fn, in); err != nil {
+		return TestReport{}, err
+	}
+	if fn.Tests == "" {
+		return TestReport{}, fmt.Errorf("%w: function %s has no tests", tursodb.ErrInvalid, fn.Slug)
+	}
+	fn.BuildError = buildErrorOf(fn)
+	reports, err := rt.RunTests(ctx, project, []models.Function{fn}, "")
+	if err != nil {
+		return TestReport{}, err
+	}
+	return reports[0], nil
 }
 
 // Delete removes a function, its logs and its jobs.
@@ -198,6 +262,15 @@ func apply(fn *models.Function, in Input) error {
 			return fmt.Errorf("%w: source is limited to 256 KiB", tursodb.ErrInvalid)
 		}
 		fn.Source = *in.Source
+	}
+	if in.Tests != nil {
+		if len(*in.Tests) > 256<<10 {
+			return fmt.Errorf("%w: tests are limited to 256 KiB", tursodb.ErrInvalid)
+		}
+		fn.Tests = *in.Tests
+		if strings.TrimSpace(fn.Tests) == "" {
+			fn.Tests = ""
+		}
 	}
 	if in.HTTP != nil {
 		fn.HTTP = *in.HTTP

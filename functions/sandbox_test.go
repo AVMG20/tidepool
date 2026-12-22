@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"app/functions/tidepool"
+	"app/tursodb"
 )
 
 func handler(body string, imports ...string) string {
@@ -32,7 +33,7 @@ func run(t *testing.T, source string, timeout time.Duration) (any, error, time.D
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	value, err, _ := p.call(ctx, entryHandle, tidepool.NewContext(tidepool.Options{Ctx: ctx}), &tidepool.Request{}, nil, nil)
+	value, err, _ := p.call(ctx, entryHandle, slot{ctx: tidepool.NewContext(tidepool.Options{Ctx: ctx}), req: &tidepool.Request{}})
 	return value, err, time.Since(start)
 }
 
@@ -215,4 +216,50 @@ func TestFunctionsCannotChangeTheServersPackageVariables(t *testing.T) {
 	if err != nil || value != "<nil> true true 1970-01-01T00:00:00Z\n" {
 		t.Fatalf("the copies should work like the originals, got %v, %v", value, err)
 	}
+}
+
+// Both would overflow the Go stack, which ends the server.
+func TestEndlessRecursionAndSelfHoldingValuesPanic(t *testing.T) {
+	rec := "\nfunc rec(n int) int { return 1 + rec(n+1) }"
+	for name, tc := range map[string]struct{ source, want string }{
+		"recursion": {handler("return rec(1), nil") + rec, "stack overflow"},
+		"closure":   {handler("var f func(n int) int; f = func(n int) int { return f(n) + 1 }; return f(1), nil"), "stack overflow"},
+		"print":     {handler("m := map[string]any{}; m[\"m\"] = m; return fmt.Sprint(m), nil", "fmt"), "holds itself"},
+		"println":   {handler("m := []any{nil}; m[0] = m; fmt.Println(m); return nil, nil", "fmt"), "holds itself"},
+		"log":       {handler("m := []any{nil}; m[0] = m; ctx.Log(m); return nil, nil"), "holds itself"},
+		"panic":     {handler("m := []any{nil}; m[0] = m; panic(m)"), "too large to print"},
+		"xml":       {handler("m := []any{nil}; m[0] = m; return xml.Marshal(m)", "encoding/xml"), "holds itself"},
+	} {
+		if _, err, _ := run(t, tc.source, HTTPTimeout); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want %q, got %v", name, tc.want, err)
+		}
+	}
+
+	deep := "\nfunc sum(n int) int { if n == 0 { return 0 }; return n + sum(n-1) }"
+	if v, err, _ := run(t, handler("return fmt.Sprintf(\"%d %v\", sum(5000), []any{map[string]any{\"a\": 1}}), nil", "fmt")+deep, HTTPTimeout); v != "12502500 [map[a:1]]" {
+		t.Errorf("got %v (%v)", v, err)
+	}
+}
+
+func TestAProjectRunsItsTestsOneRunAtATime(t *testing.T) {
+	rt := NewRuntime(tursodb.NewManager(t.TempDir()), nil)
+	done, err := rt.testSlot(t.Context(), "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := rt.testSlot(ctx, "one"); err == nil {
+		t.Error("a second run of the project should wait")
+	}
+	other, err := rt.testSlot(t.Context(), "two")
+	if err != nil {
+		t.Fatalf("another project should have its turn: %v", err)
+	}
+	other()
+	done()
+	if done, err = rt.testSlot(t.Context(), "one"); err != nil {
+		t.Fatal(err)
+	}
+	done()
 }

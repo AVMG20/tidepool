@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -14,6 +15,7 @@ import (
 	randv2 "math/rand/v2"
 	"path"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"slices"
@@ -22,6 +24,8 @@ import (
 	"time"
 
 	"github.com/traefik/yaegi/interp"
+
+	"app/functions/tidepool"
 )
 
 // MaxAlloc is the largest single allocation a function may make: a make,
@@ -41,7 +45,22 @@ const guardPackage = "tidepoolguard"
 var guardSymbols = interp.Exports{guardPackage + "/" + guardPackage: {
 	"Make": reflect.ValueOf(guardMake),
 	"Grow": reflect.ValueOf(guardGrow),
+	"Call": reflect.ValueOf(guardCall),
 }}
+
+// maxFrames is how deep a function's calls may nest, in Go stack frames: a
+// call in a function takes 2 of them, or up to 12 through a func value. Go
+// stops the whole server when a stack passes 1 GB, which no recover catches.
+const maxFrames = 30_000
+
+// guardCall runs at the start of every func. Walking the stack is slow, so
+// it does that for one call in about a thousand.
+func guardCall() {
+	var pc [1]uintptr
+	if rand.Uint32()%1024 == 0 && runtime.Callers(maxFrames, pc[:]) > 0 {
+		panic("stack overflow: the function calls itself too deeply")
+	}
+}
 
 // guardGrow returns n after checking that x.Grow(n), such as
 // strings.Builder's and bytes.Buffer's, stays under MaxAlloc.
@@ -108,9 +127,38 @@ func checkReplace(what string, found, size, n int) {
 }
 
 // guardedStdlib replaces the standard library functions that turn a small
-// input into a huge allocation.
+// input into a huge allocation, or that never end on a value holding itself.
 func guardedStdlib() interp.Exports {
 	return interp.Exports{
+		// Not "fmt/fmt", which makes yaegi load its standard library again.
+		"fmt/print": {
+			"Append":   checkedPrint(fmt.Append),
+			"Appendf":  checkedPrint(fmt.Appendf),
+			"Appendln": checkedPrint(fmt.Appendln),
+			"Errorf":   checkedPrint(fmt.Errorf),
+			"Fprint":   checkedPrint(fmt.Fprint),
+			"Fprintf":  checkedPrint(fmt.Fprintf),
+			"Fprintln": checkedPrint(fmt.Fprintln),
+			"Print":    checkedPrint(func(a ...any) (int, error) { return fmt.Fprint(io.Discard, a...) }),
+			"Printf":   checkedPrint(func(f string, a ...any) (int, error) { return fmt.Fprintf(io.Discard, f, a...) }),
+			"Println":  checkedPrint(func(a ...any) (int, error) { return fmt.Fprintln(io.Discard, a...) }),
+			"Sprint":   checkedPrint(fmt.Sprint),
+			"Sprintf":  checkedPrint(fmt.Sprintf),
+			"Sprintln": checkedPrint(fmt.Sprintln),
+		},
+		"encoding/xml/xml": {
+			"Marshal": reflect.ValueOf(func(v any) ([]byte, error) {
+				tidepool.CheckMarshal(v)
+				return xml.Marshal(v)
+			}),
+			"MarshalIndent": reflect.ValueOf(func(v any, prefix, indent string) ([]byte, error) {
+				tidepool.CheckMarshal(v)
+				return xml.MarshalIndent(v, prefix, indent)
+			}),
+			"NewEncoder": reflect.ValueOf(func(io.Writer) *xml.Encoder {
+				panic("xml.NewEncoder is not allowed in functions: use xml.Marshal")
+			}),
+		},
 		"strings/strings": {
 			"Join": reflect.ValueOf(func(elems []string, sep string) string {
 				size := 0
@@ -168,6 +216,16 @@ func guardedStdlib() interp.Exports {
 			}),
 		},
 	}
+}
+
+// checkedPrint returns print, a func ending in args ...any, with those args
+// checked first.
+func checkedPrint(print any) reflect.Value {
+	v := reflect.ValueOf(print)
+	return reflect.MakeFunc(v.Type(), func(args []reflect.Value) []reflect.Value {
+		tidepool.CheckPrint(args[len(args)-1].Interface().([]any)...)
+		return v.CallSlice(args)
+	})
 }
 
 // ownVars gives a program its own copies of the package variables of its
@@ -311,8 +369,8 @@ func (c *clock) symbols() interp.Exports {
 
 // guardSource rewrites every make(T, n...) in file into
 // make(T, tidepoolguard.Make((T)(nil), n)...) and every x.Grow(n) into
-// x.Grow(tidepoolguard.Grow(n)), and returns the edits, plus an error for
-// array types longer than MaxAlloc elements and for a Grow method used any
+// x.Grow(tidepoolguard.Grow(n)), starts every func with a check of the
+// call depth, and returns the edits, plus an error for array types longer than MaxAlloc elements and for a Grow method used any
 // other way (as a value, which would skip the check).
 func guardSource(fset *token.FileSet, file *ast.File, source string) ([]edit, error) {
 	var edits []edit
@@ -320,9 +378,22 @@ func guardSource(fset *token.FileSet, file *ast.File, source string) ([]edit, er
 	text := func(n ast.Node) string {
 		return source[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset]
 	}
+	guardBody := func(body *ast.BlockStmt) {
+		if body != nil {
+			edits = append(edits, edit{at: fset.Position(body.Lbrace).Offset + 1, text: " " + guardPackage + ".Call();"})
+		}
+	}
 	guarded := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
+		case *ast.Ident:
+			if n.Name == guardPackage {
+				bad = fmt.Errorf("%s: %s is a reserved name", fset.Position(n.Pos()), guardPackage)
+			}
+		case *ast.FuncDecl:
+			guardBody(n.Body)
+		case *ast.FuncLit:
+			guardBody(n.Body)
 		case *ast.ArrayType:
 			if n.Len == nil {
 				break

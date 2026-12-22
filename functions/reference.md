@@ -206,6 +206,7 @@ return tidepool.Reject(403, "only the author can edit a post")
 
 - **Time.** HTTP functions get 10s, hooks 2s, job attempts 30s (also for loading the function and its package-level variables). At the deadline the function stops wherever it is: loops, `time.Sleep`, channel waits and `ctx.DB`/`ctx.Fetch` calls all end, and the caller gets a 504 (a hook rejects its write).
 - **Memory per allocation.** One `make`, `strings.Repeat`, `bytes.Repeat`, `strings.Replace`/`ReplaceAll` (and the `bytes` versions), `Grow` (of a `strings.Builder` or `bytes.Buffer`) or array may take at most 64 MiB; call `Grow` directly, as `b.Grow(n)`. A bigger one panics with a message such as `make of 1099511627776 elements (1 bytes each) is over the 64 MiB limit per allocation`, which ends the call as an error (500), not the server. Arrays longer than that are a build error.
+- **Call depth.** A func that calls itself without end, or thousands of levels deep, panics with `stack overflow`. Printing (`fmt`, `ctx.Log`) or `xml.Marshal`ing a value that holds itself panics too; `xml.NewEncoder` always does, so use `xml.Marshal`.
 - **Memory overall.** When the server's heap passes 80% of its memory limit (GOMEMLIMIT), every running function is stopped with a 503 (`out_of_memory`). Slices and maps that grow in a loop count too, so page through data with `ctx.DB.Select` and `Limit` instead of loading everything.
 - A panic, including one from these limits, becomes the function's error; it never takes the server down.
 
@@ -377,10 +378,68 @@ func Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) {
 
 ## Testing
 
-`POST /api/v1/projects/{ref}/functions/{slug}/invoke` (MCP: `invoke_function`) runs a function without publishing anything:
+A function can have tests: a second Go file (`tests`, next to `source`) with `func TestName(t *tidepool.T)` funcs. They run before a save that changes the code, tests or hooks. When one fails nothing is deployed and the live version stays, unless the save has `skip_tests: true`. Over MCP, new source needs tests; elsewhere they are optional.
+
+```go
+package main
+
+import "tidepool"
+
+// Tests for the webshop hook above, on orders.
+func TestOrderTakesStock(t *tidepool.T) {
+	t.Seed("products", map[string]any{"name": "Mug", "price": 12.5, "stock": 3})
+	user := t.As(tidepool.User{ID: "u1", Email: "ada@example.com"})
+
+	res := user.Insert("orders", map[string]any{"product_id": 1, "quantity": 2})
+	t.Equal(res.Status, 201)
+	t.Equal(res.Rows[0]["total"], 25)
+	t.Equal(t.Rows("products", nil)[0]["stock"], 1)
+}
+
+func TestOrderIsRejected(t *tidepool.T) {
+	t.Seed("products", map[string]any{"name": "Mug", "price": 12.5, "stock": 3})
+	for name, quantity := range map[string]int{"none": 0, "more than in stock": 4} {
+		t.Run(name, func(t *tidepool.T) {
+			res := t.Insert("orders", map[string]any{"product_id": 1, "quantity": quantity})
+			t.Equal(res.Status, 422)
+		})
+	}
+	t.Equal(len(t.Rows("orders", nil)), 0)
+}
+```
+
+Every test gets its own empty copy of the project's database: the same tables, rules, indexes and triggers, no rows. Seed what a test needs; ids start at 1. `t.Run` cases share their test's database. All of the project's functions are there, so other hooks on the tables run too. Tests can call the unexported funcs of the function's source, but run in an instance of their own: setting one of its package variables doesn't change what `t.Get` or a hook sees.
+
+| Call | |
+| --- | --- |
+| `t.Get(path)`, `t.Post(path, body)`, `t.Call(method, path, body, headers)` | call `Handle`; `path` starts after the slug and may have a query string. Returns a `*tidepool.TestResult` |
+| `t.Insert(table, rows...)`, `t.Update(table, where, values)`, `t.Delete(table, where)`, `t.Select(table, query)` | use a table like an app does over REST: rules, hooks and read scopes apply. Returns a `*tidepool.TestResult` |
+| `t.Upload(bucket, name, contentType, size)` | run the storage hooks of an upload. No file is stored, and the bucket's size, type and access rules aren't checked |
+| `t.As(tidepool.User{ID: "u1"})` | a client with all calls above, acting as that end user; `tidepool.User{}` is the anon key, with `data:write` (the default anon key can only read). `t` itself is the service role |
+| `t.Job(payload)`, `t.Schedule("@daily")` | run `Job` once; returns its error |
+| `t.Seed(table, rows...)`, `t.Rows(table, where)` | insert rows (hooks run) and read them back, as `[]map[string]any`; an error ends the test. `where` is a `tidepool.Where`, or `nil` for every row |
+| `t.DB` | the database, as `ctx.DB` |
+| `t.Jobs()` | the jobs queued with `ctx.Queue`, as `[]*tidepool.Job`. They are recorded, not run |
+| `t.FakeFetch(url, res)` | answer `ctx.Fetch` calls to URLs that start with `url`, e.g. with `tidepool.JSON(200, map[string]any{"id": "x"})`. Without a fake they fail |
+| `t.Fetched()` | the `ctx.Fetch` calls made: `Method`, `URL`, `Headers`, `Body`, `JSON(&v)`, `Text()` |
+| `t.Setenv(name, value)` | set a secret; the project's real ones are never visible to tests |
+| `t.Equal(got, want)` | fail unless both are the same JSON, so `1`, `int64(1)` and `1.0` are equal |
+| `t.Error(...)`, `t.Errorf`, `t.Fatal(...)`, `t.Fatalf` | fail; `Fatal` also ends the test |
+| `t.Log(...)`, `t.Logf` | add a line to the output, which also has the `ctx.Log` lines and errors of the functions that ran |
+| `t.Run(name, func(t *tidepool.T) {...})` | a case with its own result |
+
+A `TestResult` has `Status` (as REST answers: 201 for an insert, 422 for a rejected write), `Error` (the message), `Rows` (of a table call), `Body` (the decoded JSON or text of `Handle`), `Headers`, `JSON(&v)` and `Text()`.
+
+`on_*` hooks have run by the time a call returns. A test may take 10 seconds and its database 64 MiB; a run may take 45 seconds, and a project has one run at a time.
+
+`POST /api/v1/projects/{ref}/tests` (MCP: `run_tests`) runs the tests of every function; `POST .../functions/{slug}/tests` runs one function's, with `{}` or with unsaved changes such as `{"source": "...", "tests": "..."}`. Reports look like `{function, ok, passed, failed, error, tests: [{name, ok, failures: [{line, message}], logs, duration_ms}]}`; `error` is set when the code does not build. A save with failing tests answers 422 `tests_failed` with the report in `error.report`.
+
+## Trying a function
+
+`POST /api/v1/projects/{ref}/functions/{slug}/invoke` (MCP: `invoke_function`) runs a saved function once on the project's own data:
 
 - HTTP: `{"method": "POST", "path": "/", "query": {}, "headers": {}, "body": {...}}` returns `{status, headers, body, logs, error, duration_ms}`.
-- Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` (any phase) returns `{accepted, status, error, new, logs, duration_ms}`. Everything the hook writes is rolled back. A `before_select` test also returns `scope`, the conditions it set (`[[{column, op, value}, ...], ...]`: every group must hold, any condition within one); pass `"user": {"role": "authenticated", "id": "..."}` to run it as a client.
+- Hook: `{"event": "before_insert", "table": "comments", "new": {...}, "old": {...}}` (any phase) returns `{accepted, status, error, new, logs, duration_ms}`. Everything the hook writes is rolled back. A `before_select` run also returns `scope`, the conditions it set (`[[{column, op, value}, ...], ...]`: every group must hold, any condition within one); pass `"user": {"role": "authenticated", "id": "..."}` to run it as a client.
 
 - Job: `{"job": {...}}` runs `Job` once with that payload, or `{"schedule": "@daily"}` as if that schedule fired; it returns `{ok, error, logs, duration_ms}`. Nothing is queued or retried, and its writes are kept.
 

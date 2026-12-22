@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -51,7 +52,21 @@ func functionParams(slugDescription string) object {
 		"enabled":     boolean("Run the function (default true)."),
 		"hooks":       hooksParam,
 		"schedules":   schedulesParam,
+		"tests":       str("Go tests for the function: package main, import \"tidepool\", with one or more func TestName(t *tidepool.T) (see Testing in get_sdk_reference). Each runs on an empty copy of the project's database. Required with source, unless the function already has tests that still fit. \"\" removes them."),
+		"skip_tests":  boolean("Deploy without tests, or although they fail. Only for code that tests can't cover, or an urgent fix (default false)."),
 	}
+}
+
+// tested refuses new code without tests: agents are asked to prove that
+// what they deploy works.
+func tested(in functions.Input, saved string) error {
+	if in.Tests != nil {
+		saved = *in.Tests
+	}
+	if in.Source == nil || in.SkipTests || strings.TrimSpace(saved) != "" {
+		return nil
+	}
+	return errors.New("nothing was deployed: pass tests along with source, with one or more func TestName(t *tidepool.T) (see Testing in get_sdk_reference). Pass skip_tests: true only for code that tests can't cover")
 }
 
 func templateParam() object {
@@ -83,7 +98,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "get_function",
-		description: "Get a function with its source.",
+		description: "Get a function with its source and tests.",
 		params:      object{"slug": str("The function's slug.")},
 		required:    []string{"slug"},
 		scope:       models.ScopeFunctions,
@@ -93,13 +108,13 @@ var functionTools = []tool{
 				return nil, err
 			}
 			out := summary(c, fn)
-			out["source"] = fn.Source
+			out["source"], out["tests"] = fn.Source, fn.Tests
 			return out, nil
 		},
 	},
 	{
 		name:        "create_function",
-		description: "Create a Go function: an HTTP endpoint (Handle), hooks (Hook) on table writes and/or a background worker (Job) for queued jobs and cron schedules. It deploys when saved. Pass source (read get_sdk_reference first) or a template. If the code does not build, the function is saved with its build error and this tool reports it so you can fix it with update_function.",
+		description: "Create a Go function: an HTTP endpoint (Handle), hooks (Hook) on table writes and/or a background worker (Job) for queued jobs and cron schedules. It deploys when saved. Pass source with tests (read get_sdk_reference first) or a template. The tests run first: when the code does not build or a test fails, nothing is deployed and you get the failures.",
 		params: func() object {
 			p := functionParams("Unique name: lowercase letters, digits, - and _.")
 			p["template"] = templateParam()
@@ -112,6 +127,9 @@ var functionTools = []tool{
 			if err := c.decode(&in); err != nil {
 				return nil, err
 			}
+			if err := tested(in, ""); err != nil {
+				return nil, err
+			}
 			fn, err := services.From(c.ctx).Functions.Create(c.ctx, c.project, in)
 			if err != nil {
 				return nil, err
@@ -121,7 +139,7 @@ var functionTools = []tool{
 	},
 	{
 		name:        "update_function",
-		description: "Change a function's source, description, hooks, schedules, http, public or enabled flags (only the arguments you pass change). Saving deploys it.",
+		description: "Change a function's source, tests, description, hooks, schedules, http, public or enabled flags (only the arguments you pass change). Saving deploys it. New source needs tests, its own or the ones the function already has; they run first, and when the code does not build or a test fails the live version stays and you get the failures.",
 		params: func() object {
 			p := functionParams("The function to change.")
 			p["new_slug"] = str("Rename the function.")
@@ -136,6 +154,9 @@ var functionTools = []tool{
 			}
 			var in functions.Input
 			if err := c.decode(&in); err != nil {
+				return nil, err
+			}
+			if err := tested(in, fn.Tests); err != nil {
 				return nil, err
 			}
 			in.Slug = nil
@@ -164,6 +185,29 @@ var functionTools = []tool{
 				return nil, err
 			}
 			return object{"deleted": fn.Slug}, nil
+		},
+	},
+	{
+		name:        "run_tests",
+		description: "Run the tests of all the project's functions (default), of one function, or a single test. Every test gets an empty copy of the project's database, so nothing touches real data. Returns a report per function with tests: {function, ok, passed, failed, error, tests: [{name, ok, failures: [{line, message}], logs}]}. Run them after changing tables, or a function that others use.",
+		params:      object{"slug": str("Only this function's tests."), "name": str("Only the test with this name, e.g. TestRejectsEmptyOrders.")},
+		scope:       models.ScopeFunctions,
+		run: func(c *call) (any, error) {
+			fns, err := functions.List(c.ctx, c.project)
+			if err != nil {
+				return nil, err
+			}
+			if c.optStr("slug") != "" {
+				fn, err := c.function()
+				if err != nil {
+					return nil, err
+				}
+				if fn.Tests == "" {
+					return nil, fmt.Errorf("function %s has no tests: add them with update_function", fn.Slug)
+				}
+				fns = []models.Function{fn}
+			}
+			return services.From(c.ctx).Functions.RunTests(c.ctx, c.project, fns, c.optStr("name"))
 		},
 	},
 	{

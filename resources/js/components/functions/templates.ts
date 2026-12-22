@@ -1,3 +1,5 @@
+import type { FunctionHook } from '@/types';
+
 /** HTTP function templates. Table hook templates live in components/hooks/templates.ts. */
 export interface FunctionTemplate {
     key: string;
@@ -93,4 +95,35 @@ export function errorPosition(message: string | null | undefined): { line: numbe
     const m = /(?:^|[\s:(])(\d+):(\d+)(?=[:\s)])/.exec(message);
     if (!m) return null;
     return { line: Number(m[1]), column: Number(m[2]) };
+}
+
+/** A first test for a function: a request, an upload or write its hook sees, or a job. */
+export function starterTests(fn: { http: boolean; source: string; hooks: FunctionHook[] }): string {
+    const table = fn.hooks.find((h) => h.table !== '*' && !h.table.startsWith('storage.'))?.table;
+    const upload = fn.hooks.some((h) => h.table.startsWith('storage.'));
+    const body = fn.http
+        ? `func TestAnswers(t *tidepool.T) {
+	res := t.Get("/")
+	t.Equal(res.Status, 200)
+}`
+        : !table && upload
+          ? `func TestUploads(t *tidepool.T) {
+	res := t.Upload("files", "photo.png", "image/png", 1024)
+	t.Equal(res.Status, 200)
+}`
+          : !table && /^func Job\(/m.test(fn.source)
+            ? `func TestJob(t *tidepool.T) {
+	t.Equal(t.Job(nil), nil)
+}`
+            : `func TestInserts(t *tidepool.T) {
+	res := t.Insert(${JSON.stringify(table ?? 'posts')}, map[string]any{})
+	t.Equal(res.Status, 201)
+}`;
+    return `package main
+
+import "tidepool"
+
+// Every test gets an empty copy of the project's database.
+${body}
+`;
 }

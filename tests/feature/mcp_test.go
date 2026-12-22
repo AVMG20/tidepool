@@ -175,14 +175,14 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	return nil
 }
 `
-	fn := m.ok("create_function", map[string]any{"slug": "todo-rules", "http": false, "hooks": []map[string]string{{"table": "todos", "event": "before_insert"}}, "source": rules}).(map[string]any)
+	fn := m.ok("create_function", map[string]any{"slug": "todo-rules", "skip_tests": true, "http": false, "hooks": []map[string]string{{"table": "todos", "event": "before_insert"}}, "source": rules}).(map[string]any)
 	if fn["build_error"] != nil || fn["version"] != float64(1) {
 		t.Fatalf("unexpected function %v", fn)
 	}
-	if text, failed := m.call("update_function", map[string]any{"slug": "todo-rules", "source": "package main\nfunc Hook( {"}); !failed || !strings.Contains(text, "does not build") {
+	if text, failed := m.call("update_function", map[string]any{"slug": "todo-rules", "skip_tests": true, "source": "package main\nfunc Hook( {"}); !failed || !strings.Contains(text, "does not build") {
 		t.Fatalf("a broken update should report its build error, got %s", text)
 	}
-	fixed := m.ok("update_function", map[string]any{"slug": "todo-rules", "source": rules}).(map[string]any)
+	fixed := m.ok("update_function", map[string]any{"slug": "todo-rules", "skip_tests": true, "source": rules}).(map[string]any)
 	if fixed["version"] != float64(3) || m.ok("get_function", map[string]any{"slug": "todo-rules"}).(map[string]any)["source"] != rules {
 		t.Fatalf("unexpected fixed function %v", fixed)
 	}
@@ -366,7 +366,7 @@ func Hook(ctx *tidepool.Context, w *tidepool.Write) error {
 	return nil
 }
 `
-	fn := m.ok("create_function", map[string]any{"slug": "orders", "source": source, "hooks": []map[string]string{
+	fn := m.ok("create_function", map[string]any{"slug": "orders", "skip_tests": true, "source": source, "hooks": []map[string]string{
 		{"table": "orders", "event": "before_insert"}, {"table": "orders", "event": "after_insert"}, {"table": "order_lines", "event": "before_insert"},
 	}}).(map[string]any)
 	if fn["http"] != false || fn["build_error"] != nil || !strings.Contains(fmt.Sprint(fn["warnings"]), "no table order_lines") {
@@ -421,17 +421,17 @@ func TestMCPManagesJobsAndSchedules(t *testing.T) {
 	f := newProject(t, client)
 	m := &mcpClient{t: t, client: client, path: "/mcp/" + f.project.Ref, token: f.service}
 
-	fn := m.ok("create_function", map[string]any{"slug": "mailer", "http": false, "source": mailerJob, "schedules": []string{"0 9 * * *"}}).(map[string]any)
+	fn := m.ok("create_function", map[string]any{"slug": "mailer", "skip_tests": true, "http": false, "source": mailerJob, "schedules": []string{"0 9 * * *"}}).(map[string]any)
 	if fn["schedules"].([]any)[0] != "0 9 * * *" || !strings.Contains(fn["next_run"].(string), "T09:00:00") {
 		t.Fatalf("the summary should hold the schedules and next run, got %v", fn)
 	}
 	if text, failed := m.call("update_function", map[string]any{"slug": "mailer", "schedules": []string{"every day"}}); !failed || !strings.Contains(text, "every day") {
 		t.Fatalf("a bad schedule should be refused, got %s", text)
 	}
-	if text, failed := m.call("update_function", map[string]any{"slug": "mailer", "source": "package main\n\nimport \"tidepool\"\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) { return nil, nil }\n"}); !failed || !strings.Contains(text, "Job") {
+	if text, failed := m.call("update_function", map[string]any{"slug": "mailer", "skip_tests": true, "source": "package main\n\nimport \"tidepool\"\n\nfunc Handle(ctx *tidepool.Context, req *tidepool.Request) (any, error) { return nil, nil }\n"}); !failed || !strings.Contains(text, "Job") {
 		t.Fatalf("schedules without func Job should not build, got %s", text)
 	}
-	m.ok("update_function", map[string]any{"slug": "mailer", "source": mailerJob})
+	m.ok("update_function", map[string]any{"slug": "mailer", "skip_tests": true, "source": mailerJob})
 
 	if schedules := m.ok("list_schedules", nil).([]any); len(schedules) != 1 || schedules[0].(map[string]any)["function"] != "mailer" {
 		t.Fatalf("unexpected schedules %v", schedules)

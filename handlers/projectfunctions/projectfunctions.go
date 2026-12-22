@@ -82,5 +82,10 @@ func fail(err error) *web.Response {
 	if errors.Is(err, functions.ErrConflict) {
 		return access.Deny(http.StatusConflict, err.Error())
 	}
+	var failed *functions.TestsFailedError
+	if errors.As(err, &failed) {
+		body := map[string]any{"code": "tests_failed", "message": failed.Error(), "report": failed.Report}
+		return web.JSON(map[string]any{"error": body}).WithStatus(http.StatusUnprocessableEntity)
+	}
 	return apierr.Response(err)
 }

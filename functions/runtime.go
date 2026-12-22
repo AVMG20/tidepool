@@ -60,6 +60,13 @@ type Runtime struct {
 
 	watchdog *watchdog
 
+	// testing limits the test runs at once, and testingIn those of a project.
+	// testbed is set in the runtime of
+	// a single test, and takes what would go to the platform's database.
+	testing   chan struct{}
+	testingIn map[string]chan struct{}
+	testbed   *testbed
+
 	mu       sync.Mutex
 	pools    map[string]*pool
 	projects map[string]*projectState
@@ -89,12 +96,14 @@ type projectState struct {
 // behind ctx.Fetch.
 func NewRuntime(turso *tursodb.Manager, fetch *http.Client) *Runtime {
 	return &Runtime{
-		turso:    turso,
-		fetch:    fetch,
-		changes:  turso.Bus.Queue(),
-		watchdog: newWatchdog(),
-		pools:    map[string]*pool{},
-		projects: map[string]*projectState{},
+		turso:     turso,
+		fetch:     fetch,
+		changes:   turso.Bus.Queue(),
+		watchdog:  newWatchdog(),
+		testing:   make(chan struct{}, maxTestRuns),
+		testingIn: map[string]chan struct{}{},
+		pools:     map[string]*pool{},
+		projects:  map[string]*projectState{},
 	}
 }
 
@@ -171,7 +180,7 @@ func (rt *Runtime) invoke(ctx context.Context, inv invocation) Result {
 		},
 	})
 
-	value, err, ok := prog.call(ctx, inv.entry, c, inv.req, inv.write, inv.job)
+	value, err, ok := prog.call(ctx, inv.entry, slot{ctx: c, req: inv.req, write: inv.write, job: inv.job})
 	rt.release(prog, ok)
 	switch {
 	case err != nil && errors.Is(context.Cause(ctx), errMemory):
@@ -257,7 +266,7 @@ func (rt *Runtime) state(ctx context.Context, ref string) (*projectState, error)
 	rt.mu.Lock()
 	s := rt.projects[ref]
 	rt.mu.Unlock()
-	if s != nil && time.Since(s.loaded) < cacheTTL {
+	if s != nil && (rt.testbed != nil || time.Since(s.loaded) < cacheTTL) {
 		return s, nil
 	}
 
@@ -314,6 +323,10 @@ func (s *projectState) hooked(table, event string) []models.Function {
 
 // record stores an invocation and its log lines in function_logs.
 func (rt *Runtime) record(ctx context.Context, fn models.Function, trigger string, res Result, status int) {
+	if rt.testbed != nil {
+		rt.testbed.record(fn, trigger, res)
+		return
+	}
 	logs := make([]models.FunctionLog, 0, len(res.Logs)+1)
 	for _, line := range res.Logs {
 		logs = append(logs, models.FunctionLog{ProjectID: fn.ProjectID, FunctionID: fn.ID, Trigger: trigger, Level: "log", Message: line})

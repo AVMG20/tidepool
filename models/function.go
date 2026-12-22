@@ -17,7 +17,8 @@ type FunctionHook struct {
 }
 
 // Function is Go source run by the functions runtime. With HTTP set it
-// answers at /functions/v1/{ref}/{slug}; its hooks run on row writes.
+// answers at /functions/v1/{ref}/{slug}; its hooks run on row writes. Tests
+// is optional Go source with its tests, "" when it has none.
 type Function struct {
 	model.Model
 
@@ -26,6 +27,7 @@ type Function struct {
 	Slug        string                  `json:"slug"`
 	Description string                  `json:"description"`
 	Source      string                  `json:"source"`
+	Tests       string                  `json:"tests"`
 	HTTP        bool                    `json:"http" db:"http"`
 	Public      bool                    `json:"public"`
 	Hooks       db.JSON[[]FunctionHook] `json:"hooks"`

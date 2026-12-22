@@ -1,18 +1,22 @@
 package routes
 
 import (
+	"time"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 
 	"app/access"
 	"app/activity"
+	"app/functions"
 	"app/handlers/apidocs"
 	"app/handlers/dashboard"
 	"app/handlers/functionendpoints"
 	"app/handlers/functioninvocations"
 	"app/handlers/functionjobs"
 	"app/handlers/functionlogs"
+	"app/handlers/functiontests"
 	"app/handlers/jobretries"
 	"app/handlers/logstats"
 	"app/handlers/projectfunctions"
@@ -20,6 +24,7 @@ import (
 	"app/handlers/projectlogs"
 	"app/handlers/projectschedules"
 	"app/handlers/projectsecrets"
+	"app/handlers/projecttests"
 	"app/handlers/projectwebhooks"
 	"app/handlers/realtimesockets"
 	"app/handlers/webhookdeliveries"
@@ -28,6 +33,9 @@ import (
 	"app/mcp"
 	"app/models"
 )
+
+// testTimeout is for routes that may run a project's tests.
+const testTimeout = functions.TestRunWait + functions.TestRunTimeout + 15*time.Second
 
 // Owned by the logic & agents workstream (see SPEC.md).
 
@@ -47,13 +55,15 @@ func logicAPI(route *routing.Router, cfg *config.Config) {
 
 	fns := project.Middleware(access.Scope(models.ScopeFunctions))
 	fns.Get("/functions", projectfunctions.Index)
-	fns.Post("/functions", projectfunctions.Store)
+	fns.Post("/functions", projectfunctions.Store).Timeout(testTimeout)
 	fns.Get("/functions/{slug}", projectfunctions.Show)
-	fns.Patch("/functions/{slug}", projectfunctions.Update)
+	fns.Patch("/functions/{slug}", projectfunctions.Update).Timeout(testTimeout)
 	fns.Delete("/functions/{slug}", projectfunctions.Destroy)
 	fns.Post("/functions/{slug}/invoke", functioninvocations.Store)
+	fns.Post("/functions/{slug}/tests", functiontests.Store).Timeout(testTimeout)
 	fns.Get("/functions/{slug}/logs", functionlogs.Index)
 	fns.Post("/functions/{slug}/jobs", functionjobs.Store)
+	fns.Post("/tests", projecttests.Store).Timeout(testTimeout)
 	fns.Get("/hooks", projecthooks.Index)
 	fns.Get("/schedules", projectschedules.Index)
 	fns.Get("/jobs", functionjobs.Index)
@@ -89,6 +99,6 @@ func logicBare(route *routing.Router, cfg *config.Config) {
 		Middleware(access.Client{}, access.Scope(models.ScopeRealtime)).
 		Timeout(0)
 
-	route.Any("/mcp", mcp.Serve).Middleware(access.Account{})
-	route.Any("/mcp/{ref}", mcp.Serve).Middleware(access.Project{})
+	route.Any("/mcp", mcp.Serve).Middleware(access.Account{}).Timeout(testTimeout)
+	route.Any("/mcp/{ref}", mcp.Serve).Middleware(access.Project{}).Timeout(testTimeout)
 }

@@ -311,6 +311,8 @@ export interface TidepoolFunction {
     slug: string;
     description: string;
     source: string;
+    /** Go source of the function's tests, "" without any. */
+    tests: string;
     http: boolean;
     public: boolean;
     hooks: FunctionHook[] | null;
@@ -320,6 +322,25 @@ export interface TidepoolFunction {
     build_error: string | null;
     created_at: string;
     updated_at: string;
+}
+
+/** The outcome of a function's tests; error is set when they don't build. */
+export interface TestReport {
+    function: string;
+    ok: boolean;
+    passed: number;
+    failed: number;
+    error?: string;
+    tests: TestCase[];
+    duration_ms: number;
+}
+
+export interface TestCase {
+    name: string;
+    ok: boolean;
+    failures: { line?: number; message: string }[];
+    logs: string[];
+    duration_ms: number;
 }
 
 export interface FunctionLog {

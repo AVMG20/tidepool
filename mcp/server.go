@@ -179,8 +179,9 @@ For plain validation, give columns Laravel-style rules instead of writing a hook
 Typical workflow:
 1. get_project and list_tables to see what exists; list_hooks to see which tables have which hooks.
 2. create_table / add_column to shape the schema (types: text, integer, real, numeric, boolean, json, datetime, date, uuid, blob, vector with dimensions; read_only columns can only be set by hooks). timestamps: true adds created_at and updated_at, kept up to date for you. references adds an enforced foreign key (on_delete cascade, set null or restrict).
-3. get_sdk_reference, then create_function with source (or a template) and hooks, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}].
-4. invoke_function to test it (an HTTP request, a fake write or a job payload), get_function_logs to debug, update_function to fix. get_project_logs {"level":"error"} shows what failed lately across the project (client API errors, functions, jobs, webhooks).
+3. get_sdk_reference, then create_function with source, tests and hooks, e.g. [{"table":"orders","event":"before_insert"},{"table":"orders","event":"after_insert"}].
+   The tests run first, each on an empty copy of the database; when one fails nothing is deployed and you get the failures. New source always needs tests: cover the rules, who may do what, and the failure paths.
+4. run_tests after a schema change or when functions work together; invoke_function to try one on real data (an HTTP request, a fake write or a job payload), get_function_logs to debug, update_function to fix. get_project_logs {"level":"error"} shows what failed lately across the project (client API errors, functions, jobs, webhooks).
 5. insert_rows / select_rows to check the behaviour end to end; execute_sql for anything else (raw SQL skips hooks and rules).
 6. MCP calls with an account token or a service key are trusted (they may set read_only columns and see hidden ones). To check what an app's users get, create_user + issue_user_token and call the REST API (get_llms_txt has the URLs) with that token, or with the anon key from list_tokens.
 7. get_llms_txt or get_openapi gives the app developer's view: URLs, keys and example calls.
@@ -256,7 +257,7 @@ func (s session) list() []map[string]any {
 // annotations are MCP's hints on what a tool does to the project.
 func annotations(t tool) map[string]any {
 	readOnly := false
-	for _, prefix := range []string{"list_", "get_", "describe_", "select_", "read_", "vector_"} {
+	for _, prefix := range []string{"list_", "get_", "describe_", "select_", "read_", "vector_", "run_"} {
 		readOnly = readOnly || strings.HasPrefix(t.name, prefix)
 	}
 	out := map[string]any{"readOnlyHint": readOnly, "openWorldHint": t.name == "test_webhook" || t.name == "invoke_function"}

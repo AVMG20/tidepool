@@ -120,7 +120,7 @@ Use `"method": "tools/list"` to see every tool with its schema.
 | Rows | `select_rows`, `insert_rows`, `update_rows`, `delete_rows`, `vector_search`, `execute_sql` |
 | Saved queries | `list_saved_queries`, `create_saved_query`, `update_saved_query`, `delete_saved_query` |
 | Backups | `list_backups`, `create_backup`, `restore_backup`, `delete_backup` |
-| Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `invoke_function`, `get_function_logs`, `get_sdk_reference` |
+| Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `run_tests`, `invoke_function`, `get_function_logs`, `get_sdk_reference` |
 | Jobs & schedules | `list_schedules`, `queue_job`, `list_jobs`, `retry_job`, `delete_job` |
 | Logs | `get_project_logs` |
 | Secrets | `list_secrets`, `set_secret`, `delete_secret` |
@@ -133,6 +133,12 @@ Use `"method": "tools/list"` to see every tool with its schema.
 `list_projects`, `create_project` and `delete_project` exist only on the account server. Tools respect the token's scopes, and writes run the same hooks as REST, with `source: "mcp"`. `execute_sql` is raw SQL: it skips hooks and validation rules. Saved queries and backups need the `sql` scope.
 
 `select_rows` and `vector_search` return [related rows](/docs/rest#related-rows) too, with columns such as `["title", "comments(id,body)"]`.
+
+### Tests
+
+`create_function` and `update_function` only take new `source` that has passing [tests](/docs/functions#testing-a-function): the agent sends `tests` along, or keeps the ones the function already has. They run on an empty copy of the database, and when one fails nothing is deployed and the agent gets the failed lines back. For code that tests can't cover it can pass `skip_tests: true`. `run_tests` runs the tests of the whole project, one function or a single test.
+
+### Saved queries
 
 Saved queries are the snippets in the dashboard's SQL editor, so an agent can leave useful queries behind:
 
@@ -155,7 +161,7 @@ Over MCP, the agent can call `get_llms_txt`, `get_sdk_reference` and `get_docs` 
 
 ## Tips for agent workflows
 
-- Ask the agent to put invariants in `before_*` hooks and test them with `invoke_function`.
+- Ask the agent to put invariants in `before_*` hooks and cover them with tests. Have it call `run_tests` after a schema change.
 - Have it move slow work (emails, embeddings, API calls) into a `Job` queued with `ctx.Queue`, or onto `schedules`, and check `list_jobs` for failures.
 - After a change, have it check `get_project_logs` with `level: "error"` for failed requests, functions, jobs and webhooks.
 - Have it `create_backup` before a risky migration.

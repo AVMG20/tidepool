@@ -59,7 +59,7 @@ func (rt *Runtime) Enqueue(ctx context.Context, project *models.Project, fn mode
 	if !json.Valid(payload) {
 		return models.FunctionJob{}, fmt.Errorf("%w: payload must be JSON", tursodb.ErrInvalid)
 	}
-	job, err := newJob(ctx, fn, payload, time.Duration(in.DelaySeconds)*time.Second, 0)
+	job, err := rt.newJob(ctx, fn, payload, time.Duration(in.DelaySeconds)*time.Second, 0)
 	if err != nil {
 		return job, fmt.Errorf("%w: %w", tursodb.ErrInvalid, err)
 	}
@@ -81,11 +81,15 @@ func (rt *Runtime) queue(ctx context.Context, state *projectState, slug string, 
 	if staged >= MaxJobsPerWrite {
 		return fmt.Errorf("cannot queue a job: a write's hooks may queue at most %d jobs", MaxJobsPerWrite)
 	}
-	job, err := newJob(ctx, fn, data, max(delay, 0), staged)
+	job, err := rt.newJob(ctx, fn, data, max(delay, 0), staged)
 	if err != nil {
 		return fmt.Errorf("cannot queue a job: %w", err)
 	}
 	tursodb.AfterCommit(ctx, func() {
+		if rt.testbed != nil {
+			rt.testbed.queued(fn, job)
+			return
+		}
 		if err := model.Create(context.WithoutCancel(ctx), &job); err != nil {
 			laravel.Report(ctx, fmt.Errorf("queueing a job for function %s: %w", fn.Slug, err))
 		}
@@ -95,7 +99,7 @@ func (rt *Runtime) queue(ctx context.Context, state *projectState, slug string, 
 
 // newJob checks a job before it is stored; staged jobs are queued by the
 // same write but not stored yet.
-func newJob(ctx context.Context, fn models.Function, payload []byte, delay time.Duration, staged int) (models.FunctionJob, error) {
+func (rt *Runtime) newJob(ctx context.Context, fn models.Function, payload []byte, delay time.Duration, staged int) (models.FunctionJob, error) {
 	job := models.FunctionJob{
 		ProjectID:   fn.ProjectID,
 		FunctionID:  fn.ID,
@@ -112,6 +116,9 @@ func newJob(ctx context.Context, fn models.Function, payload []byte, delay time.
 	}
 	if !jobPattern.MatchString(fn.Source) {
 		return job, fmt.Errorf("function %s has no func Job(ctx *tidepool.Context, job *tidepool.Job) error", fn.Slug)
+	}
+	if rt.testbed != nil {
+		return job, nil
 	}
 	pending, err := model.Query[models.FunctionJob]().WhereEq("project_id", fn.ProjectID).WhereEq("status", models.JobPending).Count(ctx)
 	if err != nil {
