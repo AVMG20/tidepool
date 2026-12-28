@@ -187,6 +187,9 @@ function networkError(err: unknown): Failure {
     return fail({ code: 'network_error', message: `Network error: ${message}` }, 0);
 }
 
+/** Not `instanceof Response`: Expo's fetch and polyfills answer with a class of their own. */
+const isResponse = (res: Response | Failure): res is Response => 'ok' in res;
+
 interface RequestInitish {
     method?: string;
     headers?: Record<string, string>;
@@ -213,7 +216,7 @@ class Http {
     async raw(path: string, init: RequestInitish = {}): Promise<Response | Failure> {
         await this.tokens?.prepare();
         const first = await this.send(path, init);
-        if (!(first.res instanceof Response) || first.res.status !== 401 || !this.tokens || init.headers?.Authorization) {
+        if (!isResponse(first.res) || first.res.status !== 401 || !this.tokens || init.headers?.Authorization) {
             return first.res;
         }
         if (!(await this.tokens.unauthorized(first.authorization))) return first.res;
@@ -248,7 +251,7 @@ class Http {
             body = JSON.stringify(init.json);
         }
         const res = await this.raw(path, { ...init, headers, body });
-        if (!(res instanceof Response)) return res;
+        if (!isResponse(res)) return res;
         if (!res.ok) return errorFrom(res);
         return ok((await readBody(res)) as T, res.status);
     }
@@ -485,7 +488,7 @@ export class QueryBuilder<T = Row[]> implements PromiseLike<Result<T>> {
             body,
             signal: this.signal,
         });
-        if (!(res instanceof Response)) return res;
+        if (!isResponse(res)) return res;
         if (!res.ok) return errorFrom(res);
 
         const total = res.headers.get('x-total-count');
@@ -1364,7 +1367,7 @@ export class BucketClient {
             headers,
             body: body as BodyInit,
         });
-        if (!(res instanceof Response)) return res;
+        if (!isResponse(res)) return res;
         if (!res.ok) return errorFrom(res);
         const json = (await readBody(res)) as Record<string, unknown> | null;
         return ok({ path, ...(json && typeof json === 'object' ? json : {}) }, res.status);
@@ -1376,7 +1379,7 @@ export class BucketClient {
             ? `/render/${encodeURIComponent(this.bucket)}/${encodePath(path)}${transformQuery(options.transform)}`
             : this.objectPath(path);
         const res = await this.storage.raw(url);
-        if (!(res instanceof Response)) return res;
+        if (!isResponse(res)) return res;
         if (!res.ok) return errorFrom(res);
         return ok(await res.blob(), res.status);
     }
@@ -1386,7 +1389,7 @@ export class BucketClient {
         const removed: string[] = [];
         for (const path of paths) {
             const res = await this.storage.raw(this.objectPath(path), { method: 'DELETE' });
-            if (!(res instanceof Response)) return res;
+            if (!isResponse(res)) return res;
             if (!res.ok && res.status !== 404) return errorFrom(res);
             removed.push(path);
         }
@@ -1516,7 +1519,7 @@ export class FunctionsClient {
             headers,
             body,
         });
-        if (!(res instanceof Response)) return res;
+        if (!isResponse(res)) return res;
         if (!res.ok) return errorFrom(res);
         const type = res.headers.get('content-type') ?? '';
         if (type.includes('json') || type.startsWith('text/') || res.status === 204) {

@@ -965,3 +965,25 @@ describe('integers beyond 2^53', () => {
         expect(data).toEqual([{ id: '9007199254740993', n: 1, r: 0.12345678901234567, s: '9007199254740993' }]);
     });
 });
+
+describe('a fetch with its own response class', () => {
+    /** Like expo/fetch in React Native: the shape of a Response, but not an instance of it. */
+    const foreign = (body: unknown, status = 200) => {
+        const res = json(body, status);
+        return { ok: res.ok, status, headers: res.headers, text: () => res.text(), json: () => res.json() } as unknown as Response;
+    };
+
+    it('reads data and errors', async () => {
+        const { tp } = client(foreign([{ id: 1 }]), foreign({ error: { code: 'forbidden', message: 'no' } }, 403));
+        expect((await tp.from('todos').select()).data).toEqual([{ id: 1 }]);
+        expect((await tp.from('todos').select()).error).toMatchObject({ code: 'forbidden', status: 403 });
+    });
+
+    it('signs in', async () => {
+        const user = { id: 'u1', email: 'ada@example.com' };
+        const { tp } = client(foreign({ access_token: 'a.b.c', refresh_token: 'r', expires_in: 3600, user }));
+        const { data, error } = await tp.auth.signInWithPassword({ email: user.email, password: 'secret' });
+        expect(error).toBeNull();
+        expect(data?.user).toMatchObject(user);
+    });
+});

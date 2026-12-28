@@ -114,6 +114,8 @@ function networkError(err) {
     const message = err instanceof Error ? err.message : String(err);
     return fail({ code: 'network_error', message: `Network error: ${message}` }, 0);
 }
+/** Not `instanceof Response`: Expo's fetch and polyfills answer with a class of their own. */
+const isResponse = (res) => 'ok' in res;
 class Http {
     url;
     fetcher;
@@ -128,7 +130,7 @@ class Http {
     async raw(path, init = {}) {
         await this.tokens?.prepare();
         const first = await this.send(path, init);
-        if (!(first.res instanceof Response) || first.res.status !== 401 || !this.tokens || init.headers?.Authorization) {
+        if (!isResponse(first.res) || first.res.status !== 401 || !this.tokens || init.headers?.Authorization) {
             return first.res;
         }
         if (!(await this.tokens.unauthorized(first.authorization)))
@@ -163,7 +165,7 @@ class Http {
             body = JSON.stringify(init.json);
         }
         const res = await this.raw(path, { ...init, headers, body });
-        if (!(res instanceof Response))
+        if (!isResponse(res))
             return res;
         if (!res.ok)
             return errorFrom(res);
@@ -385,7 +387,7 @@ export class QueryBuilder {
             body,
             signal: this.signal,
         });
-        if (!(res instanceof Response))
+        if (!isResponse(res))
             return res;
         if (!res.ok)
             return errorFrom(res);
@@ -1047,7 +1049,7 @@ export class BucketClient {
             headers,
             body: body,
         });
-        if (!(res instanceof Response))
+        if (!isResponse(res))
             return res;
         if (!res.ok)
             return errorFrom(res);
@@ -1060,7 +1062,7 @@ export class BucketClient {
             ? `/render/${encodeURIComponent(this.bucket)}/${encodePath(path)}${transformQuery(options.transform)}`
             : this.objectPath(path);
         const res = await this.storage.raw(url);
-        if (!(res instanceof Response))
+        if (!isResponse(res))
             return res;
         if (!res.ok)
             return errorFrom(res);
@@ -1071,7 +1073,7 @@ export class BucketClient {
         const removed = [];
         for (const path of paths) {
             const res = await this.storage.raw(this.objectPath(path), { method: 'DELETE' });
-            if (!(res instanceof Response))
+            if (!isResponse(res))
                 return res;
             if (!res.ok && res.status !== 404)
                 return errorFrom(res);
@@ -1185,7 +1187,7 @@ export class FunctionsClient {
             headers,
             body,
         });
-        if (!(res instanceof Response))
+        if (!isResponse(res))
             return res;
         if (!res.ok)
             return errorFrom(res);
