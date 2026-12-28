@@ -19,6 +19,11 @@ ARG TARGETARCH=amd64
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+# tursogo looks for its library in $TURSO_GO_CACHE_DIR/turso-go/<start of its
+# sha256>, and otherwise extracts the copy embedded in the binary. Shipping it
+# as a file keeps that second 20 MB copy out of memory.
+RUN lib="$(go list -m -f '{{.Dir}}' github.com/tursodatabase/turso-go-platform-libs)/libs/${TARGETOS}_${TARGETARCH}/libturso_sync_sdk_kit.so" \
+    && install -D -m 755 "$lib" "/out/turso/turso-go/$(cut -c1-8 "$lib.sha256")/libturso_sync_sdk_kit.so"
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/app .
 
@@ -30,6 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && chown -R app:app /data /app/storage
 WORKDIR /app
 COPY --from=app /out/app ./app
+COPY --from=app /out/turso /opt/turso
 COPY --from=assets /src/public ./public
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/tidepool-entrypoint
 
@@ -49,6 +55,7 @@ ENV APP_ENV=production \
     QUEUE_CONNECTION=sync \
     BROADCAST_CONNECTION=log \
     TRUSTED_PROXIES=* \
+    TURSO_GO_CACHE_DIR=/opt/turso \
     GOMEMLIMIT=768MiB
 
 USER app
