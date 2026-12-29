@@ -152,6 +152,9 @@ func (rt *Runtime) Update(ctx context.Context, project *models.Project, fn model
 		return fn, err
 	}
 	rt.Forget(project.Ref)
+	if fn.Source != old.Source {
+		rt.retire(project.Ref, old.Source)
+	}
 	return fn, nil
 }
 
@@ -205,6 +208,7 @@ func (rt *Runtime) Delete(ctx context.Context, project *models.Project, fn model
 		return err
 	}
 	rt.Forget(project.Ref)
+	rt.retire(project.Ref, fn.Source)
 	return nil
 }
 

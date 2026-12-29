@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing/fstest"
+	"time"
 
 	"github.com/traefik/yaegi/interp"
 	"github.com/traefik/yaegi/stdlib"
@@ -95,15 +96,16 @@ const (
 // program is one interpreter with a function's source loaded. It runs one
 // invocation at a time; slot carries that invocation's arguments and results.
 type program struct {
-	key    string
-	source string // as prepared
-	interp *interp.Interpreter
-	slot   *slot
-	clock  *clock
-	handle bool
-	hook   bool
-	job    bool
-	uses   int
+	pool     *pool
+	source   string // as prepared
+	interp   *interp.Interpreter
+	slot     *slot
+	clock    *clock
+	handle   bool
+	hook     bool
+	job      bool
+	uses     int
+	released time.Time
 }
 
 type slot struct {

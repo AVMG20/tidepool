@@ -32,10 +32,14 @@ const (
 	HookTimeout = 2 * time.Second
 	JobTimeout  = 30 * time.Second
 
-	cacheTTL     = 5 * time.Second
-	maxUses      = 1000
-	maxIdle      = 4
-	idleExpiry   = 10 * time.Minute
+	cacheTTL = 5 * time.Second
+	maxUses  = 1000
+	maxIdle  = 4
+	// idleExpiry is how long a function stays loaded after its last call, and
+	// spareExpiry how long the extra interpreters of a burst do: each takes
+	// over a hundred times the size of the source.
+	idleExpiry   = 30 * time.Minute
+	spareExpiry  = 2 * time.Minute
 	keepLogs     = 500
 	asyncWorkers = 8
 	// maxLogMessage caps the stored error of a run, which the function's
@@ -70,7 +74,6 @@ type Runtime struct {
 	mu       sync.Mutex
 	pools    map[string]*pool
 	projects map[string]*projectState
-	pruned   time.Time
 
 	storageMu     sync.Mutex
 	storageEvents []storageEvent
@@ -80,9 +83,13 @@ type Runtime struct {
 	lastSchedule time.Time
 }
 
+// pool holds the idle interpreters of one source, the last used at the end.
 type pool struct {
-	idle []*program
-	used time.Time
+	idle    []*program
+	running int
+	// retired is set once the source was replaced: interpreters still running
+	// it are then dropped instead of returned.
+	retired bool
 }
 
 type projectState struct {
@@ -211,10 +218,15 @@ func ProjectKey(appKey, ref string) []byte {
 func (rt *Runtime) acquire(ref, source string) (*program, error) {
 	key := programKey(ref, source)
 	rt.mu.Lock()
-	if p := rt.pools[key]; p != nil && len(p.idle) > 0 {
-		prog := p.idle[len(p.idle)-1]
-		p.idle = p.idle[:len(p.idle)-1]
-		p.used = time.Now()
+	p := rt.pools[key]
+	if p == nil {
+		p = &pool{}
+		rt.pools[key] = p
+	}
+	p.running++
+	if n := len(p.idle); n > 0 {
+		prog := p.idle[n-1]
+		p.idle = slices.Delete(p.idle, n-1, n)
 		rt.mu.Unlock()
 		return prog, nil
 	}
@@ -222,9 +234,12 @@ func (rt *Runtime) acquire(ref, source string) (*program, error) {
 
 	prog, err := compile(source)
 	if err != nil {
+		rt.mu.Lock()
+		p.running--
+		rt.mu.Unlock()
 		return nil, err
 	}
-	prog.key = key
+	prog.pool = p
 	return prog, nil
 }
 
@@ -232,26 +247,46 @@ func (rt *Runtime) release(prog *program, healthy bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	now := time.Now()
-	if now.Sub(rt.pruned) > time.Minute {
-		for k, p := range rt.pools {
-			if now.Sub(p.used) > idleExpiry {
-				delete(rt.pools, k)
-			}
-		}
-		rt.pruned = now
-	}
-	if !healthy || prog.uses >= maxUses {
+	p := prog.pool
+	p.running--
+	if !healthy || prog.uses >= maxUses || p.retired || len(p.idle) >= maxIdle {
 		return
 	}
-	p := rt.pools[prog.key]
-	if p == nil {
-		p = &pool{}
-		rt.pools[prog.key] = p
+	prog.released = time.Now()
+	p.idle = append(p.idle, prog)
+}
+
+// retire drops the interpreters of a source that was replaced or deleted.
+func (rt *Runtime) retire(ref, source string) {
+	key := programKey(ref, source)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if p := rt.pools[key]; p != nil {
+		p.retired = true
+		delete(rt.pools, key)
 	}
-	p.used = now
-	if len(p.idle) < maxIdle {
-		p.idle = append(p.idle, prog)
+}
+
+// Prune drops the interpreters that have been idle for too long at now.
+func (rt *Runtime) Prune(now time.Time) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for key, p := range rt.pools {
+		last := len(p.idle) - 1
+		expired := 0
+		for i, prog := range p.idle {
+			expiry := spareExpiry
+			if i == last {
+				expiry = idleExpiry
+			}
+			if now.Sub(prog.released) > expiry {
+				expired = i + 1
+			}
+		}
+		p.idle = slices.Delete(p.idle, 0, expired)
+		if len(p.idle) == 0 && p.running == 0 {
+			delete(rt.pools, key)
+		}
 	}
 }
 

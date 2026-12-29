@@ -57,6 +57,16 @@ var ticks = []laravel.Tick{
 		},
 	},
 	{
+		// Frees the memory of functions that are no longer called.
+		Name:  "functions:prune",
+		Every: time.Minute,
+		When:  serverOnly,
+		Run: func(ctx context.Context) error {
+			services.From(ctx).Functions.Prune(time.Now())
+			return nil
+		},
+	},
+	{
 		Name:        "webhooks:deliver",
 		Every:       250 * time.Millisecond,
 		Immediately: true,
