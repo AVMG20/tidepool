@@ -1,12 +1,14 @@
 package functions
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"io"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +166,30 @@ func TestTheWatchdogStopsFunctionsWhenMemoryRunsLow(t *testing.T) {
 			t.Fatal("the watchdog should stop once no function runs")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestTheWatchdogIgnoresGarbage(t *testing.T) {
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	limit := heapSize() + 32<<20
+	for range 64 {
+		_ = bytes.Clone(make([]byte, 1<<20))
+	}
+	if heapSize() <= limit {
+		t.Fatal("the garbage should be over the limit")
+	}
+
+	w := newWatchdog()
+	w.every = time.Millisecond
+	w.threshold = func() uint64 { return limit }
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	defer w.track(cancel)()
+	select {
+	case <-ctx.Done():
+		t.Fatal("the watchdog stopped a function because of garbage")
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

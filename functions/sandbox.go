@@ -504,6 +504,16 @@ func heapThreshold() uint64 {
 	return uint64(limit) / 10 * 8
 }
 
+// heapSize is the heap in use, with the garbage not collected yet.
+func heapSize() uint64 {
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(sample)
+	if sample[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return sample[0].Value.Uint64()
+}
+
 // track registers a running invocation until the returned func is called.
 func (w *watchdog) track(cancel context.CancelCauseFunc) func() {
 	key := &cancel
@@ -522,13 +532,16 @@ func (w *watchdog) track(cancel context.CancelCauseFunc) func() {
 }
 
 func (w *watchdog) watch() {
-	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	ticker := time.NewTicker(w.every)
 	defer ticker.Stop()
 	limit := w.threshold()
 	for range ticker.C {
-		metrics.Read(sample)
-		over := sample[0].Value.Kind() == metrics.KindUint64 && sample[0].Value.Uint64() > limit
+		over := heapSize() > limit
+		if over {
+			// Most of it may be garbage, which Go lets pile up to its own limit.
+			runtime.GC()
+			over = heapSize() > limit
+		}
 
 		w.mu.Lock()
 		if over {
